@@ -2,7 +2,7 @@
  * Bounded source field selection modal shared by append composition and
  * two-table relation workflows.
  */
-import { t as localize, th as localizeHTML } from './i18n.ts';
+import { joinColumns, t as localize, th as localizeHTML } from './i18n.ts';
 import { labelColumn, searchFields, type SearchableField } from './composition-model.ts';
 import { requireButton, requireEl, requireInput } from './dom.ts';
 
@@ -176,7 +176,7 @@ export class FieldPicker {
 
     if (!c.multiple && c.allowEmpty) append(localize('ui.fieldPicker.emptyColumns'), 0);
     for (const field of items) {
-      append(`${labelColumn(field.column)}　${field.name}`, field.column);
+      append(joinColumns([labelColumn(field.column), field.name]), field.column);
     }
     if (!items.length) {
       const empty = document.createElement('div');

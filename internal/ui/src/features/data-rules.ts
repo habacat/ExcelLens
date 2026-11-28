@@ -1,4 +1,4 @@
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import { decodeDataRulesJobStatus } from '../core/http-decoders.generated.ts';
 import type { AsyncJobProgress } from '../contracts/common.ts';
 /**
@@ -554,7 +554,7 @@ export class DataRules {
       (summary.inputWindowClosed ? localize('ui.dataRules.sourcePromptWindowClosed') : '');
     this.status(
       (value.page.scopeComplete ? '' : localize('ui.dataRules.thereRulesThatHaveNot')) +
-        (summary.notices ?? []).join('；'),
+        joinClauses(summary.notices ?? []),
     );
     requireEl('dataRuleDetail').textContent = localize('ui.dataRules.selectRulesViewConditionsPrompts');
     this.controls();

@@ -3,7 +3,7 @@
  * snapshots, budget-aware progressive copying, cut/portable markup hooks, and
  * audit evidence/qualified-address copying.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type { ClipboardLimits } from '../contracts/formats.ts';
 import type {
   CellData,
@@ -550,7 +550,7 @@ export class GridClipboard {
       ranges.copied = typed;
       if (repaintCut) editCopy.grid.view.redraw();
     }
-    if (!plain && notices.length) toast(notices.join('；'), 'warning');
+    if (!plain && notices.length) toast(joinClauses(notices), 'warning');
     return copied;
   }
 

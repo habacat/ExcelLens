@@ -103,7 +103,7 @@ func makeStatRows(req selectionStatRequest, idx *workbook.SheetIndex, filter *Fi
 		c1, r1, e1 := workbook.ParseCellRef(sel.Start)
 		c2, r2, e2 := workbook.ParseCellRef(sel.End)
 		if e1 != nil || e2 != nil {
-			return nil, 0, i18n.Error("service.selectionStats.selectedConstituencyAddressInvalid")
+			return nil, 0, i18n.Error("service.selectionStats.invalidSelectionAddress")
 		}
 		if c1 > c2 {
 			c1, c2 = c2, c1

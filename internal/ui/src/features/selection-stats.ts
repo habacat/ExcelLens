@@ -3,7 +3,7 @@
  * All values come from Go's exact numeric scan of the original workbook, not
  * from cached visible DOM cells or JavaScript floating-point arithmetic.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { t as localize } from '../core/i18n.ts';
 import type { ApiClient, ToastFn } from '../contracts/common.ts';
 import type { SelectionStatsResponse } from '../contracts/features.ts';
 import { errorMessage } from '../core/display-format.ts';
@@ -364,12 +364,12 @@ export class SelectionStats {
       this.status = localize('ui.selectionStats.exceedsImmediateStatisticsLimit');
       this.updateMenu();
       this.show(
-        [localize('ui.common.selection'), areas.length > 1 ? localize('ui.selectionStats.atPoint', { count: areas.length }) : localize('ui.selectionStats.grid', { upper: upper.toLocaleString(interfaceLocale()) })],
+        [localize('ui.common.selection'), areas.length > 1 ? localize('ui.selectionStats.rangeCount', { count: areas.length }) : localize('ui.selectionStats.grid', { upper })],
         [localize('ui.selectionStats.statistics'), this.status],
       );
       return;
     }
-    this.show([localize('ui.common.selection'), areas.length > 1 ? localize('ui.selectionStats.atPoint', { count: areas.length }) : localize('ui.selectionStats.grid', { upper: upper.toLocaleString(interfaceLocale()) })]);
+    this.show([localize('ui.common.selection'), areas.length > 1 ? localize('ui.selectionStats.rangeCount', { count: areas.length }) : localize('ui.selectionStats.grid', { upper })]);
     const filterId = this.s.filtered ? this.s.filterId : '';
     const viewId = this.s.rowView?.id ?? '';
     const effectiveThrough = filterId ? through : 0;
@@ -422,7 +422,7 @@ export class SelectionStats {
           if (ctrl.signal.aborted || ticket !== this.ticket) return;
           this.status = errorMessage(err) || localize('ui.selectionStats.statisticsNotAvailableYet');
           this.updateMenu();
-          this.show([localize('ui.common.selection'), localize('ui.selectionStats.atPoint', { count: areas.length })], [localize('ui.selectionStats.statistics'), localize('ui.selectionStats.notAvailable')]);
+          this.show([localize('ui.common.selection'), localize('ui.selectionStats.rangeCount', { count: areas.length })], [localize('ui.selectionStats.statistics'), localize('ui.selectionStats.notAvailable')]);
         } finally {
           if (this.abort === ctrl) this.abort = null;
         }

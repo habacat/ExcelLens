@@ -1,7 +1,7 @@
 /**
  * Multi-table append composition modal controller.
  */
-import { interfaceLocale, t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type {
   CompositionDefinition,
   CompositionDefinitionStore,
@@ -571,7 +571,7 @@ export class CompositionPanel {
 
       const info = document.createElement('span');
       info.className = 'composition-source-state';
-      info.textContent = input.info ? localize('ui.composition.thereRecords', { rows: input.info.rows.toLocaleString(interfaceLocale()) }) : localize('ui.composition.unreadFields');
+      info.textContent = input.info ? localize('ui.common.recordCount', { count: input.info.rows }) : localize('ui.composition.unreadFields');
       section.append(
         info,
         makeButton(localize('ui.composition.readingFields'), () => {
@@ -830,7 +830,7 @@ export class CompositionPanel {
 
   renderPreview(data: CompositionTaskResult): void {
     requireEl('compositionPreviewSection').hidden = false;
-    requireEl('compositionPreviewCount').textContent = localize('ui.composition.thereRecords', { rows: data.rows.toLocaleString(interfaceLocale()) });
+    requireEl('compositionPreviewCount').textContent = localize('ui.common.recordCount', { count: data.rows });
     const table = requireEl('compositionPreview');
     table.replaceChildren();
     const head = document.createElement('thead');

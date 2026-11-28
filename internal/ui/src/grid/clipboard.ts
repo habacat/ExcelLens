@@ -3,7 +3,7 @@
  * Pure string construction: never mutates the live grid, evaluates formulas,
  * or executes workbook HTML.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinClauses, t as localize } from '../core/i18n.ts';
 import type { HttpError } from '../contracts/common.ts';
 import type { ClipboardLimits, RichTextLimits } from '../contracts/formats.ts';
 import type {
@@ -341,9 +341,7 @@ export function buildClipboard(
         ? richTextHtml(cell, base, { limits: richLimits, fontOverride }, cellHTML)
         : null;
       if (rich?.notice) notices.add(rich.notice);
-      const notice = [rich?.notice, showStyles ? cell.conditional?.notice : '']
-        .filter(Boolean)
-        .join('；');
+      const notice = joinClauses([rich?.notice, showStyles ? cell.conditional?.notice : '']);
       if (notice) notices.add(notice);
       append(
         '<td',

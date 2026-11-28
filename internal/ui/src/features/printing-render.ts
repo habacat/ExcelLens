@@ -3,7 +3,7 @@
  * Source CellData and style IDs remain immutable; the shared CellPresenter owns
  * display values, rich text, and conditional formatting ink.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type { MergeRange } from '../contracts/common.ts';
 import type { PrintingLimits, RichTextLimits } from '../contracts/formats.ts';
 import type { CellData, RichFont, VisualStyle } from '../contracts/workbook.ts';
@@ -361,7 +361,7 @@ export class PrintingRenderer {
         (item.cell ? `\n${item.cell.raw.slice(0, 2048)}` : localize('ui.printingRender.blankSourceCoordinates')) +
         (item.cell?.cacheMissing ? `
 ${localize('ui.printingRender.sourceFormulaDidNotSave')}` : '') +
-        (messages.length ? `\n${messages.join('；')}` : '');
+        (messages.length ? `\n${joinClauses(messages)}` : '');
 
       const numericOverflow =
         !item.hiddenAnchor &&

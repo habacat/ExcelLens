@@ -2,7 +2,7 @@
  * Local storage usage, backup/restore/migration jobs, conditional-stats cache budget,
  * and source-file relocation dialog controller.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinColumns, joinSentences, t as localize } from '../core/i18n.ts';
 import type { ApiClient } from '../contracts/common.ts';
 import { errorMessage, formatBytes } from '../core/display-format.ts';
 import { byId, requireButton, requireDialog, requireEl, requireInput, requireSelect } from '../core/dom.ts';
@@ -227,7 +227,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
   function describe(item: StorageJobItem): string {
     const p = item.progress ?? {};
     return (
-      [item.message, item.error].filter(Boolean).join('。') ||
+      joinSentences([item.message, item.error]) ||
       [
         p.phase,
         p.files ? localize('ui.storage.items', { files: p.files, items: p.items || '…' }) : '',
@@ -243,7 +243,11 @@ export function initStorageDialog(options: StorageDialogOptions): void {
     holder.replaceChildren();
     for (const item of jobs) {
       const row = document.createElement('div');
-      row.textContent = `${new Date(item.started).toLocaleString(interfaceLocale())}　${COMMAND_LABELS[item.action] ?? item.action}　${describe(item)}`;
+      row.textContent = joinColumns([
+        new Date(item.started).toLocaleString(interfaceLocale()),
+        COMMAND_LABELS[item.action] ?? item.action,
+        describe(item),
+      ]);
       holder.append(row);
     }
     if (!jobs.length) holder.textContent = localize('ui.storage.noTransferRecords');
@@ -265,7 +269,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
     requireEl('storageMoves').textContent = item
       ? [
           item.original,
-          ...(item.moves ?? []).map((x) => `${new Date(x.at).toLocaleString(interfaceLocale())}　${x.to}`),
+          ...(item.moves ?? []).map((x) => joinColumns([new Date(x.at).toLocaleString(interfaceLocale()), x.to])),
         ].join('\n')
       : localize('ui.storage.noRelocationSourcesAvailable');
     requireButton('storageRelocate').disabled = !item;
@@ -403,7 +407,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
         holder.replaceChildren();
         for (const stage of stages) {
           const row = document.createElement('div');
-          row.textContent = `${stage.name}　${STAGE_LABELS[stage.state]}`;
+          row.textContent = joinColumns([stage.name, STAGE_LABELS[stage.state]]);
           if (stage.state === 'orphan') {
             const remove = document.createElement('button');
             remove.type = 'button';

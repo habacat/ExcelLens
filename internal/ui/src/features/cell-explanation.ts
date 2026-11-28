@@ -2,7 +2,7 @@
  * Single-cell provenance, numeric eligibility, formula state, filter/sort context,
  * and presentation notice explanation dialog with strict response validation.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { t as localize } from '../core/i18n.ts';
 import type { ApiClient, CellRef, ToastFn } from '../contracts/common.ts';
 import type { CellExplanationResponse } from '../contracts/features.ts';
 import type { CellExplanationLimits, SourceCapabilities } from '../contracts/formats.ts';
@@ -510,7 +510,7 @@ export class CellExplanation {
           if (rule.operator === 'in') {
             const values = rule.values ?? [];
             const details = makeEl('details');
-            const summary = makeEl('summary', '', localize('ui.cellExplanation.items', { column, op, count: values.length.toLocaleString(interfaceLocale()) }));
+            const summary = makeEl('summary', '', localize('ui.cellExplanation.items', { column, op, count: values.length }));
             details.append(summary);
             details.addEventListener('toggle', () => {
               if (details.open && details.children.length === 1) {

@@ -151,6 +151,11 @@ func (a *App) handleInterfaceSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err := a.SetDisplayLanguage(language); err != nil {
+				if i18n.ErrorKey(err) == "service.language.recoveryPending" {
+					w.Header().Set("X-ExcelLens-Recovery", "required")
+					writeFailure(w, http.StatusServiceUnavailable, err)
+					return
+				}
 				writeFailure(w, http.StatusInternalServerError, err)
 				return
 			}

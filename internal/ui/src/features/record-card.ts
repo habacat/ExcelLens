@@ -2,7 +2,7 @@
  * Single-record vertical card dialog with bounded field pagination,
  * full-text chunk viewer, and source cell navigation.
  */
-import { interfaceLocale, t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { interfaceLocale, joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ApiClient, ToastFn } from '../contracts/common.ts';
 import type { RecordCardResponse } from '../contracts/features.ts';
 import type { RecordCardLimits, SourceCapabilities } from '../contracts/formats.ts';
@@ -664,9 +664,7 @@ export class RecordCard {
     requireInput('recordStartColumn').value = this.colName(page.firstColumn);
     requireSelect('recordPageSize').value = String(accepted.columns);
     const notices = requireEl('recordCardNotices');
-    notices.textContent = page.notices
-      .map((text) => previewText(text, this.limits.textUnits))
-      .join('；');
+    notices.textContent = joinClauses(page.notices.map((text) => previewText(text, this.limits.textUnits)));
     notices.hidden = !page.notices.length;
   }
 

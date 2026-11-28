@@ -2,7 +2,7 @@
  * Two-table Relation & Extraction dialog: left/inner/unmatched/invalid joins,
  * bounded field pickers, preview paging, source navigation, and export handoff.
  */
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { joinColumns, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { CompositionSourceInfo } from '../contracts/analysis.ts';
 import type { ApiClient, ApiRequestOptions, ToastFn } from '../contracts/common.ts';
 import type {
@@ -1087,7 +1087,7 @@ export class Relations {
     text: string,
   ): void {
     host.replaceChildren();
-    const info = makeNode('span', text + (count > size ? `　${page + 1} / ${Math.ceil(count / size)}` : ''));
+    const info = makeNode('span', joinColumns([text, count > size ? `${page + 1} / ${Math.ceil(count / size)}` : '']));
     host.append(info);
     if (count <= size) return;
     const previous = makeButton(localize('ui.common.previousPage'), () => change(page - 1));

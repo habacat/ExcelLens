@@ -1,4 +1,4 @@
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { labelPair, t as localize, th as localizeHTML, withParen } from '../core/i18n.ts';
 import type { AsyncJobProgress } from '../contracts/common.ts';
 import { decodePrintingJobStatus } from '../core/http-decoders.generated.ts';
 /**
@@ -284,7 +284,7 @@ export class Printing {
     document.body.append(d);
     const marginsHost = requireEl('printMargins');
     for (const [key, label] of MARGIN_NAMES) {
-      const node = makeEl('label', '', `${label}（mm）`);
+      const node = makeEl('label', '', withParen(label, 'mm'));
       const input = makeEl('input', 'field-control');
       input.id = `printMargin${key.slice(0, 1).toUpperCase()}${key.slice(1)}`;
       input.inputMode = 'decimal';
@@ -822,14 +822,14 @@ export class Printing {
     for (const [key, label] of SETTING_LABELS) {
       const originKey = s.summary.origins[key];
       if (originKey) {
-        raw.append(makeEl('p', 'print-setting-origin', `${label}：${ORIGIN_LABELS[originKey] ?? originKey}`));
+        raw.append(makeEl('p', 'print-setting-origin', labelPair(label, ORIGIN_LABELS[originKey] ?? originKey)));
       }
     }
     for (const [group, fields] of Object.entries(s.sourceProperties)) {
       const detail = makeEl('details', 'print-source-group');
       detail.append(makeEl('summary', '', GROUP_LABELS[group] ?? group));
       for (const [name, value] of Object.entries(fields)) {
-        const line = makeEl('p', '', `${name}：`);
+        const line = makeEl('p', '', labelPair(name, ''));
         const definition = makeEl('span', '', value.value);
         line.append(definition);
         if (value.status !== 'stored') line.append(makeEl('small', '', value.reason || localize('ui.printing.unconfirmed')));

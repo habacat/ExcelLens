@@ -36,6 +36,7 @@
 | [user/comparison-snapshots.md](user/comparison-snapshots.md) | 完成分析的精确快照、小趋势和分类比较 |
 | [user/functions.md](user/functions.md) | 从引擎生成的函数清单 |
 | [development/frontend-typescript.md](development/frontend-typescript.md) | 前端 TypeScript 五层架构、类型契约、构建与测试规范 |
+| [development/localization.md](development/localization.md) | 六语言电子表格术语、数量句式及校对规则 |
 | [releases/1.20.1.md](releases/1.20.1.md) | 运行时响应契约、网格尺寸保存与选区分析 |
 | [releases/1.20.0.md](releases/1.20.0.md) | 前端 TypeScript 迁移与交互回归 |
 | [development/architecture.md](development/architecture.md) | 包职责、依赖规则和格式接入方式 |
@@ -74,6 +75,7 @@
 | [development/visual-validation.md](development/visual-validation.md) | 第三阶段字体/DPI/应用缩放独立组合、真实字形字体及证据边界 |
 | [development/conditional-formats.md](development/conditional-formats.md) | 条件格式/DXF、精确读取、网格/复制/HTML验证及XLSX后续设计 |
 | [development/upstream-research.md](development/upstream-research.md) | 上游算法、功能和写入方案调研 |
+| [releases/1.21.1.md](releases/1.21.1.md) | 全量六语言译文审校、复数扩展与本地化代码优化 |
 | [releases/1.21.0.md](releases/1.21.0.md) | 六种界面语言、粗边框修复与发布验证 |
 | [releases/1.20.3.md](releases/1.20.3.md) | 数据引擎性能与大型台账验证 |
 | [releases/1.20.2.md](releases/1.20.2.md) | 界面控件统一样式、超链接已访问变色与提示文案清理 |

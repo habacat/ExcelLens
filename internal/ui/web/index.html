@@ -224,7 +224,7 @@
     <div id="editGridBar" class="edit-grid-bar" role="toolbar" aria-label="{{.T `html.main.copyEdit`}}" hidden>
       <div class="edit-grid-state"><span>{{.T `html.main.editCopy`}}</span><output id="editGridStatus" role="status" aria-live="polite"></output></div>
       <div class="edit-grid-actions">
-        <button id="editGridUndo" class="tool-button" type="button" title="{{.T `html.main.undoCtrlZ`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>{{.T `html.main.revoke`}}</button>
+        <button id="editGridUndo" class="tool-button" type="button" title="{{.T `html.main.undoCtrlZ`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>{{.T `html.main.undo`}}</button>
         <button id="editGridRedo" class="tool-button" type="button" title="{{.T `html.main.redoCtrlY`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-redo"/></svg>{{.T `html.main.redo`}}</button>
         <button id="editGridRange" class="tool-button group-start" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-range"/></svg>{{.T `html.main.regionalEditing`}}</button>
         <button id="editGridMore" class="tool-button" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg><span id="editGridMoreLabel">{{.T `html.main.moreEditors`}}</span></button>
@@ -451,8 +451,8 @@
         <span id="conditionalStatsStatus" class="conditional-stats-status" role="status" aria-live="polite" hidden><span id="conditionalStatsText"></span><button id="conditionalStatsCancel" type="button" class="selection-link">{{.T `html.main.cancel`}}</button><button id="conditionalStatsRetry" type="button" class="selection-link" hidden>{{.T `html.main.retry`}}</button></span>
         <span id="freezeStatus" class="freeze-status" hidden></span>
         <span id="filterStatus" class="filter-status" hidden>{{.T `html.main.filtered`}}</span>
-        <button id="selectionStatus" class="selection-status selection-link" type="button" title="{{.T `html.main.statisticalElectoralDistricts`}}"></button>
-        <button id="quickStatsOptions" class="icon-button quick-stats-options" type="button" title="{{.T `html.main.electionDistrictStatisticsSettings`}}" aria-label="{{.T `html.main.electionDistrictStatisticsSettings`}}" aria-haspopup="menu" aria-expanded="false" aria-controls="quickStatsMenu" data-menu="quickStatsMenu"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-rules"/></svg></button>
+        <button id="selectionStatus" class="selection-status selection-link" type="button" title="{{.T `ui.selection.statisticsTitle`}}"></button>
+        <button id="quickStatsOptions" class="icon-button quick-stats-options" type="button" title="{{.T `html.main.selectionStatisticsSettings`}}" aria-label="{{.T `html.main.selectionStatisticsSettings`}}" aria-haspopup="menu" aria-expanded="false" aria-controls="quickStatsMenu" data-menu="quickStatsMenu"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-rules"/></svg></button>
         <span id="quickStats" class="quick-stats"></span>
         <span class="status-spacer"></span>
         <div id="traceDock" class="trace-dock" hidden><button id="traceRestoreBtn" type="button" title="{{.T `html.main.expandTrackingResults`}}">{{.T `html.main.tracking`}}</button><button id="traceOriginBtn" type="button" title="{{.T `html.main.returnTrackingStartPoint`}}" aria-label="{{.T `html.main.returnTrackingStartPoint`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg></button><button id="traceEndBtn" type="button" title="{{.T `html.main.endTracking`}}" aria-label="{{.T `html.main.endTracking`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button></div>
@@ -466,7 +466,7 @@
         </div>
       </div>
     </footer>
-    <div id="quickStatsMenu" class="menu quick-stats-menu" role="menu" aria-label="{{.T `html.main.electionDistrictStatisticsSettings`}}" hidden></div>
+    <div id="quickStatsMenu" class="menu quick-stats-menu" role="menu" aria-label="{{.T `html.main.selectionStatisticsSettings`}}" hidden></div>
     <div id="readingModePanel" class="reading-mode-panel" role="dialog" aria-label="{{.T `html.main.eyeProtectingMode`}}" hidden>
       <div class="reading-mode-heading"><strong>{{.T `html.main.eyeProtectingMode`}}</strong><button type="button" data-reading-close aria-label="{{.T `html.main.disableEyeProtectionSettings`}}">×</button></div>
       <fieldset><legend class="sr-only">{{.T `html.main.readingColor`}}</legend>
@@ -628,7 +628,7 @@
         <dt>{{.T `html.main.jumpSpecifiedAddress`}}</dt><dd>{{.T `html.main.ctrlGOrF5`}}</dd>
         <dt>{{.T `html.main.returnMoveForwardVisitedLocation`}}</dt><dd>Alt+← / Alt+→</dd>
       </dl></section>
-      <section class="help-group"><h3>{{.T `html.main.choice`}}</h3><dl>
+      <section class="help-group"><h3>{{.T `html.main.selectionShortcuts`}}</h3><dl>
         <dt>{{.T `html.main.enlargeOrShrinkSelectionArea`}}</dt><dd>{{.T `html.main.shiftDirectionKey`}}</dd>
         <dt>{{.T `html.main.addDiscontinuousSelectionAreas`}}</dt><dd>{{.T `html.main.ctrlClickOrDrag`}}</dd>
         <dt>{{.T `html.main.selectedCurrentColumnCurrentRow`}}</dt><dd>Ctrl+Space / Shift+Space</dd>
@@ -648,7 +648,7 @@
         <dt>{{.T `html.main.locationCriteria`}}</dt><dd>Ctrl+Alt+G</dd>
         <dt>{{.T `html.main.searchingDuplicateValues`}}</dt><dd>Ctrl+Shift+D</dd>
         <dt>{{.T `html.main.quickAnalysisSelection`}}</dt><dd>Ctrl+Q</dd>
-        <dt>{{.T `html.main.statisticalElectoralDistricts`}}</dt><dd>Ctrl+Alt+S</dd>
+        <dt>{{.T `ui.selection.statisticsTitle`}}</dt><dd>Ctrl+Alt+S</dd>
       </dl></section>
       <section class="help-group"><h3>{{.T `html.main.formulasCells`}}</h3><dl>
         <dt>{{.T `html.main.displayFormula`}}</dt><dd>Ctrl+`</dd>
@@ -699,7 +699,7 @@
         <section class="reconcile-source"><div class="reconcile-source-heading"><strong>{{.T `html.main.rightSource`}}</strong><button id="reconcileRightRemove" type="button" class="mini-button" hidden>{{.T `html.main.removeFiles`}}</button></div><label>{{.T `html.main.documents`}}<select id="reconcileRightBook" class="field-control"></select></label><label>{{.T `html.main.worksheet`}}<select id="reconcileRightSheet" class="field-control"></select></label><div class="reconcile-source-bottom"><label>{{.T `html.main.headerRow43fa5c0`}}<input id="reconcileRightHeader" type="number" min="0" max="__MAX_SOURCE_ROWS__" value="1" class="field-control"></label><span id="reconcileRightInfo" class="reconcile-muted" role="status">{{.T `html.main.selectSourceThenReadFields`}}</span></div></section>
       </div>
       <details class="reconcile-batches"><summary>{{.T `html.main.crossBatchExceptionTracking`}}</summary><div class="reconcile-fields-actions"><label>{{.T `html.main.baselineVerificationPackage`}} <input id="batchBaseline" type="file" accept=".zip"></label><label>{{.T `html.main.currentVerificationPackage`}} <input id="batchCurrent" type="file" accept=".zip"></label><button id="batchCompare" class="mini-button" type="button">{{.T `html.main.detailedComparisonAnomalies`}}</button></div></details>
-      <div class="reconcile-fields-actions"><select id="versionScope" class="field-control" aria-label="{{.T `html.main.versionComparisonRange`}}"><option value="all">{{.T `html.main.workbookSameName`}}</option><option value="pair">{{.T `html.main.selectedTwoWorksheets`}}</option><option value="keyed">{{.T `html.main.selectedTwoTablesAlignedBusiness`}}</option></select><button id="versionCompare" type="button" class="mini-button">{{.T `html.main.comparingWorkbookVersions`}}</button></div>
+      <div class="reconcile-fields-actions"><select id="versionScope" class="field-control" aria-label="{{.T `html.main.versionComparisonRange`}}"><option value="all">{{.T `html.main.compareSameNamedWorksheets`}}</option><option value="pair">{{.T `html.main.selectedTwoWorksheets`}}</option><option value="keyed">{{.T `html.main.selectedTwoTablesAlignedBusiness`}}</option></select><button id="versionCompare" type="button" class="mini-button">{{.T `html.main.comparingWorkbookVersions`}}</button></div>
       <div class="reconcile-fields-actions"><button id="reconcileLoadFields" class="mini-button" type="button">{{.T `html.main.readingFields`}}</button><button id="reconcileMatchFields" class="mini-button" type="button" disabled>{{.T `html.main.fillAccordingSimilarColumnNames`}}</button><button id="reconcileImport" type="button" class="mini-button" disabled>{{.T `html.main.loadVerificationRecords`}}</button><input id="reconcileRecordFile" type="file" accept=".json" hidden><span class="reconcile-muted">{{.T `html.main.ifHeaderRowFilledIndicates`}}</span></div>
       <datalist id="reconcileLeftOptions"></datalist><datalist id="reconcileRightOptions"></datalist>
       <div class="reconcile-mapping-title"><strong>{{.T `html.main.primaryKey`}}</strong><span class="reconcile-muted">{{.T `html.main.maximumGroupsb9b6e6a`}}</span><button id="reconcileAddKey" type="button" class="mini-button">{{.T `html.main.addPrimaryKey`}}</button></div><div id="reconcileKeys" class="reconcile-mappings"></div>
@@ -815,8 +815,8 @@
     </div>
   </dialog>
 
-  <dialog id="profileDialog" class="float-dialog profile-dialog" aria-label="{{.T `html.main.statisticalElectoralDistricts`}}">
-    <form method="dialog" class="dialog-head"><div class="dialog-title">{{.T `html.main.statisticalElectoralDistricts`}}</div><button class="dialog-close" value="cancel" aria-label="{{.T `html.main.close`}}">×</button></form>
+  <dialog id="profileDialog" class="float-dialog profile-dialog" aria-label="{{.T `ui.selection.statisticsTitle`}}">
+    <form method="dialog" class="dialog-head"><div class="dialog-title">{{.T `ui.selection.statisticsTitle`}}</div><button class="dialog-close" value="cancel" aria-label="{{.T `html.main.close`}}">×</button></form>
     <div class="dialog-body">
       <div class="profile-controls"><label>{{.T `html.main.range`}} <input id="profileStart" class="field-control" placeholder="A1"></label><span class="profile-divider">—</span><input id="profileEnd" class="field-control" aria-label="{{.T `html.main.endCell`}}" placeholder="D500"><label class="profile-filter-label"><input id="profileFiltered" type="checkbox">{{.T `html.main.onlyFilteringRows`}}</label><label class="profile-filter-label"><input id="profileDistribution" type="checkbox">{{.T `html.main.quantilesDistributions`}}</label><button id="profileAnalyzeBtn" class="primary-button compact" type="button">{{.T `html.main.statistics`}}</button><button id="profileCancelBtn" class="mini-button" type="button" hidden>{{.T `html.main.cancel`}}</button></div>
       <div id="profilePending" class="dialog-summary" role="status" aria-live="polite" hidden></div>
@@ -1109,7 +1109,7 @@
     <footer class="edit-copy-status">
       <div class="edit-copy-feedback"><output id="editCopyRevision"></output><p id="editCopyStatus" role="status" aria-live="polite"></p></div>
       <div class="edit-copy-history" role="group" aria-label="{{.T `html.main.editOperation`}}">
-        <button id="editCopyUndo" type="button" class="mini-button edit-copy-quiet">{{.T `html.main.revoke`}}</button>
+        <button id="editCopyUndo" type="button" class="mini-button edit-copy-quiet">{{.T `html.main.undo`}}</button>
         <button id="editCopyRedo" type="button" class="mini-button edit-copy-quiet">{{.T `html.main.redo`}}</button>
         <button id="editCopyRefresh" type="button" class="mini-button edit-copy-quiet">{{.T `html.main.refreshRevisedVersion`}}</button>
       </div>
@@ -1255,7 +1255,7 @@
         </section>
         <section class="analysis-panel" data-analysis-panel="sheets" hidden>
           <div class="analysis-content-head"><h2>{{.T `html.main.editWorksheet`}}</h2><button id="analysisCreateSheet" class="analysis-primary-button" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>{{.T `html.main.createNewWorksheet`}}</button></div>
-          <div class="analysis-sheet-layout"><nav id="analysisSheetList" class="analysis-sheet-list" aria-label="{{.T `html.main.createdEditedTable`}}"></nav><div class="analysis-sheet-editor"><div class="analysis-sheet-tools"><strong id="analysisSheetTitle">{{.T `html.main.selectEditTable`}}</strong><div><button id="analysisPasteSpecial" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.selectivePasteCtrlShiftV`}}">{{.T `html.main.selectivePaste`}}</button><button id="analysisUndo" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.undoCtrlZ`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>{{.T `html.main.revoke`}}</button><button id="analysisRedo" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.redoCtrlY`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-redo"/></svg>{{.T `html.main.redo`}}</button><button id="analysisAddColumn" class="analysis-quiet-button" type="button" disabled>{{.T `html.main.addColumn`}}</button><button id="analysisAddRows" class="analysis-quiet-button" type="button" disabled>{{.T `html.main.addRows`}}</button><button id="analysisDeleteSheet" class="analysis-quiet-button danger" type="button" disabled>{{.T `html.main.delete`}}</button></div></div><div id="analysisEditableGrid" class="analysis-edit-grid"></div><div id="analysisSheetPagination" class="analysis-pagination"></div></div></div>
+          <div class="analysis-sheet-layout"><nav id="analysisSheetList" class="analysis-sheet-list" aria-label="{{.T `html.main.createdEditedTable`}}"></nav><div class="analysis-sheet-editor"><div class="analysis-sheet-tools"><strong id="analysisSheetTitle">{{.T `html.main.selectEditTable`}}</strong><div><button id="analysisPasteSpecial" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.selectivePasteCtrlShiftV`}}">{{.T `html.main.selectivePaste`}}</button><button id="analysisUndo" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.undoCtrlZ`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"/></svg>{{.T `html.main.undo`}}</button><button id="analysisRedo" class="analysis-quiet-button" type="button" disabled title="{{.T `html.main.redoCtrlY`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-redo"/></svg>{{.T `html.main.redo`}}</button><button id="analysisAddColumn" class="analysis-quiet-button" type="button" disabled>{{.T `html.main.addColumn`}}</button><button id="analysisAddRows" class="analysis-quiet-button" type="button" disabled>{{.T `html.main.addRows`}}</button><button id="analysisDeleteSheet" class="analysis-quiet-button danger" type="button" disabled>{{.T `html.main.delete`}}</button></div></div><div id="analysisEditableGrid" class="analysis-edit-grid"></div><div id="analysisSheetPagination" class="analysis-pagination"></div></div></div>
         </section>
         <section class="analysis-panel" data-analysis-panel="templates" hidden>
           <div class="analysis-content-head"><h2>{{.T `html.main.templateLibrary`}}</h2><input id="analysisTemplateSearch" type="search" class="analysis-control analysis-template-search" placeholder="{{.T `html.main.searchTemplate`}}"></div>

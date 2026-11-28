@@ -2,7 +2,7 @@
  * Focused Pivot / Metrics / Chart / Tree / Drill-down rendering view and
  * shared query/metric formatting helpers for the Analysis workspace.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type {
   AnalysisAggregateKind,
   AnalysisCell,
@@ -181,7 +181,7 @@ export function metricLabel(m: AnalysisMetric, lookup: (id: string) => string): 
 
 export function queryScopeCaption(q: Pick<AnalysisQuery, 'composition' | 'sourceScope'>): string {
   return q.composition
-    ? localize('ui.pivotView.sources', { count: q.composition.inputs.length })
+    ? localize('ui.common.sourceCount', { count: q.composition.inputs.length })
     : sourceScopeCaption(q.sourceScope);
 }
 
@@ -393,7 +393,7 @@ export class AnalysisPivotView {
     if (result.truncated) alerts.push(localize('ui.pivotView.onlyTopNItemsDisplayed'));
     const cmpScope = comparisonScope(q);
     if (cmpScope) alerts.push(cmpScope);
-    setText('analysisChartSummary', alerts.join('；') || localize('ui.pivotView.clickOnChartsOrPivot'));
+    setText('analysisChartSummary', joinClauses(alerts) || localize('ui.pivotView.clickOnChartsOrPivot'));
     setText(
       'analysisTableSummary',
       localize('ui.pivotView.categoriesRecords', { count: formatCountNumber(result.rows.length), formatCountNumber: formatCountNumber(result.included) }),

@@ -285,7 +285,7 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       activeScope === 'all'
         ? localize('ui.export.worksheet', { count: this.s.sheets.length })
         : activeScope === 'filtered'
-          ? localize('ui.export.filtersAppliedRows', { filteredRows: filteredRows.toLocaleString(interfaceLocale()) })
+          ? localize('ui.export.filtersAppliedRows', { filteredRows })
           : activeScope === 'visible'
             ? localize('ui.export.currentlyVisibleRows', { sheet })
             : activeScope === 'selection'

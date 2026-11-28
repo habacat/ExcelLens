@@ -234,7 +234,6 @@
   "html.main.cellsHighlightedFormulas": "高亮公式引用的单元格",
   "html.main.chart": "图表",
   "html.main.checkFormula": "查公式；",
-  "html.main.choice": "选择",
   "html.main.chooseColumnsOrAreasDisplay": "选择要显示或隐藏的列或区域",
   "html.main.chooseDataFile": "选择数据文件",
   "html.main.chooseFileOpen": "等待选择文件",
@@ -266,6 +265,7 @@
   "html.main.combinedConditionsCanAlsoBe": "组合条件（也可以直接用括号）。",
   "html.main.commandPalette": "命令面板",
   "html.main.commonCommands": "常用命令",
+  "html.main.compareSameNamedWorksheets": "整本同名工作表",
   "html.main.compareSnapshots": "比较快照",
   "html.main.comparingSavedAnalysisResults": "比较保存过的分析结果",
   "html.main.comparingWorkbookVersions": "比较工作簿版本",
@@ -420,7 +420,6 @@
   "html.main.editWorksheet": "编辑工作表",
   "html.main.editingTools": "编辑工具",
   "html.main.editingWithinCells": "单元格内编辑",
-  "html.main.electionDistrictStatisticsSettings": "选区统计设置",
   "html.main.eliminationHeadTail": "去除首尾",
   "html.main.emptyFieldsDisplayReadableArchitecture": "留空显示可读架构",
   "html.main.encoding": "编码",
@@ -834,7 +833,6 @@
   "html.main.returnWorkbook": "返回工作簿",
   "html.main.reviewAfterCollectionDays": "采集后复核（天）",
   "html.main.reviewSubmit": "核对提交",
-  "html.main.revoke": "撤销",
   "html.main.ribbon": "功能区",
   "html.main.ribbonCommands": "功能区命令",
   "html.main.rightSource": "右侧来源",
@@ -921,6 +919,8 @@
   "html.main.selectedTwoTablesAlignedBusiness": "所选两表按业务主键对齐",
   "html.main.selectedTwoWorksheets": "所选两张工作表",
   "html.main.selection": "选中",
+  "html.main.selectionShortcuts": "选择",
+  "html.main.selectionStatisticsSettings": "选区统计设置",
   "html.main.selectiveCopy": "选择性复制…",
   "html.main.selectivePaste": "选择性粘贴",
   "html.main.selectivePasteCtrlShiftV": "选择性粘贴（Ctrl+Shift+V）",
@@ -967,7 +967,6 @@
   "html.main.startingLineNumber": "起始行号",
   "html.main.startingPosition": "起始位置",
   "html.main.startingSourceRow": "起始源行",
-  "html.main.statisticalElectoralDistricts": "统计选区",
   "html.main.statisticalSelection": "统计选区…",
   "html.main.statisticalSelectionCtrlAltS": "统计选区（Ctrl+Alt+S）",
   "html.main.statistics": "统计",
@@ -1025,6 +1024,7 @@
   "html.main.type": "类型",
   "html.main.ultraLargeDataMode": "超大数据模式",
   "html.main.uncompletedBackups": "未完成的备份",
+  "html.main.undo": "撤销",
   "html.main.undoCtrlZ": "撤销（Ctrl+Z）",
   "html.main.unfreeze": "取消冻结",
   "html.main.until": "至",
@@ -1057,7 +1057,6 @@
   "html.main.warmGray": "暖灰",
   "html.main.warmPaper": "暖纸",
   "html.main.windowTools": "窗口和工具",
-  "html.main.workbookSameName": "整本同名工作表",
   "html.main.worksheet": "工作表",
   "html.main.worksheetImagePreview": "工作表图片预览",
   "html.main.worksheetImages": "工作表图片",
@@ -1095,7 +1094,12 @@
   "native.cleanup.temporaryFilesPrompt": "清理历史上传的临时副本？\n当前打开的文件和原始工作簿会保留。",
   "native.cleanup.title": "ExcelLens - 清理确认",
   "native.cleanup.unusedCachesAndStatisticsCleared": "已清理 {count} 组历史工作簿缓存与 {indexes} 个条件统计索引（释放 {space}）。当前打开工作簿的缓存已保留。",
-  "native.cleanup.unusedCachesCleared": "已清理 {count} 组历史工作簿缓存。当前打开工作簿的缓存已保留。",
+  "native.cleanup.unusedCachesCleared": {
+    "plural": "count",
+    "forms": {
+      "other": "已清理 {count} 组历史工作簿缓存。当前打开工作簿的缓存已保留。"
+    }
+  },
   "native.cleanup.unusedCachesPrompt": "清理未在使用的工作簿索引及搜索缓存？\n当前已打开的工作簿缓存会保留。",
   "native.cleanup.workbooksClosed": "已关闭当前工作簿。",
   "native.dialog.allFiles": "所有文件",
@@ -1238,7 +1242,7 @@
   "service.analysisTree.hierarchicalTaskIdentifierInvalid": "层级任务标识无效",
   "service.analysisTree.levelTaskFullTryAgain": "层级任务已满，请稍后重试",
   "service.analysisTree.perspectiveRootResultExpiredRun": "透视根结果已过期，请重新运行分析",
-  "service.analysisTree.resultsAtThisLevelExceed": "此层级结果超过16 MiB保留预算，请缩小范围",
+  "service.analysisTree.resultsAtThisLevelExceed": "此层级结果超过 16 MB 上限，请缩小范围",
   "service.analysisTree.rootLevelAlreadyOriginalResult": "根层已在原结果中，请选择要展开的分组",
   "service.analysisTree.sourceDataChangedRunHierarchical": "来源数据已变化，请重新运行层级透视",
   "service.analysisTree.sourceHierarchyPerspectiveSwitchedRun": "层级透视来源已切换，请重新运行分析",
@@ -1352,10 +1356,10 @@
   "service.calculator.frozenRowParametersInvalid": "冻结行参数无效",
   "service.calculator.ifSelectionNoCalculableValues": "选区没有可计算数值，未将空白或文本当作0",
   "service.calculator.invalidDataRetrievalParameters": "取数参数无效",
+  "service.calculator.invalidSelectionAddress": "选区地址无效",
   "service.calculator.manuallyEnteredAmountTooLong": "手输金额过长，请拆分输入",
   "service.calculator.maximumNumberCellsSingleChoice": "单选区合计最多400万格，请分段取数",
   "service.calculator.selectSingleCellOrSelected": "请选择单格或选区合计",
-  "service.calculator.selectedConstituencyAddressInvalid": "选区地址无效",
   "service.calculator.selectedFilterAreaNoLonger": "筛选选区已失效，请重新选择",
   "service.calculator.selectionContainsErrorValuesFormulas": "选区含{errors}个错误值、{missing}个缺少缓存的公式；未生成不完整合计",
   "service.calculator.thisCellBlankNotCalculated": "该格为空白，未加入计算",
@@ -1677,7 +1681,7 @@
   "service.handlers.failedSaveLocalTemporaryFiles": "保存本机临时文件失败：{detail}",
   "service.handlers.fileCopyLengthInconsistentExpected": "文件复制长度不一致：期望 {expected}，实际 {copied}",
   "service.handlers.fileEmpty": "文件为空",
-  "service.handlers.fileExceedsTibUploadLimit": "文件超过 1 TiB 上传限制；超大本机文件可直接通过右键菜单或命令行打开",
+  "service.handlers.fileExceedsTibUploadLimit": "文件超过 1 TB 上传限制；超大本机文件可直接通过右键菜单或命令行打开",
   "service.handlers.fileReadingFailed": "读取文件失败：{detail}",
   "service.handlers.noWorkbookOpen": "尚未打开工作簿",
   "service.handlers.otherPagesVisibleRowViews": "其他页面、可见行视图或核对任务仍在使用此来源，请先关闭或清除相应结果",
@@ -1741,7 +1745,7 @@
   "service.namedViews.selectViewBeDeleted": "请选择要删除的视图",
   "service.namedViews.selectedViewRemovedRefreshList": "所选视图已移除，请刷新列表",
   "service.namedViews.settingWhichRowsDisplayNeeds": "保存行显隐设置需要当前有效的可见行视图",
-  "service.namedViews.singleViewExceedsKibReduce": "单个视图超过256KiB，请减少尺寸覆盖或筛选值",
+  "service.namedViews.singleViewExceedsKibReduce": "单个视图超过 256 KB，请减少尺寸覆盖或筛选值",
   "service.namedViews.sourceIndexVisibleRowView": "可见行视图的来源索引已变化",
   "service.namedViews.thereAlreadyViewSameName": "已有同名视图，请更换名称或更新该视图",
   "service.namedViews.thisViewUsesUnsupportedRule": "此视图使用未支持的规则版本，未应用",
@@ -1813,17 +1817,17 @@
   "service.range.copiedAddressExceedsSourceFormat": "复制地址超出源格式范围",
   "service.range.copiedAreaIncludingTableHeader": "复制区域（含表头）最多{clipboardMaxRows}行、{clipboardMaxCols}列、{clipboardMaxCells}格，请缩小选区",
   "service.range.copiedCanceled": "复制已取消",
-  "service.range.copiedTextExceedsMibReduce": "复制文字超过4MiB，请缩小选区或使用导出",
+  "service.range.copiedTextExceedsMibReduce": "复制文字超过 4 MB，请缩小选区或使用导出",
   "service.range.copyFormatNotSupported": "复制格式不受支持",
   "service.range.copyingHeaderRowsInvalid": "复制表头行无效",
   "service.range.copyingStylesExceedsThisCapacity": "复制样式超过本次容量，请缩小选区或关闭原始格式",
   "service.range.filterSelectionMustSpecifyVisible": "筛选选区必须指定可视行位置",
   "service.range.frozenRowParametersInvalid": "冻结行参数无效",
+  "service.range.invalidSelectionAddress": "选区地址无效",
   "service.range.missingFilterResultIndicator": "缺少筛选结果标识",
   "service.range.noWorkbookOpen": "尚未打开工作簿",
   "service.range.openWorksheetFirst": "请先打开工作表",
   "service.range.readingSelectionFailed": "读取选区失败：{detail}",
-  "service.range.selectedConstituencyAddressInvalid": "选区地址无效",
   "service.range.selectionExceedsCopyCapacityPlain": "选区超过纯文本复制容量",
   "service.range.selectionTextExceedsMb": "选区文字超过 4 MB",
   "service.range.sourceChangedReselect": "复制来源已变化，请重新选择",
@@ -1877,7 +1881,7 @@
   "service.recipesPreview.workbookSwitchedReselectAnalysisPlan": "工作簿已切换，请重新选择分析方案目标",
   "service.recipesStore.analysisPlanDirectoryModifiedOn": "分析方案目录已被其他页面修改，请刷新后重试保存",
   "service.recipesStore.analysisPlanDirectoryOperationsInvalid": "分析方案目录操作无效",
-  "service.recipesStore.analysisPlanExceedsKibConfiguration": "分析方案超过256KiB配置容量",
+  "service.recipesStore.analysisPlanExceedsKibConfiguration": "分析方案超过 256 KB 配置容量",
   "service.recipesStore.analysisPlanRemovedRefreshDirectory": "分析方案已移除，请刷新目录",
   "service.recipesStore.analysisPlanRevisionNumberReached": "分析方案修订号达到上限，原文件已保留",
   "service.recipesStore.analysisSchemeDirectoryModifiedAnother": "分析方案目录已被其他页面修改，请刷新后重试",
@@ -1898,9 +1902,9 @@
   "service.reconcileRecord.fieldExceedsRange": "核对字段 {col} 超出范围",
   "service.reconcileSource.analysisEditTableDoesNot": "分析编辑表不存在",
   "service.reconcileSource.analysisEditTableFieldsHave": "分析编辑表字段已变化",
-  "service.reconcileSource.analysisEditTableSnapshotExceeds": "分析编辑表核对快照超过16MiB，请减少比较字段或拆分编辑表",
+  "service.reconcileSource.analysisEditTableSnapshotExceeds": "分析编辑表核对快照超过 16 MB，请减少比较字段或拆分编辑表",
   "service.reconcileSource.analysisEditingTableModifiedReload": "分析编辑表已修改，请重新载入字段后核对",
-  "service.reconcileSource.analysisEditingTableSnapshotThat": "分析编辑表核对快照超过16MiB，请减少比较字段",
+  "service.reconcileSource.analysisEditingTableSnapshotThat": "分析编辑表核对快照超过 16 MB，请减少比较字段",
   "service.reconcileSource.compressedPackagesOpenRequiredMembers": "压缩包请先打开所需成员，再从已打开来源中选择",
   "service.reconcileSource.currentWorkbookSwitchedReAdd": "当前工作簿已切换，请重新添加核对来源",
   "service.reconcileSource.editingTableAnalysisNotCorrect": "分析编辑表核对位置无效",
@@ -1958,7 +1962,7 @@
   "service.recovery.recoveryContentContainsRedundantData": "恢复内容包含多余数据",
   "service.recovery.restoreSaveBusyTryAgain": "恢复保存繁忙，请稍后重试",
   "service.recovery.rowNumberCalculationTableInvalid": "计算表恢复行号无效",
-  "service.recovery.saveRecoveryRequestInvalidOr": "恢复保存请求无效或超过1 MiB",
+  "service.recovery.saveRecoveryRequestInvalidOr": "恢复保存请求无效或超过 1 MB",
   "service.recovery.unableLocateUserConfigurationDirectory": "无法定位用户配置目录，恢复副本尚未保存",
   "service.relationExport.associatedExportFormatInvalid": "关联导出格式无效",
   "service.relationExport.associatedExportParametersInvalid": "关联导出参数无效",
@@ -2049,7 +2053,7 @@
   "service.selectionRows.filterSourceChangedFilterAgain": "筛选来源已变化，请重新筛选",
   "service.selectionRows.frozenRowParametersInvalid": "冻结行参数无效",
   "service.selectionRows.invalidFilteringReadRange": "筛选读取范围无效",
-  "service.selectionRows.selectedConstituencyAddressInvalid": "选区地址无效",
+  "service.selectionRows.invalidSelectionAddress": "选区地址无效",
   "service.selectionRows.selectionDoesNotMatchVisible": "选区与可见行视图不匹配，请重新选择",
   "service.selectionRows.selectionEndpointsHiddenReselectThem": "选区端点已隐藏，请重新选择",
   "service.selectionRows.selectionExceedsCurrentOperationLimit": "选区超过当前操作限额，请缩小选区",
@@ -2061,11 +2065,11 @@
   "service.selectionSnapshot.filterResultsHaveReleasedFilter": "筛选结果已释放，请重新筛选",
   "service.selectionSnapshot.sourceSelectionChangedReselect": "选区来源已变化，请重新选择",
   "service.selectionStats.frozenRowParametersInvalid": "冻结行参数无效",
+  "service.selectionStats.invalidSelectionAddress": "选区地址无效",
   "service.selectionStats.numberSelectionsMustBeBetween": "选区数量必须在1至256之间",
   "service.selectionStats.openIndexWorksheetFirst": "请先打开并索引工作表",
   "service.selectionStats.openWorkbookFirst": "请先打开工作簿",
   "service.selectionStats.readingSelectionFailed": "读取选区失败：{detail}",
-  "service.selectionStats.selectedConstituencyAddressInvalid": "选区地址无效",
   "service.selectionStats.selectionAreaExceedsCellsReduce": "选区超过40万格，请缩小选区后查看即时统计",
   "service.selectionStats.selectionStatisticsParametersInvalid": "选区统计参数无效",
   "service.selectionStats.unableFindSpecifiedWorksheet": "找不到指定工作表",
@@ -2303,7 +2307,12 @@
   "ui.archives.compressedFilesBeingRead": "正在读取压缩包",
   "ui.archives.compressedPackage": "压缩包",
   "ui.archives.existingOriginalStatement": "现存 {fmtBytes} / 原声明 {fmtBytes2}",
-  "ui.archives.files": "{offset}–{count} / {total} 个文件",
+  "ui.archives.files": {
+    "plural": "total",
+    "forms": {
+      "other": "{offset}–{count} / {total} 个文件"
+    }
+  },
   "ui.archives.incompleteFragment": "（不完整片段）",
   "ui.archives.matchingFiles": "0 个匹配文件",
   "ui.archives.noMatchingFilesFoundAdjust": "没有匹配的文件，请调整筛选条件。",
@@ -2347,7 +2356,12 @@
   "ui.backgroundTasks.viewResults": "查看结果",
   "ui.bookmarks.addMarkings": "添加标记",
   "ui.bookmarks.alsoIncludesConversationalAnnotations": "，另含对话式批注",
-  "ui.bookmarks.annotations": "{start}–{count} / {count2} 条批注",
+  "ui.bookmarks.annotations": {
+    "plural": "count2",
+    "forms": {
+      "other": "{start}–{count} / {count2} 条批注"
+    }
+  },
   "ui.bookmarks.checkMarkersWantWrite": "请先勾选要写入的标记",
   "ui.bookmarks.creationTime": "创建时间",
   "ui.bookmarks.deleteThisMarker": "删除此标记",
@@ -2357,7 +2371,12 @@
   "ui.bookmarks.formulaSnapshot": "公式快照",
   "ui.bookmarks.marked": "标记（{count}）",
   "ui.bookmarks.markedListExported": "标记清单已导出",
-  "ui.bookmarks.markersHaveSaved": "已保存 {count} 个标记",
+  "ui.bookmarks.markersHaveSaved": {
+    "plural": "count",
+    "forms": {
+      "other": "已保存 {count} 个标记"
+    }
+  },
   "ui.bookmarks.markingReadingFailed": "读取标记失败：{errorMessage}",
   "ui.bookmarks.noAnnotationsOnThisSheet": "本表没有批注",
   "ui.bookmarks.noDescription": "（无说明）",
@@ -2473,7 +2492,12 @@
   "ui.cellExplanation.filteredResults": "在筛选结果中",
   "ui.cellExplanation.freezeRetainRows": "冻结保留行",
   "ui.cellExplanation.headerColumnsNotParticipatingFiltering": "表头，不参与筛选",
-  "ui.cellExplanation.items": "{column}{op} {count} 项",
+  "ui.cellExplanation.items": {
+    "plural": "count",
+    "forms": {
+      "other": "{column}{op} {count} 项"
+    }
+  },
   "ui.cellExplanation.location": "位置",
   "ui.cellExplanation.natural": "（自然）",
   "ui.cellExplanation.notApplicableFormulaNoSaved": "不参与（公式无保存结果）",
@@ -2614,7 +2638,12 @@
   "ui.clipboardPanels.browserDoesNotSupportClipboard": "浏览器不支持读取剪贴板，请在文本框中按Ctrl+V",
   "ui.clipboardPanels.copyNotCompletedTryAgain": "复制未完成，可重试或手动选择预览文字",
   "ui.clipboardPanels.pasteTextIntoUpperText": "粘贴文字到上方文本框，或点击“读取剪贴板”。",
-  "ui.clipboardPanels.pastedCellsCanBeUndone": "已粘贴 {count} 格，可整批撤销",
+  "ui.clipboardPanels.pastedCellsCanBeUndone": {
+    "plural": "count",
+    "forms": {
+      "other": "已粘贴 {count} 格，可整批撤销"
+    }
+  },
   "ui.clipboardPanels.previewOnlyShowsFirstCharacters": "预览仅显示前10,000字符；复制包含完整内容",
   "ui.clipboardPanels.previewUpRowsColumns": "；预览最多6行、8列",
   "ui.clipboardPanels.provideValidSourceHeaderRow": "请提供有效的源表头行",
@@ -2718,8 +2747,6 @@
   "ui.common.delete": "删除",
   "ui.common.displayValue": "显示值",
   "ui.common.editCopy": "编辑副本",
-  "ui.common.electionDistrictExtendsBeyondEditable": "选区超出可编辑区域",
-  "ui.common.electoralDistrictChangedPasteInformation": "选区已变化，请重新粘贴",
   "ui.common.empty": "（空白）",
   "ui.common.ending": "结尾是",
   "ui.common.equal": "等于",
@@ -2764,6 +2791,12 @@
   "ui.common.previousPage": "上一页",
   "ui.common.readFieldsOnBothSides": "请先读取两侧字段",
   "ui.common.reading": "正在读取…",
+  "ui.common.recordCount": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 条记录"
+    }
+  },
   "ui.common.remove": "移除",
   "ui.common.right": "右",
   "ui.common.saved": "已保存",
@@ -2775,8 +2808,16 @@
   "ui.common.selectedAreaExceedsMaximumEditing": "区域超出一次编辑容量，请缩小范围",
   "ui.common.selection": "选区",
   "ui.common.selectionBeingFilled": "正在填充选区",
+  "ui.common.selectionChangedPasteAgain": "选区已变化，请重新粘贴",
+  "ui.common.selectionOutsideEditableArea": "选区超出可编辑区域",
   "ui.common.source": "来源",
-  "ui.common.sourceOrElectoralDistrictChanged": "来源或选区已变化，请关闭后重新选择",
+  "ui.common.sourceCount": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 个来源"
+    }
+  },
+  "ui.common.sourceOrSelectionChangedReopen": "来源或选区已变化，请关闭对话框后重新选择",
   "ui.common.status": "状态",
   "ui.common.sum": "求和",
   "ui.common.taskListInvalidTryAgain": "任务列表无效，请刷新重试",
@@ -2857,7 +2898,6 @@
   "ui.composition.sourceNotOpened": "来源未打开",
   "ui.composition.sourceRange": "来源 {index} 范围",
   "ui.composition.sourceWorksheets": "来源 {index} 工作表",
-  "ui.composition.thereRecords": "{rows} 条记录",
   "ui.composition.totalItems": "共 {count} 个",
   "ui.composition.unmatchedColumnsSetEmpty": "未匹配设为空列",
   "ui.composition.unreadFields": "未读取字段",
@@ -3050,8 +3090,12 @@
   "ui.databaseSnapshots.snapshotVerificationResultDoesNot": "快照核验结果与选择不一致",
   "ui.databaseSnapshots.stillReferenced": "仍被引用：{value}",
   "ui.databaseSnapshots.table": "{sheets} 张表",
-  "ui.databaseSnapshots.thereRecords": "{records} 条记录",
-  "ui.databaseSnapshots.totalCopies": "共 {count} 份",
+  "ui.databaseSnapshots.totalCopies": {
+    "plural": "count",
+    "forms": {
+      "other": "共 {count} 份"
+    }
+  },
   "ui.databaseSnapshots.verificationDetails": "核验详情",
   "ui.databaseSnapshots.verifyDateCapacityRange": "请核对日期和容量范围",
   "ui.databaseSnapshots.verifying": "正在核验 {name}",
@@ -3062,11 +3106,21 @@
   "ui.editCopy.applyOrAbandonCurrentInput": "请先应用或放弃当前输入",
   "ui.editCopy.applyRules": "应用规则",
   "ui.editCopy.applyThisBatch": "应用此批",
+  "ui.editCopy.batchCellCount": {
+    "plural": "count",
+    "forms": {
+      "other": "{ref} → {ref2}，{count} 格"
+    }
+  },
   "ui.editCopy.bucheng": "步长",
   "ui.editCopy.calculationResult": "计算结果",
   "ui.editCopy.calculations": "{status} · {iterations} 次计算",
-  "ui.editCopy.cell": "{ref} → {ref2}，{count} 格",
-  "ui.editCopy.cellsCopied": "已复制 {rows} 格",
+  "ui.editCopy.cellsCopied": {
+    "plural": "count",
+    "forms": {
+      "other": "已复制 {count} 格"
+    }
+  },
   "ui.editCopy.cellsNotYetRead": "尚未读取单元格",
   "ui.editCopy.cellsProtectedPrefix": "{protected} 格添加保护前缀",
   "ui.editCopy.checkingProgress": "正在检查…",
@@ -3125,7 +3179,12 @@
   "ui.editCopy.reviewSubmit": "核对提交",
   "ui.editCopy.revise": "修订 {revision}",
   "ui.editCopy.revised": "{detail} · 修订 {revision}",
-  "ui.editCopy.revisionCellModifications": "修订 {revision} · {changed} 格修改",
+  "ui.editCopy.revisionCellModifications": {
+    "plural": "changed",
+    "forms": {
+      "other": "修订 {revision} · {changed} 格修改"
+    }
+  },
   "ui.editCopy.revisionRefreshedCurrentInputRetained": "已刷新修订，当前输入已保留",
   "ui.editCopy.revisionsHaveGenerated": "已生成修订 {revision}{detail}",
   "ui.editCopy.rule": "· {rulesChanged} 条规则",
@@ -3178,7 +3237,12 @@
   "ui.editGrid.pastingSelectedArea": "正在粘贴选区",
   "ui.editGrid.pivotLayout": "透视布局",
   "ui.editGrid.refreshingRevisions": "正在刷新修订…",
-  "ui.editGrid.revisingStructure": "修订 {revision} · {changed} 格修改{detail}",
+  "ui.editGrid.revisingStructure": {
+    "plural": "changed",
+    "forms": {
+      "other": "修订 {revision} · {changed} 格修改{detail}"
+    }
+  },
   "ui.editGrid.revisionsHaveRefreshedCheckInput": "已刷新修订，请核对输入后按 Enter",
   "ui.editGrid.selectPasteLocationEscCancel": "选择粘贴位置，Esc 取消剪切",
   "ui.editGrid.selectingAreaProgress": "正在清除选区",
@@ -3188,10 +3252,10 @@
   "ui.editGridList.readingOptions": "正在读取选项",
   "ui.editGridPaste.column": "{w} 列",
   "ui.editGridPaste.copiedAreaExceedsEditingCapacity": "复制区域超过编辑容量",
-  "ui.editGridPaste.moving": "{h} 行",
   "ui.editGridPaste.numberVisibleRowsAfterFiltering": "筛选后的可见行不足，无法粘贴整个区域",
   "ui.editGridPaste.onlyPasteable": "仅粘贴可见的 {size}",
   "ui.editGridPaste.pastingAll": "粘贴全部 {size}",
+  "ui.editGridPaste.rowCount": "{h} 行",
   "ui.editGridPaste.rowsColumns": "{h} 行 × {w} 列",
   "ui.editGridPaste.selectRectanglePasteOrMatch": "请选择一个粘贴起点或与复制区域匹配的矩形",
   "ui.editGridRange.browserNotReadClipboardPress": "浏览器未读取剪贴板，请按 Ctrl+V 粘贴",
@@ -3232,7 +3296,12 @@
   "ui.editPivotCriteria.notAtBeginning": "开头不是",
   "ui.editPivotCriteria.startEndTimeAutomatic": "起止时间（自动）",
   "ui.editPivotCriteria.startEndTimeCustomizable": "起止时间（自定义）",
-  "ui.editPivotDateFilter.dateFilterItem": "日期筛选 · {count} 项",
+  "ui.editPivotDateFilter.dateFilterItem": {
+    "plural": "count",
+    "forms": {
+      "other": "日期筛选 · {count} 项"
+    }
+  },
   "ui.editPivotDateFilter.dateFiltering": "日期筛选",
   "ui.editPivotDateFilter.dateFilteringf3131b8": "日期筛选 · {describe}",
   "ui.editPivotDateFilter.earlierThan": "早于",
@@ -3313,7 +3382,12 @@
   "ui.export.exportTaskBecomeInvalidRe": "导出任务已失效，请重新导出",
   "ui.export.exportingEntireWorkbookWillCreate": "导出整本工作簿会为尚未索引的工作表建立索引，大表可能生成较大文件。",
   "ui.export.failedReadStatus": "状态读取失败：{detail}",
-  "ui.export.filtersAppliedRows": "已筛选：{filteredRows} 行",
+  "ui.export.filtersAppliedRows": {
+    "plural": "filteredRows",
+    "forms": {
+      "other": "已筛选：{filteredRows} 行"
+    }
+  },
   "ui.export.htmlContainsOnlyBasicStyles": "HTML 仅包含基础样式且上限为 15 万格；如需完整格式请选择 XLSX。",
   "ui.export.keepContiguousAreaWhenExporting": "导出选区请保留一个连续区域",
   "ui.export.oneJsonRecordOutputEach": "每行输出一条 JSON 记录，包含行号、地址、公式、缓存值与类型。",
@@ -3328,7 +3402,12 @@
   "ui.export.unknownError": "未知错误",
   "ui.export.usedAreas": "已用区域",
   "ui.export.whenExportingOnlySingleWorksheet": "仅导出单个工作表时，跨表公式可能失效；如需保留跨表引用请选择整个工作簿。",
-  "ui.export.worksheet": "{count} 个工作表",
+  "ui.export.worksheet": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 个工作表"
+    }
+  },
   "ui.fieldPicker.canSelectMaximumFields": "最多选择 {limit} 个字段",
   "ui.fieldPicker.clearThisPage": "清空本页",
   "ui.fieldPicker.disableFieldSelection": "关闭字段选择",
@@ -3429,7 +3508,6 @@
   "ui.gridInteractions.requestCancelingFilterTasksReceived": "已请求取消筛选任务",
   "ui.gridInteractions.selectedArea": "1 处选区",
   "ui.gridInteractions.upRegionsCanBeSelected": "最多同时选择256处区域",
-  "ui.gridInteractions.votingDistrictLocatedAt": "{count} 处选区",
   "ui.gridSizing.adjustHeightRow": "调整第 {index} 行高度",
   "ui.gridSizing.adjustWidthColumn": "调整 {colName} 列宽度",
   "ui.gridSizing.adjustedAutomaticallyBasedOn": "{detail}已根据{detail2}自动调整",
@@ -3490,7 +3568,12 @@
   "ui.inspect.noCellsThatMeetCriteria": "没有找到符合条件的单元格",
   "ui.inspect.noMatchingResultsCopy": "没有可复制的匹配结果",
   "ui.inspect.onlyFirstItemsListed": "· 仅列出前 {count} 条",
-  "ui.inspect.rowsResultsHaveCopiedTab": "已复制 {count} 条结果（制表符分隔）",
+  "ui.inspect.rowsResultsHaveCopiedTab": {
+    "plural": "count",
+    "forms": {
+      "other": "已复制 {count} 条结果（制表符分隔）"
+    }
+  },
   "ui.inspect.selectContiguousAreaLocationCheck": "定位检查请选择一个连续区域",
   "ui.inspect.selectUpRowsOneColumn": "超大表请先选取不超过{largeDataRows}行的单列区域，再运行查重",
   "ui.inspect.thisCheckCanceled": "已取消本次检查",
@@ -3641,7 +3724,6 @@
   "ui.main.solidificationSavingVerificationDatabase": "固化 保存 核验 数据库",
   "ui.main.sort": "排序",
   "ui.main.sourceDataChangedReselectTag": "编辑来源已变化，请重新选择标记",
-  "ui.main.statisticalElectoralDistricts": "统计选区",
   "ui.main.suspectedDuplicateCandidatesCompleteCount": "疑似重复候选（完整计数、有限位置样例）",
   "ui.main.tableHeadersTsvMarkdownJson": "表头 TSV Markdown JSON 原值 公式 复制",
   "ui.main.taskRestored": "任务恢复",
@@ -3713,7 +3795,6 @@
   "ui.navigation.thisTableFilteredViewClear": "该表处于筛选视图，请先清除筛选后重试",
   "ui.navigation.ultraLargeDataModeTurn": "超大数据模式关闭纵向 Ctrl+方向键扫描；请使用地址框或 Ctrl+Home / Ctrl+End 定位",
   "ui.navigation.unableLocateCell": "无法定位单元格：{ref}",
-  "ui.navigation.votingDistrictLocatedAt": "{count} 处选区",
   "ui.navigation.worksheetNotFound": "找不到工作表：{sheet}",
   "ui.numbers.analysisDisplaySettingsInvalid": "分析显示设置无效",
   "ui.onlineDatabase.caCertificateExceedsKb": "CA 证书超过 64 KB",
@@ -3732,7 +3813,12 @@
   "ui.onlineDatabase.selectedTable": "已选 {size} 张表",
   "ui.onlineDatabase.serviceName": "服务名",
   "ui.onlineDatabase.table": "表",
-  "ui.onlineDatabase.tablesOrViews": "{matchCount} 个表或视图",
+  "ui.onlineDatabase.tablesOrViews": {
+    "plural": "matchCount",
+    "forms": {
+      "other": "{matchCount} 个表或视图"
+    }
+  },
   "ui.onlineDatabase.thereNoReadableTablesOr": "当前账户下没有可读的表或视图",
   "ui.onlineDatabase.upTablesCanBeOpened": "一次最多打开 {tablesLimit} 张表",
   "ui.onlineDatabase.view": "视图",
@@ -3779,7 +3865,6 @@
   "ui.pivotView.scannedRows": "已扫描 {formatCountNumber} 行 · {detail}",
   "ui.pivotView.sourceFiles": "来源文件",
   "ui.pivotView.sourceTable": "来源表",
-  "ui.pivotView.sources": "{count} 个来源",
   "ui.pivotView.summaryThisLayer": "本层范围汇总",
   "ui.pivotView.thereItemsThatNeedVerification": "本次分析存在需核对项目，请查看图表上方提示",
   "ui.pivotView.total": "合计 · {resultMetricCaption}",
@@ -3838,7 +3923,12 @@
   "ui.printing.page": "第 {index} / {pages} 页",
   "ui.printing.pageBreakPreview": "分页预览",
   "ui.printing.pageDetails": "页面详情",
-  "ui.printing.pageExportedCanPrintDraft": "已导出 {count} 页，可打开底稿打印或另存为 PDF",
+  "ui.printing.pageExportedCanPrintDraft": {
+    "plural": "count",
+    "forms": {
+      "other": "已导出 {count} 页，可打开底稿打印或另存为 PDF"
+    }
+  },
   "ui.printing.pageOrder": "页序",
   "ui.printing.pageSettings": "页面设置",
   "ui.printing.paginationDraftHtml": "{detail}_分页底稿.html",
@@ -3928,7 +4018,12 @@
   "ui.printingOutput.fontProvidedSystemThatOpens": "字体由打开底稿的系统提供，缺少原字体时使用替代字体。",
   "ui.printingOutput.outputPageSegmentExceedsConfirmed": "输出页段超出已确认的分页范围",
   "ui.printingOutput.page": "{source} · 第 {page} 页",
-  "ui.printingOutput.pagePrintableOrPdfFormat": "{count} 页 · 可打印或另存为 PDF",
+  "ui.printingOutput.pagePrintableOrPdfFormat": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 页 · 可打印或另存为 PDF"
+    }
+  },
   "ui.printingOutput.pageSegmentsCanBeFilled": "页段可填写 1-3,5",
   "ui.printingOutput.subdocumentContentExceedsCapacityExport": "底稿内容超过容量，请分段导出",
   "ui.printingOutput.thereNoPrintablePagesSelected": "所选范围没有可打印页面",
@@ -3956,11 +4051,16 @@
   "ui.profile.noAvailableValues": "无可用数值",
   "ui.profile.numericalStatistics": "数值统计",
   "ui.profile.otherValues": "其他值",
-  "ui.profile.pages": "{count} 次",
   "ui.profile.percentile": "{percent}%分位",
   "ui.profile.quantiles": "分位数",
   "ui.profile.totalRows": "总格数",
   "ui.profile.valueDistribution": "数值分布",
+  "ui.profile.valueFrequency": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 次"
+    }
+  },
   "ui.profileModel.statisticalResultsDoNotMatch": "统计结果与当前来源或范围不符，请重试",
   "ui.queryEditor.absoluteValue": "绝对值",
   "ui.queryEditor.addPrefix": "添加前缀",
@@ -4027,21 +4127,40 @@
   "ui.readingMode.softGray": "柔灰",
   "ui.readingMode.warmGray": "暖灰",
   "ui.readingMode.warmPaper": "暖纸",
-  "ui.recent.daysBefore": "{value}天前",
+  "ui.recent.daysBefore": {
+    "plural": "value",
+    "forms": {
+      "other": "{value}天前"
+    }
+  },
   "ui.recent.failureReadLatestFile": "最近文件读取失败：{detail}",
   "ui.recent.fileMovedOrDeleted": "文件已移动或删除",
   "ui.recent.fileMovedOrDeletedCan": "文件已移动或删除，可移除该记录后重新选择文件",
   "ui.recent.fileNotOriginalLocationSelect": "文件不在原位置，请重新选择文件",
   "ui.recent.filesThatHaveOpenedWill": "打开过的文件会列在这里",
-  "ui.recent.hoursAgo": "{value}小时前",
+  "ui.recent.hoursAgo": {
+    "plural": "value",
+    "forms": {
+      "other": "{value}小时前"
+    }
+  },
   "ui.recent.justNow": "刚刚",
   "ui.recent.lastMonth": "上个月",
   "ui.recent.lastOpen": "上次打开",
   "ui.recent.lastWorkbookOpened": "最近一次打开的工作簿",
   "ui.recent.longTimeAgo": "很久以前",
-  "ui.recent.minutesAgo": "{value}分钟前",
-  "ui.recent.monthsAgo": "{months}个月前",
-  "ui.recent.monthsAgo758e818": "{value}个月前",
+  "ui.recent.minutesAgo": {
+    "plural": "value",
+    "forms": {
+      "other": "{value}分钟前"
+    }
+  },
+  "ui.recent.monthsAgo": {
+    "plural": "months",
+    "forms": {
+      "other": "{months}个月前"
+    }
+  },
   "ui.recent.noMatchingFilesFound": "没有匹配的文件",
   "ui.recent.openingTime": "打开时间：{exact}",
   "ui.recent.originalFileSize": "原文件大小：{textContent}",
@@ -4050,7 +4169,12 @@
   "ui.recent.removedFromListFileNot": "从列表移除（不删除文件）",
   "ui.recent.table": "{sheetCount} 张表",
   "ui.recent.timeUnknown": "时间未知",
-  "ui.recent.totalFiles": "共 {count} 个文件",
+  "ui.recent.totalFiles": {
+    "plural": "count",
+    "forms": {
+      "other": "共 {count} 个文件"
+    }
+  },
   "ui.recent.unpin": "取消置顶",
   "ui.recipes.analysisPlanSavedLocally": "分析方案已保存到本机",
   "ui.recipes.analysisPlansHaveRun": "已运行分析方案：{name}",
@@ -4121,7 +4245,6 @@
   "ui.reconcile.duplicateFieldNamesEnterColumn": "字段名重复，请输入列字母或序号",
   "ui.reconcile.duplicatedPrimaryKey": "重复主键",
   "ui.reconcile.entries": "{done} / {total} 条",
-  "ui.reconcile.equalItems": "等{count}条",
   "ui.reconcile.exactValue": "按精确数值",
   "ui.reconcile.exportCompleteResultAsCsv": "，完整结果请导出CSV",
   "ui.reconcile.exportSourcePair": "{name} / {sheet} 与 {name2} / {sheet2}（{detail}）",
@@ -4194,6 +4317,7 @@
   "ui.reconcile.thereNoSuchRecordsCurrent": "当前样例中没有此类记录。",
   "ui.reconcile.thisSetFieldsRemoved": "移除此组字段",
   "ui.reconcile.toleranceWithin": "容差内",
+  "ui.reconcile.totalMatchingRows": "等{count}条",
   "ui.reconcile.validExceptionPrimaryKeysCategories": "有效异常主键、分类及组内笔数{detail}",
   "ui.reconcile.verificationCompleted": "核对完成",
   "ui.reconcile.verificationMethod": "核对方式",
@@ -4331,7 +4455,12 @@
   "ui.relations.notMatched": "未匹配",
   "ui.relations.openDataFileFirst": "请先打开数据文件",
   "ui.relations.previewContentTooLargeExport": "预览内容过大，请导出查看",
-  "ui.relations.previewItems": "预览 {previewCount} 条",
+  "ui.relations.previewItems": {
+    "plural": "previewCount",
+    "forms": {
+      "other": "预览 {previewCount} 条"
+    }
+  },
   "ui.relations.readingFields": "读取字段",
   "ui.relations.readingFieldsTable": "正在读取{detail}表字段…",
   "ui.relations.refreshSourceInformation": "刷新来源",
@@ -4409,11 +4538,17 @@
   "ui.searchPanel.and": "并且",
   "ui.searchPanel.cacheValue": "缓存值",
   "ui.searchPanel.cachedDisplayValue": "缓存显示值",
+  "ui.searchPanel.cachedMatchSummary": "{detail} · {hits} 条",
   "ui.searchPanel.content": "内容",
   "ui.searchPanel.copyResults": "复制结果",
   "ui.searchPanel.copyThisPagePreview": "复制本页预览",
   "ui.searchPanel.currentTable": "当前表",
-  "ui.searchPanel.displayResults": "显示 {count} / {count2} 条结果",
+  "ui.searchPanel.displayResults": {
+    "plural": "count2",
+    "forms": {
+      "other": "显示 {count} / {count2} 条结果"
+    }
+  },
   "ui.searchPanel.displayUpItems": "（最多显示500条）",
   "ui.searchPanel.enterContentSearch": "输入内容并搜索",
   "ui.searchPanel.enterExpressionOrSelectExample": "输入表达式，或选择下面的示例",
@@ -4436,23 +4571,44 @@
   "ui.searchPanel.nullValues": "空值",
   "ui.searchPanel.or": "或者",
   "ui.searchPanel.originalFormula": "原始公式",
-  "ui.searchPanel.pageRowColumn": "第 {count} 页 · {count2} 条{detail}",
+  "ui.searchPanel.pageResultCount": "第 {count} 页 · {count2} 条{detail}",
   "ui.searchPanel.range": "范围",
   "ui.searchPanel.reference": "引用",
   "ui.searchPanel.regularExpression": "正则",
-  "ui.searchPanel.results": "{count} 条结果",
-  "ui.searchPanel.resultsHaveExported": "已导出 {count} 条结果",
+  "ui.searchPanel.results": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 条结果"
+    }
+  },
+  "ui.searchPanel.resultsHaveExported": {
+    "plural": "count",
+    "forms": {
+      "other": "已导出 {count} 条结果"
+    }
+  },
   "ui.searchPanel.rowsItems": "{progress}% · {scanned}/{total} 行 · {count} 条",
   "ui.searchPanel.searchCanceledFoundResultsStill": "已取消搜索 · 已找到的结果仍可访问",
   "ui.searchPanel.searchFailed": "搜索失败",
   "ui.searchPanel.searchResultsRetained": "搜索结果已保留",
   "ui.searchPanel.searching": "搜索中",
   "ui.searchPanel.seconds": "· {durationMs}秒",
-  "ui.searchPanel.sentences": "{detail} · {hits} 条",
-  "ui.searchPanel.sentencese87eb4f": "{stage} · {count} 条",
+  "ui.searchPanel.stageMatchCount": "{stage} · {count} 条",
   "ui.searchPanel.syntaxCorrectCombinedJudgmentWill": "语法正确 · 运行时将逐行联合判断",
-  "ui.searchPanel.thereTotalMatches": "共 {count} 条匹配",
+  "ui.searchPanel.thereTotalMatches": {
+    "plural": "count",
+    "forms": {
+      "other": "共 {count} 条匹配"
+    }
+  },
   "ui.searchPanel.worksheet": "工作表",
+  "ui.selection.rangeCount": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 处选区"
+    }
+  },
+  "ui.selection.statisticsTitle": "统计选区",
   "ui.selectionQuick.cancelledRetainingPreviousResults": "已取消，保留上次结果。",
   "ui.selectionQuick.columnColumnDistribution": "逐列分布",
   "ui.selectionQuick.difference": "差额 {colName} − {colName2}",
@@ -4500,18 +4656,22 @@
   "ui.selectionQuick.sourceColumnSegmentedAverage": "源列 {colName} · 分段平均",
   "ui.selectionQuick.sourceFirstRowLastRow": "源首行→末行",
   "ui.selectionQuick.subtractedColumns": "被减列",
+  "ui.selectionQuick.totalHiddenColumns": "等 {count} 列",
   "ui.selectionQuick.unpairedRowsMarked": "· 未配对 {unpaired} 行",
   "ui.selectionQuick.viewStatisticsTrends": "查看统计与趋势",
-  "ui.selectionQuick.waitColumn": "等 {count} 列",
   "ui.selectionQuickModel.quickAnalysisResultsDoNot": "快速分析结果与当前选区不符，请重新运行",
   "ui.selectionQuickModel.segmentAverage": "分段平均",
-  "ui.selectionStats.atPoint": "{count} 处",
   "ui.selectionStats.averageValue": "平均值",
   "ui.selectionStats.chineseUnitSeparators": "带中文单位分隔",
   "ui.selectionStats.counting": "正在统计…",
   "ui.selectionStats.currentEnvironmentDoesNotSupport": "当前环境不支持直接复制，请使用系统剪贴板快捷键",
   "ui.selectionStats.exceedsImmediateStatisticsLimit": "超出即时统计限额",
-  "ui.selectionStats.grid": "{upper} 格",
+  "ui.selectionStats.grid": {
+    "plural": "upper",
+    "forms": {
+      "other": "{upper} 格"
+    }
+  },
   "ui.selectionStats.hundredMillion": "亿",
   "ui.selectionStats.lastWeek": "万亿",
   "ui.selectionStats.maximumValue": "最大值",
@@ -4519,6 +4679,12 @@
   "ui.selectionStats.notAvailable": "暂不可用",
   "ui.selectionStats.numericalCounts": "数值计数",
   "ui.selectionStats.preciseStatisticsMultipleSelectionsDisplayed": "多选区精确统计显示在状态栏；详细分析可选择一个连续区域",
+  "ui.selectionStats.rangeCount": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 处"
+    }
+  },
   "ui.selectionStats.separatedThousands": "按万位分隔",
   "ui.selectionStats.statistics": "统计",
   "ui.selectionStats.statisticsNotAvailableYet": "统计暂不可用",
@@ -4609,7 +4775,12 @@
   "ui.sheetController.viewQuerySourcesInconsistent": "视图查询来源不一致",
   "ui.sheets.addNewColumn": "添加新列",
   "ui.sheets.analysisTableStillUnsavedContent": "分析表仍有未保存内容，请先重试保存后再定位",
-  "ui.sheets.cellsNotSaved": "{count}格未保存",
+  "ui.sheets.cellsNotSaved": {
+    "plural": "count",
+    "forms": {
+      "other": "{count}格未保存"
+    }
+  },
   "ui.sheets.clickEditColumnNamesWill": "点击编辑列名，完成后自动保存",
   "ui.sheets.confirmDeleteEditWorksheet": "确认删除编辑工作表",
   "ui.sheets.createNewEditableWorksheet": "新建可编辑工作表",
@@ -4665,7 +4836,12 @@
   "ui.snapshots.analyzeSnapshots": "分析快照",
   "ui.snapshots.baseline": "基准为0",
   "ui.snapshots.blankColumns": "空白列",
-  "ui.snapshots.categories": "{count} 个分类",
+  "ui.snapshots.categories": {
+    "plural": "count",
+    "forms": {
+      "other": "{count} 个分类"
+    }
+  },
   "ui.snapshots.categoryTrends": "{detail}分类趋势",
   "ui.snapshots.changes": "变化",
   "ui.snapshots.chooseSnapshot": "选择快照",
@@ -5011,7 +5187,6 @@
   "ui.workspace.indexingTimeoutOrCanceled": "建立索引超时或已取消",
   "ui.workspace.maximumFilteringConditions": "最多8个筛选条件",
   "ui.workspace.maximumFilteringCriteria": "最多8条筛选条件",
-  "ui.workspace.moving": "{formatCountNumber} 行",
   "ui.workspace.myDataAnalysis": "我的数据分析",
   "ui.workspace.nullValues": "空值",
   "ui.workspace.numberSourceRecords": "{formatCountNumber} 条源记录{detail}",
@@ -5033,6 +5208,7 @@
   "ui.workspace.resultTaskExpiredRunAnalysis": "结果任务已过期，请重新运行分析后导出",
   "ui.workspace.resultTaskExpiredRunAnalysisa5cb6ac": "结果任务已过期，请重新运行分析后保存",
   "ui.workspace.retrieveUnconfirmedAnalysisInputsClick": "找回未确认的分析输入；核对后点击重试保存",
+  "ui.workspace.rowCount": "{formatCountNumber} 行",
   "ui.workspace.rowExtractedOriginalWorkbookRemains": "已提取 {detail} 行{detail2}，原工作簿未修改",
   "ui.workspace.rowLimitWasReachedAdd": "；已达到1万行上限，请增加筛选条件",
   "ui.workspace.saveAnalysisReport": "保存分析报表",
@@ -5042,7 +5218,6 @@
   "ui.workspace.selectionCanceledOriginalRangeRetained": "已取消选择，保留原范围",
   "ui.workspace.solutionResultsDoNotMatch": "方案结果与目标来源不一致",
   "ui.workspace.sourceDetails": "来源明细",
-  "ui.workspace.sources": "{count} 个来源",
   "ui.workspace.successfullyReadFieldsSelectedRange": "请先成功读取所选范围的字段",
   "ui.workspace.suspectedDuplication": "疑似重复",
   "ui.workspace.targetTableChangedAfterAnalysis": "目标表在分析后发生变化，请重新核对字段；当前结果保留",

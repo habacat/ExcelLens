@@ -3,7 +3,7 @@
  * exact/tolerance comparison, audit record rebinding, version/batch comparison,
  * and background job resumption.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinClauses, joinColumns, joinList, labelPair, t as localize } from '../core/i18n.ts';
 import type {
   ApiClient,
   ApiRequestOptions,
@@ -523,7 +523,15 @@ export class Reconcile {
       },
       onProgress: (status) =>
         this.progress(
-          `${status.stage || localize('ui.reconcile.verifying')}${status.total ? `　${localize('ui.reconcile.entries', { done: (status.done || 0).toLocaleString(interfaceLocale()), total: status.total.toLocaleString(interfaceLocale()) })}` : ''}`,
+          joinColumns([
+            status.stage || localize('ui.reconcile.verifying'),
+            status.total
+              ? localize('ui.reconcile.entries', {
+                  done: (status.done || 0).toLocaleString(interfaceLocale()),
+                  total: status.total.toLocaleString(interfaceLocale()),
+                })
+              : '',
+          ]),
         ),
     });
     this.bind();
@@ -847,8 +855,14 @@ export class Reconcile {
       }).then(decodeReconcileSourceInfo);
       if (epoch !== this.epoch || serial !== this.sides[side].serial) return;
       state.info = info;
-      this.infoEl(side).textContent =
-        localize('ui.reconcile.dataEntriesColumns', { total: info.total.toLocaleString(interfaceLocale()), count: info.fields.length.toLocaleString(interfaceLocale()), detail: info.notice ? `；${info.notice}` : '' });
+      this.infoEl(side).textContent = joinClauses([
+        localize('ui.reconcile.dataEntriesColumns', {
+          total: info.total.toLocaleString(interfaceLocale()),
+          count: info.fields.length.toLocaleString(interfaceLocale()),
+          detail: '',
+        }),
+        info.notice ?? '',
+      ]);
       this.options(side, info);
       if (this.ready() && !this.isMapped()) this.suggestMappings();
     } catch (error: unknown) {
@@ -1272,7 +1286,7 @@ export class Reconcile {
     const parts = [localize('ui.reconcile.leftRight', { name: r.left.name, sheet: r.left.sheet, name2: r.right.name, sheet2: r.right.sheet })];
     if (this.resultBaseline) {
       const base = this.resultBaseline;
-      parts.push(localize('ui.reconcile.baseline', { inputs: base.inputs.map((input) => `${input.name} / ${input.sheet}`).join('、') }));
+      parts.push(localize('ui.reconcile.baseline', { inputs: joinList(base.inputs.map((input) => `${input.name} / ${input.sheet}`)) }));
       if (r.exceptionGroupsSHA256) {
         parts.push(
           localize('ui.reconcile.validExceptionPrimaryKeysCategories', { detail: r.exceptionGroupsSHA256 === base.exceptionGroupsSHA256 ? localize('ui.reconcile.same') : localize('ui.reconcile.changesOccurred') }),
@@ -1281,7 +1295,7 @@ export class Reconcile {
     }
     if (r.recordError) parts.push(localize('ui.reconcile.verificationRecordsUnavailable', { detail: r.recordError }));
     if (this.configChanged) parts.push(localize('ui.reconcile.configurationChangedFollowingValuesRemain'));
-    requireEl('reconcileResultSource').textContent = parts.join('　');
+    requireEl('reconcileResultSource').textContent = joinColumns(parts);
   }
 
   private renderResult(): void {
@@ -1379,7 +1393,7 @@ export class Reconcile {
           cell.append(this.sourceButton(side, row, keyCol, String(row)), document.createTextNode(' '));
         }
         if (count > rows.length) {
-          cell.append(document.createTextNode(localize('ui.reconcile.equalItems', { count: count.toLocaleString(interfaceLocale()) })));
+          cell.append(document.createTextNode(localize('ui.reconcile.totalMatchingRows', { count: count.toLocaleString(interfaceLocale()) })));
         }
       }
 
@@ -1422,7 +1436,10 @@ export class Reconcile {
           const comparison = group.comparisons?.[i];
           if (comparison?.delta && comparison.delta !== '0') {
             reasons.push(
-              `${title.textContent}：${comparison.delta}${comparison.withinTolerance ? localize('ui.reconcile.withinTolerance') : ''}`,
+              labelPair(
+                title.textContent,
+                `${comparison.delta}${comparison.withinTolerance ? localize('ui.reconcile.withinTolerance') : ''}`,
+              ),
             );
           }
           if (comparison?.reason) reasons.push(comparison.reason);

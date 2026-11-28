@@ -9,7 +9,7 @@ import {
 } from '../core/http-decoders.generated.ts';
 import { errorMessage, formatBytes } from '../core/display-format.ts';
 import { readAppToken, requireButton, requireEl } from '../core/dom.ts';
-import { interfaceLocale, languageHeader, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinColumns, languageHeader, t as localize } from '../core/i18n.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -82,7 +82,7 @@ function initStorageRecovery(): void {
         holder.replaceChildren(
           ...(data.groups ?? []).map((group) => {
             const row = document.createElement('p');
-            row.textContent = `${group.name}　${group.error || formatBytes(group.allocated)}`;
+            row.textContent = joinColumns([group.name, group.error || formatBytes(group.allocated)]);
             return row;
           }),
         );

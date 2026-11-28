@@ -2,7 +2,7 @@
  * Lazy branches own only bounded responses. Runtime job IDs never enter a
  * saved query, and a cancelled late start is cleared by its own job owner.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, labelPair, t as localize } from '../core/i18n.ts';
 import { decodeAnalysisTreeStatusResponse } from '../core/http-decoders.generated.ts';
 import type {
   AnalysisCell,
@@ -741,7 +741,7 @@ export class AnalysisTreeRenderer {
         'aria-label',
         (hasChildren ? (node?.expanded ? `${localize('ui.tree.putAway')} ` : `${localize('ui.tree.expand')} `) : `${localize('ui.tree.viewDetails')} `) +
           path
-            .map((v, i) => `${fieldName(q.rows[i] ?? '')}：${v === '' ? localize('ui.tree.blankValues') : v}`)
+            .map((v, i) => labelPair(fieldName(q.rows[i] ?? ''), v === '' ? localize('ui.tree.blankValues') : v))
             .join(' / '),
       );
 

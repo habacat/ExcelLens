@@ -4,6 +4,7 @@
  */
 import type { MergeRange } from '../contracts/common.ts';
 import type { CellData, RowData, SheetViewportResponse } from '../contracts/workbook.ts';
+import { joinClauses } from '../core/i18n.ts';
 import { estimateConditionalBytes } from './conditional.ts';
 import { estimateRichTextBytes } from './richtext.ts';
 import type { ViewportBounds, ViewportEntry, ViewportRequest } from './state.ts';
@@ -358,7 +359,7 @@ export class TileCache {
           model ??= source;
           byCol = rowColumns(source);
           if (source?.presentationNotice && !notice.includes(source.presentationNotice)) {
-            notice += (notice ? '；' : '') + source.presentationNotice;
+            notice = joinClauses([notice, source.presentationNotice]);
           }
           linkError ||= Boolean(owner.data.hyperlinkError);
         }

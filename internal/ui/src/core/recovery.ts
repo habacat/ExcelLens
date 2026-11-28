@@ -2,9 +2,9 @@
  * Per-page persistent draft recovery journal (separate from source files and
  * saved analysis data). Only a synced server receipt clears matching pending input.
  */
-import { interfaceLocale, t as localize } from './i18n.ts';
+import { interfaceLocale, joinClauses, joinColumns, t as localize } from './i18n.ts';
 import type { ApiClient, HttpError, SessionService } from '../contracts/common.ts';
-import { errorMessage } from './display-format.ts';
+import { errorMessage, formatBytes } from './display-format.ts';
 import { decodeRecoveryListResponse, decodeRecoverySaveResponse } from './http-decoders.generated.ts';
 
 export type RecoveryKind = 'calculator' | 'analysis';
@@ -457,9 +457,14 @@ function previewLine(kind: RecoveryKind, key: string, value: unknown): string {
   const num = (field: string): number => (typeof rec[field] === 'number' ? rec[field] : Number(rec[field] ?? 0));
   if (kind === 'calculator') {
     const note = str('note');
-    return localize('ui.recovery.rowColumnColumn', { key: Number(key) + 1, str: str('text'), detail: note ? `　${localize('ui.recovery.notes', { note })}` : '' });
+    const base = localize('ui.recovery.rowColumnColumn', {
+      key: Number(key) + 1,
+      str: str('text'),
+      detail: '',
+    });
+    return note ? joinColumns([base, localize('ui.recovery.notes', { note })]) : base;
   }
-  return `${str('book')} / ${str('id')} / ${num('row') + 1},${num('col') + 1}　${str('value')}`;
+  return joinColumns([`${str('book')} / ${str('id')} / ${num('row') + 1},${num('col') + 1}`, str('value')]);
 }
 
 let activeDialog: HTMLDialogElement | null = null;
@@ -565,10 +570,12 @@ export function showRecoveryDialog<TRecord>(
     void run(async () => {
       if (!selected) return;
       const result = await journal.importCopy(selected);
-      status.textContent =
+      const baseStatus =
         localize('ui.recovery.loadedItems', { count: result.count }) +
-        (result.skipped ? localize('ui.recovery.retainSameNumberDraftsOn', { skipped: result.skipped }) : '') +
-        (result.saved ? localize('ui.recovery.restoreCopySaved') : `；${journal.error}`);
+        (result.skipped ? localize('ui.recovery.retainSameNumberDraftsOn', { skipped: result.skipped }) : '');
+      status.textContent = result.saved
+        ? baseStatus + localize('ui.recovery.restoreCopySaved')
+        : joinClauses([baseStatus, journal.error]);
     });
   };
 
@@ -601,11 +608,12 @@ export function showRecoveryDialog<TRecord>(
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'recovery-entry';
-        button.textContent =
-          new Date(entry.updated).toLocaleString(interfaceLocale()) +
-          (entry.backup ? `　${localize('ui.recovery.backUp')}` : '') +
-          (entry.owner === journal.owner ? `　${localize('ui.recovery.thisPage')}` : '') +
-          `　${Math.ceil(entry.bytes / 1024)} KiB`;
+        button.textContent = joinColumns([
+          new Date(entry.updated).toLocaleString(interfaceLocale()),
+          entry.backup ? localize('ui.recovery.backUp') : '',
+          entry.owner === journal.owner ? localize('ui.recovery.thisPage') : '',
+          formatBytes(entry.bytes),
+        ]);
         button.onclick = (): void => {
           void run(async () => {
             const ticket = ++serial;

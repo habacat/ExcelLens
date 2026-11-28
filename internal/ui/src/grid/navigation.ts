@@ -1002,7 +1002,7 @@ export class GridNavigation {
       : MultiSelection.rowCount(S.range, S.filtered, pinnedRows);
     const cols = Math.abs(S.range.col1 - S.range.col2) + 1;
     requireEl('selectionStatus').textContent = S.multiRanges.length
-      ? localize('ui.navigation.votingDistrictLocatedAt', { count: S.multiRanges.length + 1 })
+      ? localize('ui.selection.rangeCount', { count: S.multiRanges.length + 1 })
       : localize('ui.navigation.rowsColumnsCells', { rows, cols, detail: (rows * cols).toLocaleString(interfaceLocale()) });
     applySelectionClasses();
     panels.selectionStats?.schedule();

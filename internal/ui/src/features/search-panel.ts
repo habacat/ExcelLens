@@ -209,7 +209,7 @@ export class SearchPanel {
       query.textContent = `${modeLabel} · ${item.query}`;
       const meta = document.createElement('span');
       meta.className = 'history-meta';
-      meta.textContent = localize('ui.searchPanel.sentences', { detail: item.scope === 'all' ? localize('ui.searchPanel.fullTable') : localize('ui.searchPanel.currentTable'), hits: item.hits });
+      meta.textContent = localize('ui.searchPanel.cachedMatchSummary', { detail: item.scope === 'all' ? localize('ui.searchPanel.fullTable') : localize('ui.searchPanel.currentTable'), hits: item.hits });
       button.append(query, meta);
       button.addEventListener('click', () => {
         requireEl('searchHistoryPanel').hidden = true;
@@ -507,7 +507,7 @@ export class SearchPanel {
           requireInput('searchFull').checked = true;
           const count = data.hitCount ?? 0;
           if (data.status === 'running') {
-            this.displaySummary(localize('ui.searchPanel.sentencese87eb4f', { stage: data.stage || localize('ui.searchPanel.fullTextSearch'), count }));
+            this.displaySummary(localize('ui.searchPanel.stageMatchCount', { stage: data.stage || localize('ui.searchPanel.fullTextSearch'), count }));
             continue;
           }
           this.s.searchJob = null;
@@ -706,7 +706,7 @@ export class SearchPanel {
       requireButton('searchPagePrev').disabled = !previous.length;
       requireButton('searchPageNext').disabled = !page.more;
       requireEl('searchPageCount').textContent =
-        localize('ui.searchPanel.pageRowColumn', { count: previous.length + 1, count2: matches.length, detail: page.previewClipped ? ` ${localize('ui.searchPanel.longTextPreviewShortened')}` : '' });
+        localize('ui.searchPanel.pageResultCount', { count: previous.length + 1, count2: matches.length, detail: page.previewClipped ? ` ${localize('ui.searchPanel.longTextPreviewShortened')}` : '' });
       const copyBtn = requireButton('copySearchResultsBtn');
       copyBtn.title = localize('ui.searchPanel.copyThisPagePreview');
       copyBtn.setAttribute('aria-label', localize('ui.searchPanel.copyThisPagePreview'));

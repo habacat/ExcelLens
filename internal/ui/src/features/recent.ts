@@ -79,7 +79,7 @@ export class RecentWorkbooks {
     if (months === 1) return localize('ui.recent.lastMonth');
     if (months >= 2 && months < 12 && age < 365 * day) return localize('ui.recent.monthsAgo', { months });
     if (age < 60 * day) return localize('ui.recent.lastMonth');
-    if (age < 365 * day) return localize('ui.recent.monthsAgo758e818', { value: Math.max(2, Math.floor(age / (30 * day))) });
+    if (age < 365 * day) return localize('ui.recent.monthsAgo', { months: Math.max(2, Math.floor(age / (30 * day))) });
     return localize('ui.recent.longTimeAgo');
   }
 

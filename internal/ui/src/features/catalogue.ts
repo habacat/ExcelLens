@@ -1,4 +1,4 @@
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import { decodeCatalogueJobStatus } from '../core/http-decoders.generated.ts';
 import type { AsyncJobProgress } from '../contracts/common.ts';
 /**
@@ -487,7 +487,7 @@ export class Catalogue {
     this.offset = offset;
     this.renderList();
     this.controls();
-    this.status((page.complete ? '' : localize('ui.catalogue.tableContentsNotYetComplete')) + page.notices.join('；'));
+    this.status((page.complete ? '' : localize('ui.catalogue.tableContentsNotYetComplete')) + joinClauses(page.notices));
   }
 
   private renderList(): void {

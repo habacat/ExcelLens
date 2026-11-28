@@ -1,7 +1,7 @@
 /**
  * Copy-Special and Paste-Special dialog controllers.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinClauses, t as localize } from '../core/i18n.ts';
 import type { ToastFn } from '../contracts/common.ts';
 import type { ClipboardLimits } from '../contracts/formats.ts';
 import type { ClipboardPayload } from '../contracts/workbook.ts';
@@ -155,7 +155,7 @@ export class CopySpecialController {
         controller.signal,
       );
       if (serial !== this.serial || !this.dialog.open) return;
-      if (!this.snapshot.current()) throw new Error(localize('ui.common.sourceOrElectoralDistrictChanged'));
+      if (!this.snapshot.current()) throw new Error(localize('ui.common.sourceOrSelectionChangedReopen'));
       this.payload = payload;
       this.render();
     } catch (error: unknown) {
@@ -174,7 +174,7 @@ export class CopySpecialController {
     this.result = null;
     requireButton('copySpecialWrite').disabled = true;
     try {
-      if (!this.snapshot.current()) throw new Error(localize('ui.common.sourceOrElectoralDistrictChanged'));
+      if (!this.snapshot.current()) throw new Error(localize('ui.common.sourceOrSelectionChangedReopen'));
       const result = buildSpecialSelection(this.payload, this.options(), this.limits);
       this.result = result;
       requireTextArea('copySpecialPreview').value = result.text.slice(0, 10000);
@@ -183,7 +183,7 @@ export class CopySpecialController {
         result.text.length > 10000 ? localize('ui.clipboardPanels.previewOnlyShowsFirstCharacters') : '',
         ...result.notices,
       ].filter(Boolean);
-      setStatus('copySpecialStatus', notes.join('；'));
+      setStatus('copySpecialStatus', joinClauses(notes));
       requireButton('copySpecialWrite').disabled = false;
     } catch (error: unknown) {
       requireTextArea('copySpecialPreview').value = '';
@@ -197,7 +197,7 @@ export class CopySpecialController {
 
   async write(): Promise<void> {
     if (!this.result || !this.snapshot?.current()) {
-      setStatus('copySpecialStatus', localize('ui.common.sourceOrElectoralDistrictChanged'), true);
+      setStatus('copySpecialStatus', localize('ui.common.sourceOrSelectionChangedReopen'), true);
       return;
     }
     const serial = this.serial;
@@ -430,7 +430,7 @@ export class PasteSpecialController {
       await this.commit(context, changes);
       if (serial === this.serial) {
         this.dialog.close();
-        this.toast(localize('ui.clipboardPanels.pastedCellsCanBeUndone', { count: changes.length.toLocaleString(interfaceLocale()) }), 'success');
+        this.toast(localize('ui.clipboardPanels.pastedCellsCanBeUndone', { count: changes.length }), 'success');
       }
     } catch (error: unknown) {
       if (serial === this.serial) setStatus('pasteSpecialStatus', errorMessage(error), true);

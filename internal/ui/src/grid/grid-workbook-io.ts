@@ -2,7 +2,7 @@
  * Workbook I/O lifecycle: sheet tabs & picker rendering, status bootstrap,
  * file upload/opening, workbook handoff/reset across panels, and index progress.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinClauses, t as localize } from '../core/i18n.ts';
 import type {
   ActivityHandle,
   ApiClient,
@@ -156,7 +156,7 @@ export function renderSourceIntegrity(
   const integrity =
     source?.archiveNotice ||
     (source?.incomplete ? source.notice || localize('ui.gridWorkbookIo.currentDataIncompleteFragmentCannot') : '');
-  const message = [integrity, source?.presentationNotice].filter(Boolean).join('；');
+  const message = joinClauses([integrity, source?.presentationNotice]);
   requireEl('sourceIntegrityMessage').textContent = message;
   const retainBtn = document.getElementById('retainDatabaseSnapshot');
   if (retainBtn) {

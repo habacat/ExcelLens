@@ -319,7 +319,7 @@ func scanCalculatorSelection(ctx context.Context, wb *workbook.Workbook, idx *wo
 		c1, r1, e1 := workbook.ParseCellRef(span.Start)
 		c2, r2, e2 := workbook.ParseCellRef(span.End)
 		if e1 != nil || e2 != nil || c1 > formats.ExcelColumns || c2 > formats.ExcelColumns || r1 > workbook.MaxRowsForIndex(idx) || r2 > workbook.MaxRowsForIndex(idx) {
-			return i18n.Error("service.calculator.selectedConstituencyAddressInvalid")
+			return i18n.Error("service.calculator.invalidSelectionAddress")
 		}
 		if c1 > c2 {
 			c1, c2 = c2, c1

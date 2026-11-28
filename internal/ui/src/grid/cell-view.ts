@@ -3,7 +3,7 @@
  * frozen panes: display formatting, rich-text budget planning, template cloning,
  * General number precision fitting, and text overflow/spill calculation.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type { MergeRange } from '../contracts/common.ts';
 import type { RichTextLimits } from '../contracts/formats.ts';
 import type { CellData, RichText, RowData, VisualStyle } from '../contracts/workbook.ts';
@@ -655,9 +655,7 @@ export class CellPresenter {
     }
     node._xlNumericSpan.textContent =
       fitted || '#'.repeat(Math.min(128, Math.max(1, Math.floor(available / Math.max(1, measured.hash)))));
-    node.title = [node._xlNumericOriginalTitle, localize('ui.cellView.insufficientWidthFullDisplayValue', { text })]
-      .filter(Boolean)
-      .join('；');
+    node.title = joinClauses([node._xlNumericOriginalTitle, localize('ui.cellView.insufficientWidthFullDisplayValue', { text })]);
     return true;
   }
 

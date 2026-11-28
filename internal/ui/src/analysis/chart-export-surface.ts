@@ -1,7 +1,7 @@
 /**
  * Canvas subset used by the shared chart core for PNG and vector-only SVG export.
  */
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ChartExportLimits } from '../contracts/formats.ts';
 import {
   paintChart,
@@ -412,7 +412,7 @@ export function chartExportDescriptions(payload: ChartExportPayload): readonly s
   const display = c.numberSettings;
   return [
     localize('ui.chartExportSurface.createCategoriesSeriesRange', { count: d.rowIndices.length, totalRows: d.totalRows, count2: d.seriesIndices.length, totalSeries: d.totalSeries, scope: c.scope }),
-    flags.join('；') || localize('ui.chartExportSurface.drawingOrderThisFigureRetained'),
+    joinClauses(flags) || localize('ui.chartExportSurface.drawingOrderThisFigureRetained'),
     localize('ui.chartExportSurface.drawingCoordinatesUseApproximateValues'),
     localize('ui.chartExportSurface.snapshotThousandthsScientificNotation', { capturedAt: c.capturedAt, detail: display.groupThousands ? localize('ui.chartExportSurface.enable') : localize('ui.common.close'), detail2: display.scientific ? localize('ui.chartExportSurface.startingFrom', { scientificExponent: display.scientificExponent }) : localize('ui.common.close') }),
     localize('ui.chartExportSurface.longLabelsDescriptionsMayBe'),

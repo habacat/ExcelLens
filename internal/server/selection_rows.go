@@ -237,7 +237,7 @@ func (v selectionRowView) plan(row1, row2, visual1, visual2 int) (selectionRowPl
 	defer runtime.KeepAlive(v.visible)
 	empty := selectionRowPlan{}
 	if row1 < 1 || row2 < 1 || row1 > workbook.MaxRowsForIndex(v.idx) || row2 > workbook.MaxRowsForIndex(v.idx) {
-		return empty, i18n.Error("service.selectionRows.selectedConstituencyAddressInvalid")
+		return empty, i18n.Error("service.selectionRows.invalidSelectionAddress")
 	}
 	headerLo, headerHi := 0, -1
 	lo, hi := min(row1, row2), max(row1, row2)

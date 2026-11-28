@@ -1177,7 +1177,7 @@ export class EditCopy {
       const text = JSON.stringify(clip);
       try {
         await navigator.clipboard.writeText(text);
-        this.status(localize('ui.editCopy.cellsCopied', { rows: clip.rows * clip.cols }));
+        this.status(localize('ui.editCopy.cellsCopied', { count: clip.rows * clip.cols }));
       } catch {
         this.clearPreview();
         this.pasteRaw = text;
@@ -1341,7 +1341,7 @@ export class EditCopy {
       : changes.length;
     const sameFormat = mode === 'fill' && changes.some((change) => change.value.style !== undefined);
     el('BatchSummary').textContent =
-      localize('ui.editCopy.cell', { ref: ref(first), ref2: ref(last), count }) +
+      localize('ui.editCopy.batchCellCount', { ref: ref(first), ref2: ref(last), count }) +
       (mode === 'fill' && tail ? localize('ui.editCopy.finalValue', { from: Array.from(tail).slice(0, 48).join('') }) : '') +
       (sameFormat ? localize('ui.editCopy.followStartingPointFormat') : '');
     buttonEl('ApplyBatch').textContent = rule ? localize('ui.editCopy.applyRules') : localize('ui.editCopy.applyThisBatch');

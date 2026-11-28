@@ -2,7 +2,7 @@
  * Selection Quick Analysis dialog: per-column type distribution, paired
  * column difference, segmented trend chart, and source cell jump.
  */
-import { interfaceLocale, t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { interfaceLocale, joinList, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ApiClient, SelectionArea, ToastFn } from '../contracts/common.ts';
 import type { SelectionQuickLimits } from '../contracts/formats.ts';
 import type { IndexStartResponse, IndexStatusResponse } from '../contracts/workbook.ts';
@@ -331,7 +331,7 @@ export class SelectionQuick {
       if (this.s.hiddenColumns.has(col)) hidden.push(this.colName(col));
     }
     const hiddenNote = hidden.length
-      ? ` ${localize('ui.selectionQuick.includesHiddenColumns', { slice: hidden.slice(0, 6).join('、'), detail: hidden.length > 6 ? ` ${localize('ui.selectionQuick.waitColumn', { count: hidden.length })}` : '' })}`
+      ? ` ${localize('ui.selectionQuick.includesHiddenColumns', { slice: joinList(hidden.slice(0, 6)), detail: hidden.length > 6 ? ` ${localize('ui.selectionQuick.totalHiddenColumns', { count: hidden.length })}` : '' })}`
       : '';
     requireEl('selectionQuickSource').textContent =
       localize('ui.selectionQuick.rowsa30527c', { detail: this.s.sheet ?? '', start: bound.request.start, end: bound.request.end, rows: rows.toLocaleString(interfaceLocale()), hiddenNote });

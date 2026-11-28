@@ -4,7 +4,7 @@
  * editing, analysis, and feature modules using explicit ES imports and
  * dependency injection. Exposes ONLY the narrow QA bridge in `runtime-bridge.ts`.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type { ToastTone } from '../contracts/common.ts';
 import type { CellData } from '../contracts/workbook.ts';
 import { createActivityService, setActivityService } from '../core/activity.ts';
@@ -1211,7 +1211,7 @@ function bootstrap(): void {
           });
           if (snapshot.rows > 1) {
             const data = await snapshot.read({ richText: false, conditional: false });
-            if (!snapshot.current()) throw new Error(localize('ui.common.electoralDistrictChangedPasteInformation'));
+            if (!snapshot.current()) throw new Error(localize('ui.common.selectionChangedPasteAgain'));
             return data.rows.map((r) => r.row);
           }
           const through = frozenPanes.effective().rows;
@@ -1247,7 +1247,7 @@ function bootstrap(): void {
             }
           }
           while (rows.length < count) {
-            if (!snapshot.current()) throw new Error(localize('ui.common.electoralDistrictChangedPasteInformation'));
+            if (!snapshot.current()) throw new Error(localize('ui.common.selectionChangedPasteAgain'));
             const size = Math.min(MAX_ROWS_PER_REQUEST, count - rows.length);
             const params = new URLSearchParams({
               sheet: S.sheet ?? '',
@@ -1262,7 +1262,7 @@ function bootstrap(): void {
             });
             if (S.rowView) params.set('viewId', S.rowView.id);
             const data = await api(`/api/sheet?${params.toString()}`, undefined, decodeSheetViewport);
-            if (!snapshot.current()) throw new Error(localize('ui.common.electoralDistrictChangedPasteInformation'));
+            if (!snapshot.current()) throw new Error(localize('ui.common.selectionChangedPasteAgain'));
             rows.push(...data.rows.map((row) => row.number));
             if (data.rows.length < size) break;
             offset += size;
@@ -1819,7 +1819,7 @@ function bootstrap(): void {
         const text = node._xlRichNotice || node._xlPresentationNotice;
         if (text) notices.push(text);
       }
-      if (notices.length) return notices.join('；');
+      if (notices.length) return joinClauses(notices);
       return inspectRichText(cell, fileFormats.richText)?.notice ?? '';
     },
   });
@@ -1879,7 +1879,7 @@ function bootstrap(): void {
     buttonCommand(localize('ui.common.editCopy'), 'editCopyOpen', localize('ui.main.changeValuePasteSaveAs')),
     buttonCommand(localize('ui.common.analysis'), 'analysisOpenBtn', localize('ui.main.dataAnalysisPivotTableSummary')),
     buttonCommand(
-      localize('ui.main.statisticalElectoralDistricts'),
+      localize('ui.selection.statisticsTitle'),
       'profileOpenBtn',
       localize('ui.main.dataInsightPreciseStatisticsSummary'),
       'Ctrl+Alt+S',

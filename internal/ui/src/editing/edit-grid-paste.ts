@@ -217,7 +217,7 @@ export async function resolvePasteDestination(
     left < shape.firstCol ||
     left + w - 1 > shape.cols
   ) {
-    throw new Error(localize('ui.common.electionDistrictExtendsBeyondEditable'));
+    throw new Error(localize('ui.common.selectionOutsideEditableArea'));
   }
   return { rows, width: w, left };
 }
@@ -233,7 +233,7 @@ async function askVisibleOnly(
   if (!rows && !cols) return false;
   const dialog = requireDialog('editPasteHiddenRows');
   const size = (h: number, w: number): string =>
-    rows && cols ? localize('ui.editGridPaste.rowsColumns', { h, w }) : rows ? localize('ui.editGridPaste.moving', { h }) : localize('ui.editGridPaste.column', { w });
+    rows && cols ? localize('ui.editGridPaste.rowsColumns', { h, w }) : rows ? localize('ui.editGridPaste.rowCount', { h }) : localize('ui.editGridPaste.column', { w });
   requireButton('editPasteVisible').textContent = localize('ui.editGridPaste.onlyPasteable', { size: size(rows, cols) });
   requireButton('editPasteAllRows').textContent = localize('ui.editGridPaste.pastingAll', { size: size(r.rows, r.cols) });
   dialog.returnValue = 'cancel';

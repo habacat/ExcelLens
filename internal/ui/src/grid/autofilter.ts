@@ -218,7 +218,7 @@ export class AutoFilterDropdown {
       }
       this.pending = null;
       this.records = [...(response.values ?? [])].sort((a, b) =>
-        a.value.localeCompare(b.value, 'zh-CN', { numeric: true }),
+        a.value.localeCompare(b.value, interfaceLocale(), { numeric: true }),
       );
       this.truncated = response.truncated;
       const active = c.rules.get(col);

@@ -2,7 +2,7 @@
  * Presentation and explanation only; all ratios and prefixes come from the
  * exact Go aggregation result. No client arithmetic over rounded subtotals.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize, withParen } from '../core/i18n.ts';
 import type {
   AnalysisCell,
   AnalysisMetric,
@@ -62,14 +62,15 @@ export function comparisonTitle(
   if (!derived) return cell?.exact ? localize('ui.comparisons.exactValue', { exact: cell.exact }) : '';
   const kind = MODE_LABELS.get(derived.mode) ?? localize('ui.comparisons.metricComparison');
   const items: string[] = [
-    kind + (derived.axis ? `（${derived.axis === 'columns' ? localize('ui.comparisons.alongColumns') : localize('ui.comparisons.moveAlong')}）` : ''),
+    derived.axis
+      ? withParen(kind, derived.axis === 'columns' ? localize('ui.comparisons.alongColumns') : localize('ui.comparisons.moveAlong'))
+      : kind,
   ];
   if (derived.status) {
     items.push(STATE_LABELS.get(derived.status) ?? localize('ui.comparisons.comparisonResultsUnavailable'));
   } else {
-    items.push(
-      `${derived.percent ? localize('ui.comparisons.exactRatio') : localize('ui.comparisons.exactValue2674e22')}${derived.exact}${derived.percent ? '（1=100%）' : ''}`,
-    );
+    const exactBase = `${derived.percent ? localize('ui.comparisons.exactRatio') : localize('ui.comparisons.exactValue2674e22')}${derived.exact}`;
+    items.push(derived.percent ? withParen(exactBase, '1=100%') : exactBase);
   }
   const exactText = cell.exact ?? '';
   items.push(localize('ui.comparisons.originalAggregationThisGroup', { detail: exactText === '' ? localize('ui.common.none') : exactText }));
@@ -82,7 +83,7 @@ export function comparisonTitle(
   if (derived.axis) {
     items.push(localize('ui.comparisons.detailsSourceOnlyAvailableCurrent'));
   }
-  return items.join('；');
+  return joinClauses(items);
 }
 
 export function comparisonScope(
@@ -108,7 +109,7 @@ export function comparisonScope(
   ) {
     notes.push(localize('ui.comparisons.averageDeduplicationExtremeValuesCompared'));
   }
-  return notes.join('；');
+  return joinClauses(notes);
 }
 
 export const AnalysisComparisons = Object.freeze({

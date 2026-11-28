@@ -248,7 +248,7 @@ export class GridRangeEditor {
       selection.left !== now.left ||
       selection.right !== now.right
     ) {
-      throw new Error(localize('ui.common.electoralDistrictChangedPasteInformation'));
+      throw new Error(localize('ui.common.selectionChangedPasteAgain'));
     }
     const typed = this.typedClipboard(raw, html);
     if (!raw && !typed) throw new Error(localize('ui.editGridRange.clipboardNoCellsOrText'));
@@ -327,7 +327,7 @@ export class GridRangeEditor {
     }
     const shape = this.grid.shape;
     if (!shape || top < shape.firstRow || left < shape.firstCol || bottom > shape.rows || right > shape.cols) {
-      throw new Error(localize('ui.common.electionDistrictExtendsBeyondEditable'));
+      throw new Error(localize('ui.common.selectionOutsideEditableArea'));
     }
   }
 
@@ -678,7 +678,7 @@ export class GridRangeEditor {
     }
     if (this.copied?.cut) this.cancelCut();
     const shape = this.grid.shape;
-    if (!shape) throw new Error(localize('ui.common.electionDistrictExtendsBeyondEditable'));
+    if (!shape) throw new Error(localize('ui.common.selectionOutsideEditableArea'));
     const rows = /[\r\n\t]/.test(raw)
       ? parseClipboardTSV(raw, {
           maxRows: limits.batchCells,

@@ -93,7 +93,7 @@ func (a *App) handleRange(w http.ResponseWriter, r *http.Request) {
 	col1, row1, err1 := workbook.ParseCellRef(r.URL.Query().Get("start"))
 	col2, row2, err2 := workbook.ParseCellRef(r.URL.Query().Get("end"))
 	if err1 != nil || err2 != nil {
-		writeMessage(w, http.StatusBadRequest, "service.range.selectedConstituencyAddressInvalid")
+		writeMessage(w, http.StatusBadRequest, "service.range.invalidSelectionAddress")
 		return
 	}
 	if col1 > col2 {

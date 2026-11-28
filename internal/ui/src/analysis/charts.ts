@@ -2,7 +2,7 @@
  * Canvas/SVG chart renderer for pivot analysis, dashboards, and snapshot trends.
  * Axes use drawing approximations; data labels and tooltips use exact cells.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, labelPair, t as localize, withParen } from '../core/i18n.ts';
 import type {
   AnalysisCell,
   AnalysisDisplayOptions,
@@ -458,7 +458,9 @@ export function paintChart(
     points.length < allRows.length || series.length < allSeries.length
       ? localize('ui.charts.displayCategoriesSeries', { count: points.length, count2: allRows.length, count3: series.length, count4: allSeries.length })
       : '';
-  if (result?.truncated) scope += localize('ui.charts.categoriesHaveCapturedCompleteSummary', { detail: scope ? '；' : '' });
+  if (result?.truncated) {
+    scope = joinClauses([scope, localize('ui.charts.categoriesHaveCapturedCompleteSummary', { detail: '' })]);
+  }
 
   if (plan.mode === 'donut' || plan.mode === 'pie') {
     const positive = plan.positive;
@@ -841,12 +843,12 @@ export function drawChart(
       lastKey = key;
       const cell = point.values[p.col];
       const display = formatAnalysisNumber(cell);
-      const extra = cell?.comparison
-        ? `（${comparisonTitle(cell)}）`
+      const valueText = cell?.comparison
+        ? withParen(display, comparisonTitle(cell))
         : cell?.exact && cell.exact !== display
-          ? localize('ui.charts.exactValue', { exact: cell.exact })
-          : '';
-      tip.textContent = `${label(point)} · ${seriesLabel(seriesName)}：${display}${extra}`;
+          ? `${display}${localize('ui.charts.exactValue', { exact: cell.exact })}`
+          : display;
+      tip.textContent = `${label(point)} · ${labelPair(seriesLabel(seriesName), valueText)}`;
       tip.hidden = false;
       tipWidth = tip.offsetWidth || tip.getBoundingClientRect().width || 0;
     }

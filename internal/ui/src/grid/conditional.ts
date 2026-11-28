@@ -2,7 +2,7 @@
  * Conditional formatting presentation helpers and serialized stats request queue.
  * Derived presentation never replaces source values, source types, or style IDs.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type {
   CellData,
   ConditionalPresentation,
@@ -93,13 +93,13 @@ export function applyConditionalNotice(
       notices.push(localize('ui.conditional.accountingUnderlineDisplayedAsText'));
     }
   }
-  const text = [...new Set(notices)].join('；');
+  const text = joinClauses([...new Set(notices)]);
   node._xlPresentationNotice = text;
   if (pending) node.classList.add('cell-conditional-pending');
   else node.classList.remove('cell-conditional-pending');
   if (text) {
     node.classList.add('cell-presentation-notice');
-    node.title = [node._xlRichNotice, text].filter(Boolean).join('；');
+    node.title = joinClauses([node._xlRichNotice, text]);
   } else {
     node.classList.remove('cell-presentation-notice');
   }

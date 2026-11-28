@@ -201,7 +201,7 @@ export class AnalysisIssues {
     if (this.busy || !this.current(snapshot)) return;
     // Close the native modal before opening the app's naming prompt.
     this.close();
-    const name = await this.askName(localize('ui.issues.extractExceptionVerificationForm'), localize('ui.issues.exceptionalCheckOn', { value: new Date().toLocaleDateString('zh-CN') }));
+    const name = await this.askName(localize('ui.issues.extractExceptionVerificationForm'), localize('ui.issues.exceptionalCheckOn', { value: new Date().toLocaleDateString(interfaceLocale()) }));
     if (!name || !this.current(snapshot)) return;
     this.busy = true;
     try {

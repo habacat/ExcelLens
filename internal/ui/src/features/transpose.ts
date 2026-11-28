@@ -2,7 +2,7 @@
  * Bounded transposed reading dialog for a contiguous grid selection.
  * Original CellData and coordinates remain intact in both grid and detail pane.
  */
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ToastFn } from '../contracts/common.ts';
 import type { RichTextLimits, TransposeLimits } from '../contracts/formats.ts';
 import type { CellData, VisualStyle } from '../contracts/workbook.ts';
@@ -483,7 +483,7 @@ export class Transpose {
     this.controls();
     if (warnings.size) {
       const noticeEl = requireEl('transposeNotice');
-      noticeEl.textContent = [...warnings].join('；');
+      noticeEl.textContent = joinClauses([...warnings]);
       noticeEl.hidden = false;
     }
     if (focus) {
@@ -509,7 +509,7 @@ export class Transpose {
       Boolean(n),
     );
     const noticeEl = requireEl('transposeNotice');
-    noticeEl.textContent = notes.join('；');
+    noticeEl.textContent = joinClauses(notes);
     noticeEl.hidden = !notes.length;
     this.controls();
   }

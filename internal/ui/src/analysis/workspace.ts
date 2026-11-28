@@ -39,7 +39,7 @@ import {
   requireSelect,
 } from '../core/dom.ts';
 import { requireFileFormats } from '../core/formats.ts';
-import { t, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, t, t as localize } from '../core/i18n.ts';
 import { askOverlay } from '../core/overlays.ts';
 import { RecoveryJournal, showRecoveryDialog } from '../core/recovery.ts';
 import { SourceTasks } from '../core/source-tasks.ts';
@@ -1160,7 +1160,7 @@ export class AnalysisWorkspace {
     this.setText(
       'analysisScopeInfo',
       this.state.query?.composition
-        ? localize('ui.workspace.sources', { count: this.state.query.composition.inputs.length })
+        ? localize('ui.common.sourceCount', { count: this.state.query.composition.inputs.length })
         : sourceScopeCaption(this.state.query?.sourceScope),
     );
     requireButton('analysisSourceRefresh').disabled = this.state.fieldsLoading || mode === 'full';
@@ -1524,7 +1524,7 @@ export class AnalysisWorkspace {
     this.setText('analysisProgressText', status.stage || localize('ui.common.analyzing'));
     this.setText(
       'analysisProgressPercent',
-      status.total ? `${percent}%` : localize('ui.workspace.moving', { formatCountNumber: formatCountNumber(status.progress) }),
+      status.total ? `${percent}%` : localize('ui.workspace.rowCount', { formatCountNumber: formatCountNumber(status.progress) }),
     );
     requireEl('analysisProgressBar').style.width = `${percent}%`;
   }
@@ -1807,7 +1807,7 @@ export class AnalysisWorkspace {
     const isTree = Boolean(this.state.activeResult.tree);
     const name = await this.askText(
       isTree ? localize('ui.workspace.createFirstLevelResultTable') : localize('ui.workspace.createEditableResultTable'),
-      `${isTree ? `${localize('ui.workspace.firstLevelResults')} ` : `${localize('ui.workspace.pivotResults')} `}${new Date().toLocaleDateString('zh-CN')}`,
+      `${isTree ? `${localize('ui.workspace.firstLevelResults')} ` : `${localize('ui.workspace.pivotResults')} `}${new Date().toLocaleDateString(interfaceLocale())}`,
     );
     if (!name || book !== this.state.fingerprint) return;
     try {
@@ -1842,7 +1842,7 @@ export class AnalysisWorkspace {
     const columnSelected = groupOnly ? this.state.drillColumnSelected : undefined;
     const book = this.state.fingerprint;
     const pathBook = this.state.book;
-    const initial = `${groupOnly ? `${localize('ui.workspace.sourceDetails')} ` : `${localize('ui.workspace.cleanupDetails')} `}${new Date().toLocaleDateString('zh-CN')}`;
+    const initial = `${groupOnly ? `${localize('ui.workspace.sourceDetails')} ` : `${localize('ui.workspace.cleanupDetails')} `}${new Date().toLocaleDateString(interfaceLocale())}`;
     const name = await this.askText(localize('ui.workspace.extractEditableDetails'), initial, localize('ui.workspace.upRowsRetainedIncludingOriginal'));
     if (!name || !this.state.opened || book !== this.state.fingerprint || pathBook !== this.state.book) {
       return;

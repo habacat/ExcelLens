@@ -1,7 +1,7 @@
 /**
  * Online database connection, schema catalogue selection, and streaming snapshot import dialog.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinList, t as localize } from '../core/i18n.ts';
 import type { ApiClient } from '../contracts/common.ts';
 import type { DBConfig, DBEngine, DBImportProgress } from '../contracts/features.ts';
 import { errorMessage } from '../core/display-format.ts';
@@ -366,9 +366,9 @@ export class DatabasePanel {
     importBtn.disabled = this.busy || this.selected.size === 0;
 
     const counts: string[] = [];
-    if (tables) counts.push(localize('ui.onlineDatabase.tablesOrViews', { matchCount: this.matchCount.toLocaleString(interfaceLocale()) }));
+    if (tables) counts.push(localize('ui.onlineDatabase.tablesOrViews', { matchCount: this.matchCount }));
     if (this.selected.size) counts.push(localize('ui.onlineDatabase.selectedTable', { size: this.selected.size }));
-    requireEl('databaseSelection').textContent = counts.join('，');
+    requireEl('databaseSelection').textContent = joinList(counts);
     requireButton('databaseCancel').textContent = this.busy ? localize('ui.onlineDatabase.cancelReading') : localize('ui.common.cancel');
     const progress = requireProgress('databaseProgress');
     progress.hidden = !this.busy;

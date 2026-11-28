@@ -267,7 +267,7 @@ export class GridInteractions {
           S.multiRanges = removed.slice(0, -1);
           S.range = last;
           requireEl('selectionStatus').textContent =
-            removed.length > 1 ? localize('ui.gridInteractions.votingDistrictLocatedAt', { count: removed.length }) : localize('ui.gridInteractions.selectedArea');
+            removed.length > 1 ? localize('ui.selection.rangeCount', { count: removed.length }) : localize('ui.gridInteractions.selectedArea');
           applySelectionClasses();
           panels.selectionStats?.schedule();
         }
@@ -288,7 +288,7 @@ export class GridInteractions {
       extendRange(oldAnchor, point.row, point.col, point.visual);
     } else if (additive) {
       S.range = MultiSelection.rectangle(point, point, S.filtered);
-      requireEl('selectionStatus').textContent = localize('ui.gridInteractions.votingDistrictLocatedAt', { count: previous.length + 1 });
+      requireEl('selectionStatus').textContent = localize('ui.selection.rangeCount', { count: previous.length + 1 });
       applySelectionClasses();
       panels.selectionStats?.schedule();
     }

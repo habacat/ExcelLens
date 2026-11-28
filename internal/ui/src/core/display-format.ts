@@ -5,6 +5,7 @@
 import { interfaceLocale } from './i18n.ts';
 export { escapeHtml } from './html.ts';
 
+let cachedLocale = '';
 let normal: Intl.NumberFormat | undefined;
 let small: Intl.NumberFormat | undefined;
 
@@ -18,9 +19,15 @@ export function formatBytes(value: unknown): string {
     unit++;
   }
   const suffix = units[unit] ?? 'TB';
+  const locale = interfaceLocale();
+  if (locale !== cachedLocale) {
+    cachedLocale = locale;
+    normal = undefined;
+    small = undefined;
+  }
   const formatter = size > 0 && size < 0.1
-    ? (small ??= new Intl.NumberFormat(interfaceLocale(), { maximumFractionDigits: 3 }))
-    : (normal ??= new Intl.NumberFormat(interfaceLocale(), { maximumFractionDigits: 1 }));
+    ? (small ??= new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }))
+    : (normal ??= new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }));
   return `${formatter.format(size)} ${suffix}`;
 }
 

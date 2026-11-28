@@ -445,7 +445,7 @@ export class ProfileCenter {
     if (d.topValues.length) {
       heading(d.uniqueTruncated ? localize('ui.profile.commonValuesPartial') : localize('ui.profile.commonValues'));
       for (const value of d.topValues) {
-        line(value.value || localize('ui.common.empty'), localize('ui.profile.pages', { count: value.count.toLocaleString(interfaceLocale()) }));
+        line(value.value || localize('ui.common.empty'), localize('ui.profile.valueFrequency', { count: value.count }));
       }
     }
 

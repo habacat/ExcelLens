@@ -1,7 +1,7 @@
 /**
  * Cryptographic collection-evidence inspection dialog for retained online database snapshots.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, t as localize, withParen } from '../core/i18n.ts';
 import type { ApiClient } from '../contracts/common.ts';
 import type { DatabaseSnapshotSource } from '../contracts/features.ts';
 import { errorMessage } from '../core/display-format.ts';
@@ -159,8 +159,8 @@ export class DatabaseEvidence {
       [localize('ui.databaseEvidence.startComplete'), `${formatWhen(e.startedAt)} / ${formatWhen(e.finishedAt)}`],
       [localize('ui.databaseEvidence.collectingSql'), proof.legacyKey ? localize('ui.databaseEvidence.oldVersionDoesNotRecord') : e.query],
       [localize('ui.databaseEvidence.sort'), proof.legacyKey ? localize('ui.common.thisFeatureNotRecordedPrevious') : localize('ui.databaseEvidence.noSortingSpecified')],
-      [localize('ui.databaseEvidence.rowFileSha'), `${e.rows.sha256}（${this.fmtBytes(e.rows.bytes)}）`],
-      [localize('ui.databaseEvidence.indexSha'), `${e.index.sha256}（${this.fmtBytes(e.index.bytes)}）`],
+      [localize('ui.databaseEvidence.rowFileSha'), withParen(e.rows.sha256, this.fmtBytes(e.rows.bytes))],
+      [localize('ui.databaseEvidence.indexSha'), withParen(e.index.sha256, this.fmtBytes(e.index.bytes))],
     ];
     requireEl('dbEvidenceTableFacts').replaceChildren(renderFacts(rows));
     this.renderColumns(e.columns, 0);

@@ -2,7 +2,7 @@
  * Adaptive ribbon & classic toolbar layout controller.
  * Both layouts share the same live DOM controls, event handlers, and state.
  */
-import { t as localize } from '../core/i18n.ts';
+import { t as localize, withParen } from '../core/i18n.ts';
 import { byId } from '../core/dom.ts';
 import { getOverlayMenus, type OverlayMenus } from '../core/overlays.ts';
 
@@ -372,7 +372,7 @@ export class AdaptiveToolbar {
       const label = value ? localize('ui.toolbar.expandRibbon') : localize('ui.toolbar.foldFunctionBar');
       this.collapse.setAttribute('aria-pressed', String(value));
       this.collapse.setAttribute('aria-label', label);
-      this.collapse.title = `${label}（Ctrl+F1）`;
+      this.collapse.title = withParen(label, 'Ctrl+F1');
     }
     if (persist) writePref(COLLAPSE_KEY, value ? '1' : '0');
     this.schedule();

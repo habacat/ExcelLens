@@ -1,0 +1,53 @@
+{
+  "version": "1.21.1",
+  "result": "PASS",
+  "environment": "Windows amd64, Go 1.27.4, isolated local service and headless Chromium",
+  "catalogAudit": {
+    "locales": [
+      "zh-Hans",
+      "zh-Hant",
+      "en",
+      "ja",
+      "ko",
+      "ru"
+    ],
+    "totalMessagesPerLocale": 5053,
+    "reviewedChunks": 26,
+    "coveragePercent": 100,
+    "modifiedKeys": 4679,
+    "modifiedLocaleEntries": 17418,
+    "harmonizedDuplicateEntries": 714,
+    "pluralMessages": 36,
+    "binarySizeUnitHits": 0,
+    "nonCjkFullwidthPunctuationHits": 0,
+    "strayHanziInEnRuHits": 0
+  },
+  "language": {
+    "checks": 11,
+    "locales": [
+      "en",
+      "ja",
+      "ko",
+      "ru",
+      "zh-Hans",
+      "zh-Hant"
+    ],
+    "validSearchExamples": 9,
+    "dialogCloseToLocalizedCheckMs": 1040,
+    "sourceUnchanged": true,
+    "errors": 0
+  },
+  "targetedRace": {
+    "packages": [
+      "excellens/internal/i18n",
+      "excellens/internal/ui",
+      "excellens/internal/tray",
+      "excellens/internal/server"
+    ],
+    "result": "PASS"
+  },
+  "frontendUnitTests": 630,
+  "desktopManualAcceptance": false,
+  "officeWpsAcceptance": false,
+  "nativeSpeakerReview": false
+}

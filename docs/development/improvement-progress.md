@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+1.21.1 完成全部 5,053 条六语言消息目录的逐条审校与跨模块术语统一（修正 4,679 条消息、17,418 处译文，统一 714 处重复词条），升级 10 条可变数量消息至完整 CLDR 复数（共 36 条），并落地前后端本地化代码优化（Go 单遍线性模板插值与全整型复数、前端修复硬编码 `zh-CN`/`KiB`/格式器缓存、29 个模块改用语种自适应标点拼接，以及更严格的消息目录门禁）。回归覆盖 11 次无头浏览器语言检查、9 条高级搜索示例、定向竞态及 630 项前端单元测试。桌面人工验收、Office/WPS 实机对照及专业母语人士审校待执行。[版本说明](../releases/1.21.1.md) · [工作流验证](../../validation/1.21.1/workflow-verification.json) · [界面语言与消息目录](localization.md)
+
+## 1.21.0 历史记录
+
 1.21.0 已于 2026-11-28 公开发布，源码标签指向 `2cae14a`。本版更新六种界面语言、托盘语言设置和粗边框交点。回归覆盖 11 次语言检查、9 条高级搜索示例、44 个交点、24 组共边及 6 组分页预览。桌面人工验收、Office/WPS 实机对照及逐条母语审校未执行。[发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.21.0) · [版本说明](../releases/1.21.0.md) · [工作流验证](../../validation/1.21.0/workflow-verification.json)
 
 标签标准门禁及主线和标签的 Windows、Ubuntu CI 均通过，Ubuntu 的全仓竞态通过。加入发行收据后的本机标准检查同样通过。Windows 包 122 项，标签源码包 3778 个 Git 文件。从源码 ZIP 在空 Go 缓存、禁用依赖网络、无 node_modules 条件下重建，UPX 压缩后与发布 EXE 逐字节一致。四件公开附件均经匿名下载，完整文件的字节数及 SHA-256 与 GitHub 记录和本地交付一致。两个 ZIP 使用 HTTP 分段下载并重组。[发布矩阵](../../validation/1.21.0/performance-baseline.json) · [离线复建](../../validation/1.21.0/local-release.json) · [公开下载核验](../../validation/1.21.0/github-release.json)

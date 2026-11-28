@@ -2,7 +2,7 @@
  * Retained database snapshots manager: filtering, storage/review policy reminders,
  * staging diagnostics, cryptographic verification, reference-checked deletion, and opening.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
+import { interfaceLocale, joinList, t as localize } from '../core/i18n.ts';
 import type { WorkbookStatusResponse } from '../contracts/workbook.ts';
 import type { ApiClient } from '../contracts/common.ts';
 import type { DatabaseSnapshotSummary } from '../contracts/features.ts';
@@ -310,7 +310,7 @@ export class DatabaseSnapshots {
         localize('ui.databaseSnapshots.table', { sheets: (item.sheets || 0).toLocaleString(interfaceLocale()) }),
       ];
       if (item.retained) {
-        parts.push(localize('ui.databaseSnapshots.thereRecords', { records: item.records.toLocaleString(interfaceLocale()) }), this.fmtBytes(item.bytes));
+        parts.push(localize('ui.common.recordCount', { count: item.records }), this.fmtBytes(item.bytes));
       } else {
         parts.push(localize('ui.databaseSnapshots.oldVersionSnapshot'), this.fmtBytes(item.bytes));
       }
@@ -392,7 +392,7 @@ export class DatabaseSnapshots {
       requireEl('dbSnapshotRemovalName').textContent = `${item.name} · ${this.fmtBytes(item.bytes)}`;
       const refs = result.references ?? [];
       requireEl('dbSnapshotRemovalReason').textContent = refs.length
-        ? localize('ui.databaseSnapshots.stillReferenced', { value: refs.join('、') })
+        ? localize('ui.databaseSnapshots.stillReferenced', { value: joinList(refs) })
         : localize('ui.databaseSnapshots.noResultsFromLocalWork');
       requireButton('dbSnapshotRemovalConfirm').hidden = refs.length > 0;
       requireButton('dbSnapshotRemovalBack').focus();

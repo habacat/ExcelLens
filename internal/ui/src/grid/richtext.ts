@@ -2,7 +2,7 @@
  * Validated UTF-16 rich-text span inspection, CSS style synthesis, DOM painting,
  * and HTML export serialization. Source text remains immutable.
  */
-import { t as localize } from '../core/i18n.ts';
+import { joinClauses, t as localize } from '../core/i18n.ts';
 import type { RichTextLimits } from '../contracts/formats.ts';
 import type {
   CellData,
@@ -188,7 +188,7 @@ export function inspectRichText(
   const extra = runs.some((run) => (run.font.underline ?? '').endsWith('Accounting'))
     ? localize('ui.richtext.accountingUnderlineDisplayedAsSegments')
     : '';
-  return { text, runs, notice: [notice, extra].filter(Boolean).join('；') };
+  return { text, runs, notice: joinClauses([notice, extra]) };
 }
 
 export function richFontProperties(

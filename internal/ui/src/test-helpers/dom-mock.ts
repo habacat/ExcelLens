@@ -33,7 +33,11 @@ let cachedIndexSpecs: readonly IndexElementSpec[] | null = null;
 export function readIndexHtml(): string {
   const catalog = parseMessageCatalog(fs.readFileSync(CATALOG_PATH, 'utf8'));
   return fs.readFileSync(INDEX_HTML_PATH, 'utf8').replace(
-    /\{\{\.T \x60([^\x60]+)\x60\}\}/g, (_, key: string) => catalog[key] ?? '',
+    /\{\{\.T \x60([^\x60]+)\x60\}\}/g, (_, key: string) => {
+      const message = catalog[key];
+      if (message !== undefined && typeof message !== 'string') throw new Error('Expected a static message for ' + key);
+      return message ?? '';
+    },
   );
 }
 
