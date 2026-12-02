@@ -1,0 +1,2134 @@
+{
+  "version": "1.24.1",
+  "result": "PASS",
+  "host": {
+    "cpu": "Intel Core i7-9750H",
+    "logicalCPUs": 12,
+    "os": "Windows 10 x64",
+    "go": "go1.27.4",
+    "ramBytes": 68516704256
+  },
+  "software": {
+    "office_excel": {
+      "name": "Microsoft Excel",
+      "version": "16.0",
+      "build": "20326.0"
+    },
+    "wps_excel": {
+      "name": "WPS Office Spreadsheets",
+      "version": "12.0",
+      "build": "28043.0"
+    }
+  },
+  "matrix": {
+    "measuredAt": "2026-12-03T07:49:17+0800",
+    "method": "Windows x64, 3 ordinary / 1–2 heavy runs. Native Excel/WPS measured the same day on the identical source hashes. ExcelLens measured after the SQL window fix. F3 uses three rounds in ExcelLens, Excel, WPS order. Times in milliseconds; working sets in MiB. Isolated copies for native COM.",
+    "cases": {
+      "A1": {
+        "office": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "launchMs": 852.18,
+          "peakMainWSetMB": 155.93,
+          "peakTreeWSetMB": 155.93
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "launchMs": 1396.57,
+          "peakMainWSetMB": 150.09,
+          "peakTreeWSetMB": 150.09
+        },
+        "excellens_service": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "launchMs": 55.87,
+          "peakWSetMB": 29.29,
+          "privateMB": 64.01
+        },
+        "excellens_fullstack_browser": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "launchAndSessionReadyMs": 1042.52,
+          "servicePeakWSetMB": 30.55,
+          "browserSumWSetMB": 548.34,
+          "combinedWSetMB": 578.44
+        }
+      },
+      "B1": {
+        "fileMB": 3.23,
+        "fileBytes": 3388914,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 874.56,
+          "peakMainWSetMB": 200.25,
+          "peakTreeWSetMB": 200.25,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 885.36,
+          "peakMainWSetMB": 199.23,
+          "peakTreeWSetMB": 199.23,
+          "loadedRows": 100001
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 909.78,
+          "peakMainWSetMB": 185.58,
+          "peakTreeWSetMB": 185.58,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 847.79,
+          "peakMainWSetMB": 185.95,
+          "peakTreeWSetMB": 185.95,
+          "loadedRows": 100001
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 84.6,
+          "indexMs": 14.25,
+          "fullReadyMs": 102.25,
+          "processToFullReadyMs": 159.93,
+          "peakWSetMB": 37.67,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 84.6,
+          "indexMs": 1.93,
+          "fullReadyMs": 89.71,
+          "processToFullReadyMs": 145.94,
+          "peakWSetMB": 34.9,
+          "loadedRows": 100001
+        }
+      },
+      "B2": {
+        "fileMB": 16.16,
+        "fileBytes": 16944804,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 3505.72,
+          "peakMainWSetMB": 234.93,
+          "peakTreeWSetMB": 234.93,
+          "loadedRows": 500001,
+          "usedRows": 500001,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 3220.78,
+          "peakMainWSetMB": 236.22,
+          "peakTreeWSetMB": 236.22,
+          "loadedRows": 500001
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 3676.58,
+          "peakMainWSetMB": 266.92,
+          "peakTreeWSetMB": 266.92,
+          "loadedRows": 500001,
+          "usedRows": 500001,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 3447.29,
+          "peakMainWSetMB": 265.94,
+          "peakTreeWSetMB": 265.94,
+          "loadedRows": 500001
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 134.53,
+          "indexMs": 60.13,
+          "fullReadyMs": 197.8,
+          "processToFullReadyMs": 251.58,
+          "peakWSetMB": 44.55,
+          "loadedRows": 500001
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 125.51,
+          "indexMs": 1.72,
+          "fullReadyMs": 129.83,
+          "processToFullReadyMs": 186.88,
+          "peakWSetMB": 33.16,
+          "loadedRows": 500001
+        }
+      },
+      "B3": {
+        "fileMB": 32.32,
+        "fileBytes": 33889674,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 7797.51,
+          "peakMainWSetMB": 277.63,
+          "peakTreeWSetMB": 277.63,
+          "loadedRows": 1000001.0,
+          "usedRows": 1000001.0,
+          "usedCols": 3.0,
+          "sheetCount": 1.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 7018.47,
+          "peakMainWSetMB": 286.38,
+          "peakTreeWSetMB": 286.38,
+          "loadedRows": 1000001.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 7219.82,
+          "peakMainWSetMB": 340.32,
+          "peakTreeWSetMB": 340.32,
+          "loadedRows": 1000001.0,
+          "usedRows": 1000001.0,
+          "usedCols": 3.0,
+          "sheetCount": 1.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 6689.91,
+          "peakMainWSetMB": 342.07,
+          "peakTreeWSetMB": 342.07,
+          "loadedRows": 1000001.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 156.49,
+          "indexMs": 111.15,
+          "fullReadyMs": 270.4,
+          "processToFullReadyMs": 318.17,
+          "peakWSetMB": 45.77,
+          "loadedRows": 1000001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 177.65,
+          "indexMs": 1.68,
+          "fullReadyMs": 181.93,
+          "processToFullReadyMs": 239.25,
+          "peakWSetMB": 32.22,
+          "loadedRows": 1000001.0
+        }
+      },
+      "B4": {
+        "fileMB": 64.64,
+        "fileBytes": 67779335,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 8313.4,
+          "peakMainWSetMB": 283.59,
+          "peakTreeWSetMB": 283.59,
+          "loadedRows": 1048576.0,
+          "usedRows": 1048576.0,
+          "usedCols": 3.0,
+          "sheetCount": 1.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 8916.51,
+          "peakMainWSetMB": 286.66,
+          "peakTreeWSetMB": 286.66,
+          "loadedRows": 1048576.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 7449.38,
+          "peakMainWSetMB": 371.04,
+          "peakTreeWSetMB": 371.04,
+          "loadedRows": 1048576.0,
+          "usedRows": 1048576.0,
+          "usedCols": 3.0,
+          "sheetCount": 1.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 7929.11,
+          "peakMainWSetMB": 366.74,
+          "peakTreeWSetMB": 366.74,
+          "loadedRows": 1048576.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 256.38,
+          "indexMs": 176.01,
+          "fullReadyMs": 435.24,
+          "processToFullReadyMs": 489.06,
+          "peakWSetMB": 44.55,
+          "loadedRows": 2000001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 265.43,
+          "indexMs": 1.75,
+          "fullReadyMs": 269.69,
+          "processToFullReadyMs": 320.53,
+          "peakWSetMB": 32.75,
+          "loadedRows": 2000001.0
+        }
+      },
+      "B5": {
+        "fileMB": 161.6,
+        "fileBytes": 169448318,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 9074.99,
+          "peakMainWSetMB": 280.87,
+          "peakTreeWSetMB": 280.87,
+          "loadedRows": 1048576,
+          "usedRows": 1048576,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 9547.07,
+          "peakMainWSetMB": 288.36,
+          "peakTreeWSetMB": 288.36,
+          "loadedRows": 1048576
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 8136.26,
+          "peakMainWSetMB": 366.63,
+          "peakTreeWSetMB": 366.63,
+          "loadedRows": 1048576,
+          "usedRows": 1048576,
+          "usedCols": 3,
+          "sheetCount": 1
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 7729.54,
+          "peakMainWSetMB": 366.14,
+          "peakTreeWSetMB": 366.14,
+          "loadedRows": 1048576
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 692.32,
+          "indexMs": 566.74,
+          "fullReadyMs": 1262.71,
+          "processToFullReadyMs": 1324.19,
+          "peakWSetMB": 43.8,
+          "loadedRows": 5000001
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 788.47,
+          "indexMs": 2.02,
+          "fullReadyMs": 794.18,
+          "processToFullReadyMs": 854.78,
+          "peakWSetMB": 32.39,
+          "loadedRows": 5000001
+        }
+      },
+      "C1": {
+        "fileMB": 1.76,
+        "fileBytes": 1847555,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 2250.84,
+          "peakMainWSetMB": 206.91,
+          "peakTreeWSetMB": 206.91,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 5,
+          "sheetCount": 2
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 1838.33,
+          "peakMainWSetMB": 205.46,
+          "peakTreeWSetMB": 205.46,
+          "loadedRows": 100001
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 2164.86,
+          "peakMainWSetMB": 179.97,
+          "peakTreeWSetMB": 179.97,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 5,
+          "sheetCount": 2
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 2934.28,
+          "peakMainWSetMB": 179.41,
+          "peakTreeWSetMB": 179.41,
+          "loadedRows": 100001
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 74.4,
+          "indexMs": 35.04,
+          "fullReadyMs": 111.51,
+          "processToFullReadyMs": 163.31,
+          "peakWSetMB": 43.51,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 67.66,
+          "indexMs": 1.67,
+          "fullReadyMs": 72.41,
+          "processToFullReadyMs": 126.11,
+          "peakWSetMB": 34.36,
+          "loadedRows": 100001
+        }
+      },
+      "C2": {
+        "fileMB": 8.69,
+        "fileBytes": 9111852,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 5498.34,
+          "peakMainWSetMB": 278.51,
+          "peakTreeWSetMB": 278.51,
+          "loadedRows": 500001.0,
+          "usedRows": 500001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 5676.58,
+          "peakMainWSetMB": 280.46,
+          "peakTreeWSetMB": 280.46,
+          "loadedRows": 500001.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 10342.53,
+          "peakMainWSetMB": 243.31,
+          "peakTreeWSetMB": 243.31,
+          "loadedRows": 500001.0,
+          "usedRows": 500001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9261.32,
+          "peakMainWSetMB": 244.15,
+          "peakTreeWSetMB": 244.15,
+          "loadedRows": 500001.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 69.03,
+          "indexMs": 147.82,
+          "fullReadyMs": 219.99,
+          "processToFullReadyMs": 276.5,
+          "peakWSetMB": 50.14,
+          "loadedRows": 500001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 82.95,
+          "indexMs": 1.83,
+          "fullReadyMs": 87.45,
+          "processToFullReadyMs": 141.19,
+          "peakWSetMB": 33.02,
+          "loadedRows": 500001.0
+        }
+      },
+      "C3": {
+        "fileMB": 17.35,
+        "fileBytes": 18192645,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9658.8,
+          "peakMainWSetMB": 352.06,
+          "peakTreeWSetMB": 352.06,
+          "loadedRows": 1000001.0,
+          "usedRows": 1000001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9609.36,
+          "peakMainWSetMB": 353.83,
+          "peakTreeWSetMB": 353.83,
+          "loadedRows": 1000001.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 18047.01,
+          "peakMainWSetMB": 327.36,
+          "peakTreeWSetMB": 327.36,
+          "loadedRows": 1000001.0,
+          "usedRows": 1000001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 20156.4,
+          "peakMainWSetMB": 328.24,
+          "peakTreeWSetMB": 328.24,
+          "loadedRows": 1000001.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 71.3,
+          "indexMs": 265.4,
+          "fullReadyMs": 339.74,
+          "processToFullReadyMs": 395.16,
+          "peakWSetMB": 49.4,
+          "loadedRows": 1000001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 79.22,
+          "indexMs": 1.95,
+          "fullReadyMs": 84.47,
+          "processToFullReadyMs": 137.51,
+          "peakWSetMB": 33.16,
+          "loadedRows": 1000001.0
+        }
+      },
+      "C4": {
+        "fileMB": 10.47,
+        "fileBytes": 10977942,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 3579.58,
+          "peakMainWSetMB": 237.49,
+          "peakTreeWSetMB": 237.49,
+          "loadedRows": 100001.0,
+          "usedRows": 100001.0,
+          "usedCols": 20.0,
+          "sheetCount": 1.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 3163.33,
+          "peakMainWSetMB": 236.42,
+          "peakTreeWSetMB": 236.42,
+          "loadedRows": 100001.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9638.44,
+          "peakMainWSetMB": 193.99,
+          "peakTreeWSetMB": 193.99,
+          "loadedRows": 100001.0,
+          "usedRows": 100001.0,
+          "usedCols": 20.0,
+          "sheetCount": 1.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9655.19,
+          "peakMainWSetMB": 193.55,
+          "peakTreeWSetMB": 193.55,
+          "loadedRows": 100001.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 81.52,
+          "indexMs": 176.41,
+          "fullReadyMs": 261.19,
+          "processToFullReadyMs": 314.15,
+          "peakWSetMB": 43.83,
+          "loadedRows": 100001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 80.39,
+          "indexMs": 1.86,
+          "fullReadyMs": 85.3,
+          "processToFullReadyMs": 141.03,
+          "peakWSetMB": 35.45,
+          "loadedRows": 100001.0
+        }
+      },
+      "D1": {
+        "fileMB": 1.27,
+        "fileBytes": 1335930,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 412.38,
+          "peakMainWSetMB": 203.21,
+          "peakTreeWSetMB": 203.21,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 5,
+          "sheetCount": 2
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 383.09,
+          "peakMainWSetMB": 203.43,
+          "peakTreeWSetMB": 203.43,
+          "loadedRows": 100001
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 538.09,
+          "peakMainWSetMB": 183.73,
+          "peakTreeWSetMB": 183.73,
+          "loadedRows": 100001,
+          "usedRows": 100001,
+          "usedCols": 5,
+          "sheetCount": 2
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 512.65,
+          "peakMainWSetMB": 184.28,
+          "peakTreeWSetMB": 184.28,
+          "loadedRows": 100001
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 71.79,
+          "indexMs": 91.14,
+          "fullReadyMs": 165.97,
+          "processToFullReadyMs": 216.21,
+          "peakWSetMB": 46.26,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "firstReadMs": 67.46,
+          "indexMs": 1.59,
+          "fullReadyMs": 72.74,
+          "processToFullReadyMs": 124.07,
+          "peakWSetMB": 35.38,
+          "loadedRows": 100001
+        }
+      },
+      "D2": {
+        "fileMB": 6.25,
+        "fileBytes": 6549752,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1468.8,
+          "peakMainWSetMB": 262.78,
+          "peakTreeWSetMB": 262.78,
+          "loadedRows": 500001.0,
+          "usedRows": 500001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1303.89,
+          "peakMainWSetMB": 262.57,
+          "peakTreeWSetMB": 262.57,
+          "loadedRows": 500001.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1998.95,
+          "peakMainWSetMB": 254.91,
+          "peakTreeWSetMB": 254.91,
+          "loadedRows": 500001.0,
+          "usedRows": 500001.0,
+          "usedCols": 5.0,
+          "sheetCount": 2.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 2073.04,
+          "peakMainWSetMB": 255.06,
+          "peakTreeWSetMB": 255.06,
+          "loadedRows": 500001.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 95.89,
+          "indexMs": 439.56,
+          "fullReadyMs": 538.54,
+          "processToFullReadyMs": 591.06,
+          "peakWSetMB": 86.98,
+          "loadedRows": 500001.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 98.01,
+          "indexMs": 2.0,
+          "fullReadyMs": 103.45,
+          "processToFullReadyMs": 157.79,
+          "peakWSetMB": 34.2,
+          "loadedRows": 500001.0
+        }
+      },
+      "E1": {
+        "office_visible": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 8713.83,
+          "peakMainWSetMB": 372.26,
+          "peakTreeWSetMB": 372.26
+        },
+        "wps_visible": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 13999.47,
+          "peakMainWSetMB": 405.31,
+          "peakTreeWSetMB": 405.31
+        },
+        "excellens_browser": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstCellPaintMs": 1393.01,
+          "visibleCoverageMs": 1393.01,
+          "servicePeakWSetMB": 46.69,
+          "browserSumWSetMB": 590.02,
+          "combinedWSetMB": 636.72
+        }
+      },
+      "E2": {
+        "office_visible": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 4556.48,
+          "peakMainWSetMB": 395.01,
+          "peakTreeWSetMB": 395.01
+        },
+        "wps_visible": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 9962.6,
+          "peakMainWSetMB": 303.02,
+          "peakTreeWSetMB": 303.02
+        },
+        "excellens_browser": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstCellPaintMs": 1441.62,
+          "visibleCoverageMs": 1441.62,
+          "servicePeakWSetMB": 55.31,
+          "browserSumWSetMB": 591.12,
+          "combinedWSetMB": 646.44
+        }
+      },
+      "F1": {
+        "office": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 33.67,
+          "searchAllMs": 128.9,
+          "searchAllHits": 1000,
+          "randomJumpMedianMs": 4.62,
+          "randomJumpP95Ms": 15.12,
+          "pivotMs": 790.19,
+          "filterSortMs": 225.74,
+          "filterSortMatched": 1000,
+          "peakMainWSetMB": 304.38,
+          "peakTreeWSetMB": 304.38
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 44.55,
+          "searchAllMs": 149.3,
+          "searchAllHits": 1000,
+          "randomJumpMedianMs": 5.15,
+          "randomJumpP95Ms": 15.35,
+          "pivotMs": 206.18,
+          "filterSortMs": 387.23,
+          "filterSortMatched": 1000,
+          "peakMainWSetMB": 191.61,
+          "peakTreeWSetMB": 191.61
+        },
+        "excellens": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 16.35,
+          "searchAllMs": 26.92,
+          "searchAllHits": 1000,
+          "randomJumpMedianMs": 2.41,
+          "randomJumpP95Ms": 3.17,
+          "pivotMs": 37.75,
+          "filterSortMs": 29.95,
+          "filterSortMatched": 1000,
+          "peakWSetMB": 50.6
+        }
+      },
+      "F2": {
+        "office": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "searchTailMs": 347.48,
+          "randomJumpMedianMs": 7.32,
+          "randomJumpP95Ms": 199.53,
+          "pivotMs": 6226.05,
+          "filterSortMs": 742.16,
+          "filterSortMatched": 5000.0,
+          "peakMainWSetMB": 459.25,
+          "peakTreeWSetMB": 459.25
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "searchTailMs": 169.83,
+          "randomJumpMedianMs": 5.15,
+          "randomJumpP95Ms": 10.71,
+          "pivotMs": 692.56,
+          "filterSortMs": 3872.29,
+          "filterSortMatched": 5000.0,
+          "peakMainWSetMB": 269.81,
+          "peakTreeWSetMB": 269.81
+        },
+        "excellens": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "searchTailMs": 42.61,
+          "randomJumpMedianMs": 2.43,
+          "randomJumpP95Ms": 2.98,
+          "pivotMs": 127.52,
+          "filterSortMs": 63.95,
+          "filterSortMatched": 5000.0,
+          "peakWSetMB": 70.29
+        }
+      },
+      "F3": {
+        "office": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 286.14,
+          "randomJumpMedianMs": 4.25,
+          "randomJumpP95Ms": 16.24,
+          "pivotMs": 5827.98,
+          "filterSortMs": 1138.82,
+          "filterSortMatched": 10000,
+          "peakMainWSetMB": 524.28,
+          "peakTreeWSetMB": 524.28
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 288.28,
+          "randomJumpMedianMs": 4.93,
+          "randomJumpP95Ms": 15.5,
+          "pivotMs": 1194.54,
+          "filterSortMs": 14340.96,
+          "filterSortMatched": 10000,
+          "peakMainWSetMB": 397.81,
+          "peakTreeWSetMB": 397.81
+        },
+        "excellens": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "searchTailMs": 18.88,
+          "randomJumpMedianMs": 2.27,
+          "randomJumpP95Ms": 2.99,
+          "pivotMs": 114.63,
+          "filterSortMs": 47.59,
+          "filterSortMatched": 10000,
+          "peakWSetMB": 69.85
+        }
+      },
+      "G1": {
+        "office": {
+          "status": "PASS",
+          "launchMs": 915.72,
+          "elapsedMs": 1982.59,
+          "loadedRows": 100001,
+          "idA2Text": "1",
+          "leadingZeroPreserved": false,
+          "sumText": "900719925474099000000.000",
+          "exactExpectedSum": "900719925474099312500.000",
+          "exactMatch": false,
+          "peakMainWSetMB": 214.41,
+          "peakTreeWSetMB": 214.41
+        },
+        "wps": {
+          "status": "PASS",
+          "launchMs": 1125.13,
+          "elapsedMs": 1053.28,
+          "loadedRows": 100001,
+          "idA2Text": "0000000000000001",
+          "leadingZeroPreserved": true,
+          "sumText": "0.000",
+          "exactExpectedSum": "900719925474099312500.000",
+          "exactMatch": false,
+          "peakMainWSetMB": 186.94,
+          "peakTreeWSetMB": 186.94
+        },
+        "excellens": {
+          "status": "PASS",
+          "elapsedMs": 161.0,
+          "loadedRows": 100001,
+          "idA2Text": "0000000000000001",
+          "leadingZeroPreserved": true,
+          "sumText": "900719925474099312500",
+          "exactExpectedSum": "900719925474099312500.000",
+          "exactMatch": true,
+          "peakWSetMB": 42.95
+        }
+      },
+      "G2": {
+        "office_full_recalc": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 4765.26,
+          "recalcMs": 1292.78,
+          "totalMs": 6058.04,
+          "peakMainWSetMB": 249.35,
+          "peakTreeWSetMB": 249.35
+        },
+        "wps_full_recalc": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 12326.32,
+          "recalcMs": 545.2,
+          "totalMs": 12871.51,
+          "peakMainWSetMB": 198.38,
+          "peakTreeWSetMB": 198.38
+        },
+        "excellens_cached_plus_analysis": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 72.6,
+          "fullReadyMs": 202.07,
+          "analysisSummaryMs": 45.15,
+          "totalMs": 247.22,
+          "peakWSetMB": 43.9
+        }
+      },
+      "G3": {
+        "office": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1505.41,
+          "displayFormatEvalMs": 1043.41,
+          "totalMs": 2548.82,
+          "peakMainWSetMB": 285.4,
+          "peakTreeWSetMB": 285.4
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 3288.28,
+          "displayFormatEvalMs": 844.69,
+          "totalMs": 4132.97,
+          "peakMainWSetMB": 175.17,
+          "peakTreeWSetMB": 175.17
+        },
+        "excellens": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openAndIndexMs": 133.17,
+          "condStatsAndEvalMs": 70.19,
+          "totalMs": 203.36,
+          "peakWSetMB": 53.86
+        }
+      },
+      "H1": {
+        "office": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 1009.41,
+          "editAndSaveMs": 312.26,
+          "totalMs": 1360.45,
+          "outBytes": 2326046,
+          "peakMainWSetMB": 222.11,
+          "peakTreeWSetMB": 222.11
+        },
+        "wps": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 1869.09,
+          "editAndSaveMs": 366.1,
+          "totalMs": 2224.16,
+          "outBytes": 2486048,
+          "peakMainWSetMB": 191.63,
+          "peakTreeWSetMB": 191.63
+        },
+        "excellens": {
+          "status": "PASS",
+          "passed": 3,
+          "total": 3,
+          "openMs": 75.23,
+          "editStartMs": 64.02,
+          "editCommitMs": 12.28,
+          "editSaveVerifyMs": 334.77,
+          "editAndSaveMs": 403.98,
+          "httpDownloadMs": 491.79,
+          "httpReceiveMs": 490.55,
+          "clientWriteMs": 1.24,
+          "totalMs": 479.22,
+          "totalWithHttpDownloadMs": 961.9,
+          "outBytes": 2288397,
+          "peakWSetMB": 52.48
+        }
+      },
+      "I1_real_xlsx_7mb": {
+        "fileMB": 7.22,
+        "fileBytes": 7570121,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 2521.09,
+          "peakMainWSetMB": 221.66,
+          "peakTreeWSetMB": 221.66,
+          "loadedRows": 385.0,
+          "usedRows": 1625.0,
+          "usedCols": 108.0,
+          "sheetCount": 4.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1946.24,
+          "peakMainWSetMB": 221.75,
+          "peakTreeWSetMB": 221.75,
+          "loadedRows": 385.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1696.65,
+          "peakMainWSetMB": 180.32,
+          "peakTreeWSetMB": 180.32,
+          "loadedRows": 385.0,
+          "usedRows": 1625.0,
+          "usedCols": 108.0,
+          "sheetCount": 4.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1680.8,
+          "peakMainWSetMB": 180.42,
+          "peakTreeWSetMB": 180.42,
+          "loadedRows": 385.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 117.68,
+          "indexMs": 50.14,
+          "fullReadyMs": 185.66,
+          "processToFullReadyMs": 237.11,
+          "peakWSetMB": 49.81,
+          "loadedRows": 1625.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 86.47,
+          "indexMs": 2.33,
+          "fullReadyMs": 92.97,
+          "processToFullReadyMs": 142.99,
+          "peakWSetMB": 40.14,
+          "loadedRows": 1625.0
+        }
+      },
+      "I2_real_biff8_xls_8mb": {
+        "fileMB": 8.32,
+        "fileBytes": 8719872,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1263.16,
+          "peakMainWSetMB": 214.48,
+          "peakTreeWSetMB": 214.48,
+          "loadedRows": 38269.0,
+          "usedRows": 38347.0,
+          "usedCols": 14.0,
+          "sheetCount": 1.0
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 1174.64,
+          "peakMainWSetMB": 215.53,
+          "peakTreeWSetMB": 215.53,
+          "loadedRows": 38269.0
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 466.62,
+          "peakMainWSetMB": 180.57,
+          "peakTreeWSetMB": 180.57,
+          "loadedRows": 38269.0,
+          "usedRows": 38347.0,
+          "usedCols": 14.0,
+          "sheetCount": 1.0
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "openMs": 473.65,
+          "peakMainWSetMB": 180.69,
+          "peakTreeWSetMB": 180.69,
+          "loadedRows": 38269.0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 122.56,
+          "indexMs": 78.53,
+          "fullReadyMs": 204.89,
+          "processToFullReadyMs": 259.59,
+          "peakWSetMB": 39.99,
+          "loadedRows": 38347.0
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 2,
+          "total": 2,
+          "firstReadMs": 121.31,
+          "indexMs": 1.77,
+          "fullReadyMs": 126.28,
+          "processToFullReadyMs": 180.64,
+          "peakWSetMB": 38.93,
+          "loadedRows": 38347.0
+        }
+      },
+      "I3_real_html_xls_45mb": {
+        "fileMB": 42.92,
+        "fileBytes": 45001720,
+        "office_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 4706.22,
+          "peakMainWSetMB": 227.36,
+          "peakTreeWSetMB": 227.36,
+          "loadedRows": 63351,
+          "usedRows": 63397,
+          "usedCols": 14,
+          "sheetCount": 1
+        },
+        "office_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 3740.96,
+          "peakMainWSetMB": 223.29,
+          "peakTreeWSetMB": 223.29,
+          "loadedRows": 63351
+        },
+        "wps_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 5672.4,
+          "peakMainWSetMB": 262.2,
+          "peakTreeWSetMB": 262.2,
+          "loadedRows": 63351,
+          "usedRows": 63397,
+          "usedCols": 14,
+          "sheetCount": 1
+        },
+        "wps_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "openMs": 8006.2,
+          "peakMainWSetMB": 262.29,
+          "peakTreeWSetMB": 262.29,
+          "loadedRows": 63351
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 644.87,
+          "indexMs": 1.76,
+          "fullReadyMs": 649.58,
+          "processToFullReadyMs": 703.13,
+          "peakWSetMB": 41.48,
+          "loadedRows": 63397
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 182.72,
+          "indexMs": 1.6,
+          "fullReadyMs": 186.95,
+          "processToFullReadyMs": 234.59,
+          "peakWSetMB": 33.03,
+          "loadedRows": 63397
+        }
+      },
+      "I4_real_xlsm_140mb": {
+        "fileMB": 133.63,
+        "fileBytes": 140117437,
+        "office_cold": {
+          "status": "TIMEOUT",
+          "passed": 0,
+          "total": 1,
+          "timeoutSeconds": 300
+        },
+        "office_warm": {
+          "status": "SKIPPED",
+          "passed": 0,
+          "total": 0
+        },
+        "wps_cold": {
+          "status": "TIMEOUT",
+          "passed": 0,
+          "total": 1,
+          "timeoutSeconds": 300
+        },
+        "wps_warm": {
+          "status": "SKIPPED",
+          "passed": 0,
+          "total": 0
+        },
+        "excellens_cold": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 215.22,
+          "indexMs": 117.71,
+          "fullReadyMs": 339.24,
+          "processToFullReadyMs": 388.14,
+          "peakWSetMB": 59.67,
+          "loadedRows": 15458
+        },
+        "excellens_warm": {
+          "status": "PASS",
+          "passed": 1,
+          "total": 1,
+          "firstReadMs": 197.65,
+          "indexMs": 2.2,
+          "fullReadyMs": 204.31,
+          "processToFullReadyMs": 259.55,
+          "peakWSetMB": 47.63,
+          "loadedRows": 15458
+        }
+      }
+    }
+  },
+  "sourceIntegrity": {
+    "allUnchanged": true,
+    "count": 18,
+    "comparedWith": "1.23.1",
+    "verifiedColdWarmFileCases": 15,
+    "checkedOpenFields": [
+      "loadedRows",
+      "sheetCount",
+      "a2Raw",
+      "a2Value"
+    ],
+    "fixtures": {
+      "csv_100k": {
+        "bytes": 3388914,
+        "sha256": "863be464c32e01cf27c1a0ae8a004ff1167a4002c1793a23be3976a793143d04"
+      },
+      "csv_500k": {
+        "bytes": 16944804,
+        "sha256": "3fcb2904fc1720c8398ba475b855503cad6186d33f7b61ea0f20a510f7498c47"
+      },
+      "csv_1m": {
+        "bytes": 33889674,
+        "sha256": "66aa4ce532762e9208ce2befdce33842e08e78f24059fdc4df7840e327f8db7e"
+      },
+      "csv_2m": {
+        "bytes": 67779335,
+        "sha256": "7d05ecd22a92158a185f9ffb45454bc1e6fbc7cbfa2b57bba58ef382dfcd8433"
+      },
+      "csv_5m": {
+        "bytes": 169448318,
+        "sha256": "1da85412e1b684bd49356f610102e67c58e527c4dc53d450808b08aa41a716cd"
+      },
+      "xlsx_100k": {
+        "bytes": 1847555,
+        "sha256": "df76e2d910d1ab2e322faadd1b3f399867d6e7ed5ee9e7d2ebea4ab43cb0fdda"
+      },
+      "xlsx_500k": {
+        "bytes": 9111852,
+        "sha256": "a8ea18fc536f9e370fb7198a61ed11c1d3220d25a2d5c1cc9b3a56a490aadcc5"
+      },
+      "xlsx_1m": {
+        "bytes": 18192645,
+        "sha256": "14761f8eada8e8ea84d5d3142e36858991a12801958f266e36b6fa689e08d040"
+      },
+      "xlsx_wide_100k_20c": {
+        "bytes": 10977942,
+        "sha256": "ac79c8640588a27657d64057ba3b5a8ebd2bb6d56f6fb2bbfbd49b6141bcff89"
+      },
+      "xlsb_100k": {
+        "bytes": 1335930,
+        "sha256": "312f71cb3dfbecb46a3d0333573ca9451f8638b839c5f65f4b2db367f7a5b38f"
+      },
+      "xlsb_500k": {
+        "bytes": 6549752,
+        "sha256": "446e6388b6fa21686777f66ade2bd105d0e315348aec33f636dadc4a4810dacd"
+      },
+      "precision_bigdec_100k": {
+        "bytes": 6400027,
+        "sha256": "65983bbd35cb10ce33cfa0196c347186a1cc8ba05b0ecfa15e1457b5f3e07af3"
+      },
+      "formula_recalc_100k": {
+        "bytes": 3560006,
+        "sha256": "5590d5478d16f6ee6275f569ee650dca575e4ca58afd3ae72dfeae24e7aaa61e"
+      },
+      "condfmt_200k": {
+        "bytes": 2684125,
+        "sha256": "1fb32381948b94c8b4202cd9278a091ec2084b182484b0eb96371c6fe3115d3e"
+      },
+      "I1_real_xlsx_7mb": {
+        "bytes": 7570121,
+        "sha256": "9b692245bea95a6b50fe1f43e662f31821c55abf57f5a43d06402337caaae4b5"
+      },
+      "I2_real_biff8_xls_8mb": {
+        "bytes": 8719872,
+        "sha256": "5e7866c863b71d927e3368906bfb28f6d069962bdf9565f3e029c18b11a831ed"
+      },
+      "I3_real_html_xls_45mb": {
+        "bytes": 45001720,
+        "sha256": "f0e13cd032dc7d0250071db91dbac21f0de4f23d783ed0311a4bd132f1a86e14"
+      },
+      "I4_real_xlsm_140mb": {
+        "bytes": 140117437,
+        "sha256": "214db0fc1ac1e50af25bdb2051b81d0157f020a04733d1f283e96010212b1312"
+      }
+    }
+  },
+  "downloadStages": [
+    {
+      "headersMs": 8.13,
+      "firstByteMs": 8.14,
+      "remainingBodyMs": 503.05,
+      "bytes": 2288397
+    },
+    {
+      "headersMs": 9.71,
+      "firstByteMs": 9.72,
+      "remainingBodyMs": 514.09,
+      "bytes": 2288397
+    },
+    {
+      "headersMs": 10.53,
+      "firstByteMs": 10.54,
+      "remainingBodyMs": 526.54,
+      "bytes": 2288397
+    }
+  ],
+  "pairedRegressions": {
+    "baseline": "1.23.1",
+    "pairs": 7,
+    "metrics": [
+      {
+        "name": "单指标 SUM，ns/op",
+        "before": 4356036,
+        "after": 3982703,
+        "changePct": -8.57,
+        "samples": {
+          "before": [
+            4792727,
+            4240047,
+            3979493,
+            5393570,
+            4632567,
+            4356036,
+            4182500
+          ],
+          "after": [
+            3692530,
+            3794649,
+            4069154,
+            3981477,
+            4151360,
+            4556849,
+            3982703
+          ]
+        }
+      },
+      {
+        "name": "同字段六指标，ns/op",
+        "before": 5925496,
+        "after": 5495458,
+        "changePct": -7.26,
+        "samples": {
+          "before": [
+            5966717,
+            5607519,
+            5777395,
+            7287177,
+            8286912,
+            5364992,
+            5925496
+          ],
+          "after": [
+            5495458,
+            5491824,
+            5689029,
+            5718771,
+            5959520,
+            5373703,
+            5316271
+          ]
+        }
+      },
+      {
+        "name": "50 万行 XLSX 末行搜索，ms",
+        "before": 39.62,
+        "after": 37.12,
+        "changePct": -6.31,
+        "samples": {
+          "before": [
+            40.84,
+            37.45,
+            25.61,
+            39.62,
+            62.63,
+            40.46,
+            31.04
+          ],
+          "after": [
+            29.96,
+            31.88,
+            43.23,
+            33.74,
+            38.8,
+            39.02,
+            37.12
+          ]
+        }
+      },
+      {
+        "name": "50 万行 XLSX 查询峰值，MiB",
+        "before": 64.3,
+        "after": 65.9,
+        "changePct": 2.49,
+        "samples": {
+          "before": [
+            63.15,
+            62.57,
+            67.19,
+            70.44,
+            63.55,
+            67.02,
+            64.3
+          ],
+          "after": [
+            71.96,
+            67.15,
+            65.47,
+            65.9,
+            65.88,
+            68.19,
+            65.77
+          ]
+        }
+      },
+      {
+        "name": "50 万行 XLSX 五指标透视，ms",
+        "before": 125.08,
+        "after": 119.08,
+        "changePct": -4.8,
+        "samples": {
+          "before": [
+            109.53,
+            130.01,
+            119.9,
+            141.53,
+            180.56,
+            125.08,
+            110.43
+          ],
+          "after": [
+            105.17,
+            121.74,
+            127.11,
+            125.82,
+            115.35,
+            119.08,
+            111.02
+          ]
+        }
+      },
+      {
+        "name": "100 万行 CSV 五指标透视，ms",
+        "before": 135.42,
+        "after": 119.43,
+        "changePct": -11.81,
+        "samples": {
+          "before": [
+            135.42,
+            129.17,
+            121.85,
+            146.35,
+            175.69,
+            150.05,
+            134.31
+          ],
+          "after": [
+            118.89,
+            120.71,
+            106.02,
+            140.02,
+            123.9,
+            119.43,
+            119.13
+          ]
+        }
+      },
+      {
+        "name": "下载并写盘，ms",
+        "before": 528.89,
+        "after": 498.34,
+        "changePct": -5.78,
+        "samples": {
+          "before": [
+            528.89,
+            498.41,
+            505.96,
+            578.51,
+            562.3,
+            532.78,
+            511.45
+          ],
+          "after": [
+            503.74,
+            497.86,
+            494.2,
+            692.97,
+            658.11,
+            498.34,
+            487.67
+          ]
+        }
+      },
+      {
+        "name": "HTTP 接收，ms",
+        "before": 527.86,
+        "after": 497.32,
+        "changePct": -5.79,
+        "samples": {
+          "before": [
+            527.86,
+            496.73,
+            504.14,
+            577.35,
+            561.21,
+            531.73,
+            510.4
+          ],
+          "after": [
+            502.29,
+            496.64,
+            492.97,
+            691.58,
+            656.52,
+            497.32,
+            486.68
+          ]
+        }
+      },
+      {
+        "name": "客户端文件写入，ms",
+        "before": 1.09,
+        "after": 1.23,
+        "changePct": 12.84,
+        "samples": {
+          "before": [
+            1.03,
+            1.68,
+            1.83,
+            1.15,
+            1.09,
+            1.05,
+            1.06
+          ],
+          "after": [
+            1.45,
+            1.22,
+            1.23,
+            1.39,
+            1.59,
+            1.02,
+            0.99
+          ]
+        }
+      }
+    ]
+  },
+  "sql": {
+    "checks": [
+      "source coordinate and raw values across ten file cases",
+      "quoted names and duplicate headers",
+      "exact grouped arithmetic, NULL and missing formula handling",
+      "one revision for changed or deleted rows; independent ZIP readback and source preservation",
+      "browser query, paging, named views, edit confirmation and revision readback",
+      "PostgreSQL, MariaDB, MySQL live SELECT and local snapshot; PostgreSQL TLS",
+      "native database page syntax for five engine IDs"
+    ],
+    "indexedQueries": {
+      "count": {
+        "rows": 5000000,
+        "rounds": 9,
+        "timingsMs": [
+          2.533,
+          1.977,
+          1.9,
+          1.772,
+          1.719,
+          1.597,
+          1.757,
+          2.223,
+          2.178
+        ],
+        "medianMs": 1.9
+      },
+      "deepPage": {
+        "rows": 5000000,
+        "rounds": 9,
+        "timingsMs": [
+          2.144,
+          1.975,
+          1.878,
+          1.914,
+          2.001,
+          2.721,
+          2.625,
+          3.149,
+          2.421
+        ],
+        "medianMs": 2.144
+      }
+    }
+  },
+  "browser": {
+    "method": "Isolated Chromium, four alternating opens of 1M-row CSV / 500K-row XLSX with 100 scroll frames per open. Garbage collection before heap readings. Pixel count is canvas backing size, not process memory.",
+    "before": {
+      "home": {
+        "documents": 5,
+        "nodes": 12429,
+        "jsEventListeners": 958,
+        "usedSize": 2539420,
+        "totalSize": 3145728,
+        "embedderHeapUsedSize": 7578384,
+        "backingStorageSize": 1396239,
+        "mounted": 3249,
+        "grid": 0,
+        "pixels": 0,
+        "canvas": 1
+      },
+      "switches": [
+        {
+          "file": "csv_1m.csv",
+          "opened": {
+            "documents": 5,
+            "nodes": 13468,
+            "jsEventListeners": 1140,
+            "usedSize": 3850452,
+            "totalSize": 4456448,
+            "embedderHeapUsedSize": 11427992,
+            "backingStorageSize": 1399519,
+            "mounted": 4054,
+            "grid": 600,
+            "pixels": 4075425,
+            "canvas": 26
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14304,
+            "jsEventListeners": 1254,
+            "usedSize": 4798012,
+            "totalSize": 5767168,
+            "embedderHeapUsedSize": 13251600,
+            "backingStorageSize": 1411092,
+            "mounted": 4280,
+            "grid": 795,
+            "pixels": 4075425,
+            "canvas": 26
+          }
+        },
+        {
+          "file": "xlsx_500k.xlsx",
+          "opened": {
+            "documents": 5,
+            "nodes": 13845,
+            "jsEventListeners": 1180,
+            "usedSize": 5754480,
+            "totalSize": 6291456,
+            "embedderHeapUsedSize": 14529024,
+            "backingStorageSize": 1402105,
+            "mounted": 4289,
+            "grid": 780,
+            "pixels": 4075425,
+            "canvas": 26
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14434,
+            "jsEventListeners": 1270,
+            "usedSize": 5432912,
+            "totalSize": 6553600,
+            "embedderHeapUsedSize": 15142688,
+            "backingStorageSize": 1407383,
+            "mounted": 4379,
+            "grid": 855,
+            "pixels": 4115250,
+            "canvas": 26
+          }
+        },
+        {
+          "file": "csv_1m.csv",
+          "opened": {
+            "documents": 5,
+            "nodes": 12448,
+            "jsEventListeners": 961,
+            "usedSize": 4691784,
+            "totalSize": 5767168,
+            "embedderHeapUsedSize": 11741520,
+            "backingStorageSize": 1402107,
+            "mounted": 3253,
+            "grid": 0,
+            "pixels": 0,
+            "canvas": 1
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14330,
+            "jsEventListeners": 1257,
+            "usedSize": 5433620,
+            "totalSize": 6029312,
+            "embedderHeapUsedSize": 14360952,
+            "backingStorageSize": 1413127,
+            "mounted": 4299,
+            "grid": 810,
+            "pixels": 4075425,
+            "canvas": 26
+          }
+        },
+        {
+          "file": "xlsx_500k.xlsx",
+          "opened": {
+            "documents": 5,
+            "nodes": 13770,
+            "jsEventListeners": 1180,
+            "usedSize": 5227556,
+            "totalSize": 5767168,
+            "embedderHeapUsedSize": 13992376,
+            "backingStorageSize": 1402486,
+            "mounted": 4289,
+            "grid": 780,
+            "pixels": 4115250,
+            "canvas": 26
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14434,
+            "jsEventListeners": 1270,
+            "usedSize": 5560780,
+            "totalSize": 6553600,
+            "embedderHeapUsedSize": 14797024,
+            "backingStorageSize": 1407383,
+            "mounted": 4379,
+            "grid": 855,
+            "pixels": 4115250,
+            "canvas": 26
+          }
+        }
+      ],
+      "errors": []
+    },
+    "after": {
+      "home": {
+        "documents": 5,
+        "nodes": 12404,
+        "jsEventListeners": 793,
+        "usedSize": 2452616,
+        "totalSize": 3407872,
+        "embedderHeapUsedSize": 8087192,
+        "backingStorageSize": 1403817,
+        "mounted": 3204,
+        "grid": 0,
+        "pixels": 0,
+        "canvas": 1
+      },
+      "switches": [
+        {
+          "file": "csv_1m.csv",
+          "opened": {
+            "documents": 5,
+            "nodes": 13416,
+            "jsEventListeners": 975,
+            "usedSize": 3632132,
+            "totalSize": 4194304,
+            "embedderHeapUsedSize": 10216824,
+            "backingStorageSize": 1406569,
+            "mounted": 3984,
+            "grid": 600,
+            "pixels": 0,
+            "canvas": 1
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14275,
+            "jsEventListeners": 1092,
+            "usedSize": 4506640,
+            "totalSize": 5242880,
+            "embedderHeapUsedSize": 12729096,
+            "backingStorageSize": 1418173,
+            "mounted": 4228,
+            "grid": 810,
+            "pixels": 0,
+            "canvas": 1
+          }
+        },
+        {
+          "file": "xlsx_500k.xlsx",
+          "opened": {
+            "documents": 5,
+            "nodes": 13718,
+            "jsEventListeners": 1015,
+            "usedSize": 4624892,
+            "totalSize": 5242880,
+            "embedderHeapUsedSize": 12908512,
+            "backingStorageSize": 1408520,
+            "mounted": 4219,
+            "grid": 780,
+            "pixels": 0,
+            "canvas": 1
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14405,
+            "jsEventListeners": 1108,
+            "usedSize": 5533972,
+            "totalSize": 6471680,
+            "embedderHeapUsedSize": 14419896,
+            "backingStorageSize": 1414549,
+            "mounted": 4327,
+            "grid": 870,
+            "pixels": 0,
+            "canvas": 1
+          }
+        },
+        {
+          "file": "csv_1m.csv",
+          "opened": {
+            "documents": 5,
+            "nodes": 13414,
+            "jsEventListeners": 975,
+            "usedSize": 4904064,
+            "totalSize": 5767168,
+            "embedderHeapUsedSize": 12985152,
+            "backingStorageSize": 1409031,
+            "mounted": 3985,
+            "grid": 600,
+            "pixels": 0,
+            "canvas": 1
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14278,
+            "jsEventListeners": 1092,
+            "usedSize": 5367592,
+            "totalSize": 6029312,
+            "embedderHeapUsedSize": 13832128,
+            "backingStorageSize": 1420465,
+            "mounted": 4229,
+            "grid": 810,
+            "pixels": 0,
+            "canvas": 1
+          }
+        },
+        {
+          "file": "xlsx_500k.xlsx",
+          "opened": {
+            "documents": 5,
+            "nodes": 13718,
+            "jsEventListeners": 1015,
+            "usedSize": 5144116,
+            "totalSize": 6029312,
+            "embedderHeapUsedSize": 13617992,
+            "backingStorageSize": 1409700,
+            "mounted": 4219,
+            "grid": 780,
+            "pixels": 0,
+            "canvas": 1
+          },
+          "scrolled": {
+            "documents": 5,
+            "nodes": 14382,
+            "jsEventListeners": 1105,
+            "usedSize": 5495584,
+            "totalSize": 6553600,
+            "embedderHeapUsedSize": 14131704,
+            "backingStorageSize": 1414615,
+            "mounted": 4309,
+            "grid": 855,
+            "pixels": 0,
+            "canvas": 1
+          }
+        }
+      ],
+      "errors": []
+    }
+  },
+  "engineering": {
+    "standard": [
+      {
+        "name": "project metadata, documentation and package boundaries",
+        "result": "PASS",
+        "durationMs": 1219
+      },
+      {
+        "name": "offline vendored dependency resolution",
+        "result": "PASS",
+        "durationMs": 1681
+      },
+      {
+        "name": "Go tests",
+        "result": "PASS",
+        "durationMs": 187676
+      },
+      {
+        "name": "Go vet",
+        "result": "PASS",
+        "durationMs": 2128
+      },
+      {
+        "name": "Frontend TypeScript typecheck, lint, architecture, bundle and tests",
+        "result": "PASS",
+        "durationMs": 132822
+      },
+      {
+        "name": "third-party license notices",
+        "result": "PASS",
+        "durationMs": 3095
+      },
+      {
+        "name": "generated function catalog",
+        "result": "PASS",
+        "durationMs": 3930
+      }
+    ],
+    "race": [
+      {
+        "name": "project metadata, documentation and package boundaries",
+        "result": "PASS",
+        "durationMs": 2426
+      },
+      {
+        "name": "offline vendored dependency resolution",
+        "result": "PASS",
+        "durationMs": 2904
+      },
+      {
+        "name": "Go tests",
+        "result": "PASS",
+        "durationMs": 157372
+      },
+      {
+        "name": "Go vet",
+        "result": "PASS",
+        "durationMs": 13056
+      },
+      {
+        "name": "Frontend TypeScript typecheck, lint, architecture, bundle and tests",
+        "result": "PASS",
+        "durationMs": 133752
+      },
+      {
+        "name": "third-party license notices",
+        "result": "PASS",
+        "durationMs": 981
+      },
+      {
+        "name": "generated function catalog",
+        "result": "PASS",
+        "durationMs": 1093
+      },
+      {
+        "name": "Go race detector",
+        "result": "PASS",
+        "durationMs": 199534
+      }
+    ],
+    "goAnalyzers": 14,
+    "diagnostics": 0
+  }
+}

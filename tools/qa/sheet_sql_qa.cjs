@@ -66,8 +66,16 @@ async function main() {
     );
     await page.click('#sqlSave');
     await page.wait('sqlViews.value==="Totals"');
-    await page.click('#sqlClose');
-    await page.click('#sheetSqlBtn');
+    // Reopen before the browser dispatches the previous dialog's queued close event.
+    await page.run(async () => {
+      const dialog = document.getElementById('sqlDialog');
+      const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+      document.getElementById('sqlClose').click();
+      document.getElementById('sheetSqlBtn').click();
+      await closed;
+    });
+    assert.equal(await page.evaluate('sqlInput.value'), 'SELECT * FROM sheet LIMIT 500');
+    assert.equal(await page.evaluate('sqlName.value'), '');
     await page.wait('Array.from(sqlViews.options).some(x=>x.value==="Totals")');
     await page.evaluate("sqlViews.value='Totals';sqlViews.dispatchEvent(new Event('change'))");
     assert.match(await page.evaluate('sqlInput.value'), /SUM\(amount\)/);

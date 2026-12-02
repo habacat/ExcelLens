@@ -1,12 +1,14 @@
 # ExcelLens、Excel 和 WPS 性能测量
 
-## 1.24.0
+## 1.24.1
 
 本版保留 A1 至 I4 共 25 个场景。原生应用使用独立 COM 进程和源文件的只读副本。遇到超时，测试程序按已登记的进程号和创建时间回收测试进程，再记录超时和跳过的重开测量。Windows 上将工作进程的输出写入临时文件，使超时后仍可读取进程归属记录。
 
+ExcelLens 通过 `tools/uiprobe` 启动正式服务和内嵌前端，使用独立数据目录。文件打开计时覆盖首表索引和窗口读回，首屏场景另行启动 Chromium 并记录可见单元格。托盘和单实例启动器不计入这些耗时。百万行 CSV 查询按 ExcelLens、Excel、WPS 的顺序测三轮，使用同一份文件。
+
 H1 的历史下载指标从服务确认生成文件起，计至客户端收完数据并写入本机文件。本版另外记录 HTTP 接收与客户端写盘耗时。进程工作集以 MiB 计。浏览器的进程工作集之和可能重复计入共享页。配对回归与完整场景分别采样，各用自身的测试起点。
 
-使用 `tools/bench/compare_office_wps.py` 运行三款应用，`--excellens-only` 用于复测当前 ExcelLens 程序。`--include-fortest` 的四份实表由 `EXCELLENS_BENCH_I1` 至 `EXCELLENS_BENCH_I4` 指定。合成样本可由脚本生成。汇总、输入摘要和精度核对见[本版性能记录](../../validation/1.24.0/workflow-verification.json)，首页对比表由 `tools/bench/readme_matrix.py` 从公开记录生成。
+使用 `tools/bench/compare_office_wps.py` 运行三款应用，`--excellens-only` 用于复测当前 ExcelLens 程序。`--include-fortest` 的四份实表由 `EXCELLENS_BENCH_I1` 至 `EXCELLENS_BENCH_I4` 指定。合成样本可由脚本生成。汇总、输入摘要和精度核对见[本版性能记录](../../validation/1.24.1/workflow-verification.json)，首页对比表由 `tools/bench/readme_matrix.py` 从公开记录生成。
 
 ## 1.23.0 的对照记录
 

@@ -140,18 +140,18 @@ export class SQLPanel {
       }
     });
     this.dialog.addEventListener('close', () => {
+      // A close event can be delivered after the dialog has already reopened.
+      if (this.dialog.open) return;
       this.generation++;
       this.active?.abort();
       this.active = null;
       this.local = null;
       this.live = null;
       this.preview = null;
-      this.views = [];
       this.fields = [];
       this.editor.value = '';
       requireEl('sqlResults').replaceChildren();
-      requireSelect('sqlViews').replaceChildren();
-      requireInput('sqlName').value = '';
+      this.clearViews();
     });
   }
   openLocal(): void {
@@ -172,6 +172,7 @@ export class SQLPanel {
     this.generation++;
     this.applied = false;
     this.fields = [];
+    this.clearViews();
     this.editor.value = this.local && this.local.columns > 128 ? 'DESCRIBE sheet' : defaultQuery;
     requireEl('sqlSource').textContent = this.local?.document
       ? label + ' · ' + t('ui.sql.editMode')
@@ -187,6 +188,11 @@ export class SQLPanel {
     this.invalidate();
     this.editor.focus();
     void this.run(0);
+  }
+  private clearViews(): void {
+    this.views = [];
+    requireSelect('sqlViews').replaceChildren();
+    requireInput('sqlName').value = '';
   }
   private current(): boolean {
     if (!this.dialog.open) return false;

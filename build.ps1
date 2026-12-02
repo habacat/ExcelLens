@@ -71,6 +71,8 @@ if ($TaggedRelease) {
     } else {
         $pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     }
+    & $pythonExe (Join-Path $Root 'tools/qa/verify_release.py') $Version --check-inputs --ref $taggedCommit
+    Assert-Succeeded 'Verify release input bytes against the tag before building'
 }
 
 # Never silently use an older compiler or pull code dependencies over the network.

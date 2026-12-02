@@ -47,18 +47,18 @@ OPEN_CASES = {
 }
 
 
-def render(initial, previous, receipt, official=None):
-    baseline = initial["excellensBaseline1230"]
-    prior = previous["matrix"]["cases"]
+def render(receipt, official=None):
     current = receipt["matrix"]["cases"]
-    version, old_version = receipt["version"], previous["version"]
-    assert set(current) == set(baseline) == set(prior) and len(current) == 25
+    version = receipt["version"]
+    if official is not None and (official.get("version") != version or official.get("result") != "PASS"):
+        raise ValueError("Expected a passing release measurement for ExcelLens " + version)
+    assert len(current) == 25
     covered = set()
-    headers = ["场景与操作", "优化前", old_version, version, "Microsoft Excel", "WPS 表格"]
+    headers = ["场景与操作", f"ExcelLens {version}", "Microsoft Excel", "WPS 表格"]
 
     def performance(case, label, group, metrics, native_group=None, native_metrics=None):
         covered.add(case)
-        row = [label] + [values(data[case][group], *metrics) for data in (baseline, prior, current)]
+        row = [label, values(current[case][group], *metrics)]
         if native_group is None:
             return row + ["—", "—"]
         return row + [values(current[case][native + native_group], *(native_metrics or metrics))
@@ -66,11 +66,16 @@ def render(initial, previous, receipt, official=None):
 
     app = current["A1"]["excellens_fullstack_browser"]
     csv = current["F3"]
-    day=receipt["matrix"]["measuredAt"][:10]
+    day = receipt["matrix"]["measuredAt"][:10]
+    host = receipt["host"]
+    hardware = [host["os"], host["cpu"]]
+    if host.get("ramBytes"):
+        hardware.append(f"{host['ramBytes'] / 2**30:.0f} GiB 内存")
+    fixture_count = receipt["sourceIntegrity"]["count"]
     parts = ["## 性能对比矩阵",
-             f"在这台机器上，100 万行 XLSX 从启动程序到首张表可读用了 **{fmt(current['C3']['excellens_cold']['processToFullReadyMs'])} ms**。已打开的 100 万行 CSV 按机构计算五项指标，ExcelLens 用了 **{fmt(csv['excellens']['pivotMs'])} ms**，Excel 用了 {fmt(csv['office']['pivotMs']/1000)} 秒，WPS 用了 {fmt(csv['wps']['pivotMs']/1000)} 秒。",
-             f"完整应用启动时，服务和浏览器的工作集合计 **{fmt(app['combinedWSetMB'])} MiB**，其中浏览器为 **{fmt(app['browserSumWSetMB'])} MiB**。合计按每轮服务峰值加浏览器采样值计算，再取中位数。各栏单独取中位数，浏览器的共享页可能重复计数。",
-             f"{day} 同机测量，Windows 10 x64、Core i7-9750H、64 GB 内存。当前版、64 位 Microsoft Excel 和 32 位 WPS 重新运行全部 25 个场景。优化前一列取 1.23.0 原始基线。常规负载 3 轮，重负载通常 1–2 轮。F3 在工程检查结束后将三款应用交替测量 3 轮。多轮取中位数。下表时间单位为 ms，内存单位为 MiB。18 份输入的 SHA-256 均已核对。[逐项数据](validation/{version}/workflow-verification.json) · [上一版](validation/{old_version}/workflow-verification.json) · [测量方法](docs/development/office-wps-performance-matrix.md)"]
+             f"打开 100 万行 XLSX，从启动服务到首张表建好索引并读回前 50 行，ExcelLens 用了 **{fmt(current['C3']['excellens_cold']['processToFullReadyMs'])} ms**。在已打开的 100 万行 CSV 中按机构汇总五项指标，ExcelLens 用了 **{fmt(csv['excellens']['pivotMs'])} ms**，Excel 用了 {fmt(csv['office']['pivotMs']/1000)} 秒，WPS 用了 {fmt(csv['wps']['pivotMs']/1000)} 秒。",
+             f"空载启动时，服务和浏览器的工作集合计 **{fmt(app['combinedWSetMB'])} MiB**，其中浏览器占 **{fmt(app['browserSumWSetMB'])} MiB**。每轮把服务峰值与浏览器采样值相加，再取中位数。汇总多个浏览器进程时，共享内存可能重复计入。",
+             f"测试于 {day} 在同一台机器上完成（{'，'.join(hardware)}）。下列 25 个场景对照 ExcelLens {version}、64 位 Microsoft Excel 和 32 位 WPS 表格。常规场景测 3 轮，重负载通常测 1–2 轮。百万行 CSV 查询每轮依次运行三款程序，共测 3 轮。多轮结果取中位数。时间单位为 ms，内存单位为 MiB。{fixture_count} 份输入在测试前后的 SHA-256 均一致。[逐项数据](validation/{version}/workflow-verification.json) · [测量方法](docs/development/office-wps-performance-matrix.md)"]
     rows = [performance("A1","A1 后台服务启动","excellens_service",["launchMs"]),
             performance("A1","A1 含浏览器的整套应用启动","excellens_fullstack_browser",["launchAndSessionReadyMs"],"",["launchMs"])]
     memory = []
@@ -92,7 +97,7 @@ def render(initial, previous, receipt, official=None):
         item=current[key]
         def pair(data, engine, metric):
             return values(data[engine+"_cold"],metric)+" / "+values(data[engine+"_warm"],metric)
-        rows.append([name,fmt(item["fileMB"]),*(pair(data[key],"excellens","fullReadyMs") for data in (baseline,prior,current)),
+        rows.append([name,fmt(item["fileMB"]),pair(item,"excellens","fullReadyMs"),
                      pair(item,"office","openMs"),pair(item,"wps","openMs")])
         extra.append([name,values(item["excellens_cold"],"firstReadMs","indexMs","processToFullReadyMs"),
                       values(item["excellens_cold"],"loadedRows"),values(item["office_cold"],"loadedRows"),values(item["wps_cold"],"loadedRows")])
@@ -111,7 +116,7 @@ def render(initial, previous, receipt, official=None):
             ("五指标透视",["pivotMs"]),("筛选和双列排序",["filterSortMs"])]):
             if operation=="全表搜索" and key!="F1":continue
             query_rows.append(performance(key,(key+" "+label+" · " if idx==0 else "")+operation,"excellens",metrics,""))
-        query_rows.append([key+" 工作集",*[values(data[key]["excellens"],"peakWSetMB") for data in (baseline,prior,current)],
+        query_rows.append([key+" 工作集",values(current[key]["excellens"],"peakWSetMB"),
                            values(current[key]["office"],"peakMainWSetMB"),values(current[key]["wps"],"peakMainWSetMB","peakTreeWSetMB")])
     parts.append(detail("搜索、跳转、透视和排序（F1–F3）",
                         "三组查询都在已打开的工作簿中执行。随机跳转读取 16 个窗口，每个 25 行 × 3 列。透视计算金额的和、均值、计数、最小值和最大值。排序按金额降序、编号升序。P95 为第 95 百分位。",table(headers,query_rows)))
@@ -125,21 +130,19 @@ def render(initial, previous, receipt, official=None):
     for key,label,group,ng,metrics in quality:
         for i,(operation,metric,nm) in enumerate(metrics):
             rows.append(performance(key,(key+" "+label+" · " if i==0 else "")+operation,group,[metric],ng if nm else None,[nm] if nm else None))
-        rows.append([key+" 工作集",*[values(data[key][group],"peakWSetMB") for data in (baseline,prior,current)],
+        rows.append([key+" 工作集",values(current[key][group],"peakWSetMB"),
                      values(current[key]["office"+ng],"peakMainWSetMB"),values(current[key]["wps"+ng],"peakMainWSetMB","peakTreeWSetMB")])
     g=current["G1"]
     parts.append(detail("金额精度、公式、条件格式和副本保存（G1–G3、H1）",table(headers,rows),
                         f"G1 每行金额为 `9007199254740993.125`。ExcelLens 保留编号的前导零，求和为 `{g['excellens']['sumText']}`。本次 CSV 打开方式下，Excel 的首个编号为 `{g['office']['idA2Text']}`，合计 `{g['office']['sumText']}`。WPS 的首个编号为 `{g['wps']['idA2Text']}`，合计 `{g['wps']['sumText']}`。",
                         "G2 中 ExcelLens 按已保存的公式值重新汇总，Excel 和 WPS 重算整簿。H1 核对了另存副本和依赖公式。各时间项分别取中位数。"))
+    if "indexedQueries" in receipt.get("sql", {}):
+        queries = receipt["sql"]["indexedQueries"]
+        rows = [[label, fmt(queries[key]["rows"]), queries[key]["rounds"], fmt(queries[key]["medianMs"])]
+                for key, label in (("count", "统计数据行数"), ("deepPage", "读取最后五行"))]
+        parts.append(detail("工作表 SQL 查询", "文件已打开并建好索引，计时包括本机 HTTP 请求与响应。",
+                            table(["操作", "CSV 数据行数", "测量轮数", f"ExcelLens {version} 中位数（ms）"], rows)))
     assert covered==set(current)
-    pairs=receipt.get("pairedRegressions",{})
-    if pairs:
-        rows=[]
-        for item in pairs["metrics"]:
-            rows.append([item["name"],fmt(item["before"]),fmt(item["after"]),f"{item['changePct']:+.1f}%"])
-        parts.append(detail("上版回退项的交替复测",
-                            f"同机交替运行两个版本 {pairs['pairs']} 对。表中取中位数，正值表示用时或工作集增加。",
-                            table(["指标",old_version,version,"变化"],rows)))
     if official:
         rows=[[x["format"].upper(),fmt(x["rows"]),fmt(round(x["firstVisibleMs"],1)),fmt(round(x["indexRequestToReadyMs"],1)),
                fmt(round(x["visibleCoverageMs"],1)),fmt(round(x["peakServiceRSSBytes"]/2**20,1))] for x in official["readings"]]
@@ -153,9 +156,7 @@ def render(initial, previous, receipt, official=None):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("baseline", type=Path)
-    parser.add_argument("previous", type=Path)
     parser.add_argument("current", type=Path)
     parser.add_argument("--official", type=Path)
     args=parser.parse_args()
-    print(render(read(args.baseline),read(args.previous),read(args.current),read(args.official) if args.official else None))
+    print(render(read(args.current),read(args.official) if args.official else None))

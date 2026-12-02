@@ -99,13 +99,32 @@ def archive_names(z):
     return {n for n in names if not n.endswith("/")}
 
 
-def git_blob(z, name, algorithm):
-    size = z.getinfo(name).file_size
+def stream_blob(stream, size, algorithm):
     h = hashlib.new(algorithm, b"blob " + str(size).encode("ascii") + b"\0")
-    with z.open(name) as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(chunk)
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        h.update(chunk)
     return h.hexdigest()
+
+
+def git_blob(z, name, algorithm):
+    with z.open(name) as stream:
+        return stream_blob(stream, z.getinfo(name).file_size, algorithm)
+
+
+def verify_build_inputs(version, tree):
+    commit, algorithm, files = tree
+    manifest = json.loads(git("show", commit + ":tools/release-files.json"))
+    inputs = {item.replace("{version}", version) for item in manifest}
+    inputs.update(name for name in files if name.startswith(("cmd/", "internal/", "tools/", "vendor/")))
+    inputs.update(("go.mod", "go.sum", "build.ps1", "package.json", "package-lock.json",
+                   "tsconfig.json", "tsconfig.app.json", "eslint.config.mjs"))
+    for name in sorted(inputs):
+        require(name in files, "Release input is absent from the tag: " + name)
+        path = ROOT / name
+        with path.open("rb") as stream:
+            actual = stream_blob(stream, path.stat().st_size, algorithm)
+        require(actual == files[name], "Working file bytes differ from the release tag: " + name)
+    return {"result": "PASS", "tagCommit": commit, "buildAndPackageFiles": len(inputs)}
 
 
 def verify_source(archive, version, tree):
@@ -205,6 +224,7 @@ def main():
     parser.add_argument("version")
     parser.add_argument("--dir", type=Path, default=ROOT / "release")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check-inputs", action="store_true", help="Verify build and package files against the tag before building")
     modes.add_argument("--source", action="store_true")
     modes.add_argument("--candidate", action="store_true", help="Verify a StageOnly package against the development manifest")
     modes.add_argument("--finalize", action="store_true", help="Create and verify the tagged source ZIP and release checksums")
@@ -217,6 +237,9 @@ def main():
         parser.error("Expected a numeric release version")
     if args.performance_report and not args.finalize:
         parser.error("--performance-report requires --finalize")
+    if args.check_inputs:
+        print(json.dumps(verify_build_inputs(version, source_tree(args.ref or "v" + version))))
+        return
     if args.finalize:
         result = finalize(directory, version, args.ref or "v" + version, args.performance_report, args.receipt_out)
     elif args.source:
