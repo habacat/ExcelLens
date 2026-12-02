@@ -33,7 +33,7 @@ func ForwardWorkbook(path string) bool {
 	if !workbook.SupportedExtensions(ext) {
 		return false
 	}
-	class := utf16ptr("ExcelLensHiddenTrayWindow")
+	class := utf16ptr(trayWindowClass())
 	hwnd, _, _ := pFindWindow.Call(uintptr(unsafe.Pointer(class)), 0)
 	if hwnd == 0 {
 		return false
@@ -89,7 +89,7 @@ func receiveWorkbookCopyData(lparam uintptr) bool {
 // Posting a Win32 message instead of opening a fixed port preserves the
 // existing random loopback port and bearer token, and creates no second tray.
 func ForwardOpen() bool {
-	class := utf16ptr("ExcelLensHiddenTrayWindow")
+	class := utf16ptr(trayWindowClass())
 	hwnd, _, _ := pFindWindow.Call(uintptr(unsafe.Pointer(class)), 0)
 	if hwnd == 0 {
 		return false

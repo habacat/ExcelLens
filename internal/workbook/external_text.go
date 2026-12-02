@@ -207,9 +207,9 @@ func (w *Workbook) streamTextRecords(source io.Reader, track func([]string) erro
 	if w.source.delimiter == 0 {
 		scanner := bufio.NewReaderSize(source, 256<<10)
 		for {
-			line, err := scanner.ReadString('\n')
-			if len(line) > 0 {
-				if e := track([]string{strings.TrimRight(line, "\r\n")}); e != nil {
+			raw, err := readBoundedLineBytes(scanner, maxTextLine)
+			if len(raw) > 0 {
+				if e := track([]string{strings.TrimRight(string(raw), "\r\n")}); e != nil {
 					return e
 				}
 			}
@@ -221,29 +221,109 @@ func (w *Workbook) streamTextRecords(source io.Reader, track func([]string) erro
 			}
 		}
 	}
-	reader := csv.NewReader(source)
+	return w.streamDelimitedRecords(source, maxTextLine, track)
+}
+
+func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track func([]string) error) error {
+	const bufSize = 4096
+	// encoding/csv reuses this bufio.Reader. Account for one buffer of
+	// read-ahead while parsing, then enforce the exact logical record length.
+	recordGuard := &boundedRecordReader{r: source, limit: limit + bufSize}
+	buffer := bufio.NewReaderSize(recordGuard, bufSize)
+	reader := csv.NewReader(buffer)
 	reader.Comma = w.source.delimiter
 	reader.FieldsPerRecord = -1
-	// Oracle TXT occasionally contains unescaped quotes, whereas .csv/.tsv
-	// must obey RFC4180 to preserve exact quoted values.
 	reader.LazyQuotes = w.Format == "txt"
 	reader.ReuseRecord = true
-	for {
+	skippedLines := 0
+	for record := 1; ; record++ {
+		// Blank lines between records have no CSV fields. Leave every byte
+		// inside quoted multiline fields to the standard reader.
+		for {
+			recordGuard.used = 0
+			first, err := buffer.Peek(1)
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			n := 1
+			if first[0] == '\r' {
+				pair, err := buffer.Peek(2)
+				if err != nil && err != io.EOF {
+					return err
+				}
+				if len(pair) != 2 || pair[1] != '\n' {
+					break
+				}
+				n = 2
+			} else if first[0] != '\n' {
+				break
+			}
+			_, _ = buffer.Discard(n)
+			skippedLines++
+		}
+		recordGuard.used = buffer.Buffered()
+		start := reader.InputOffset()
 		fields, err := reader.Read()
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("CSV/TXT 第 %d 条记录解析失败：%w", reader.InputOffset(), err)
+			var parseErr *csv.ParseError
+			if errors.As(err, &parseErr) {
+				parseErr.StartLine += skippedLines
+				parseErr.Line += skippedLines
+			}
+			return fmt.Errorf("CSV/TXT 第 %d 条记录解析失败：%w", record, err)
+		}
+		if reader.InputOffset()-start > int64(limit) {
+			return fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
 		}
 		if w.Format == "txt" && w.source.delimiter == '|' {
-			// ReuseRecord lends this slice to track until the next Read.
 			for i, v := range fields {
 				fields[i] = strings.TrimSpace(v)
 			}
 		}
 		if err := track(fields); err != nil {
 			return err
+		}
+	}
+}
+
+type boundedRecordReader struct {
+	r     io.Reader
+	used  int
+	limit int
+}
+
+func (b *boundedRecordReader) Read(p []byte) (int, error) {
+	if b.used > b.limit {
+		return 0, fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
+	}
+	n, err := b.r.Read(p)
+	b.used += n
+	if b.used > b.limit {
+		return 0, fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
+	}
+	return n, err
+}
+
+// The returned physical line is valid until the next read from br.
+func readBoundedLineBytes(br *bufio.Reader, limit int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(out)+len(frag) > limit {
+			return nil, fmt.Errorf("文本单行超过 %d MB 安全上限", limit>>20)
+		}
+		if out == nil && err != bufio.ErrBufferFull {
+			return frag, err
+		}
+		out = append(out, frag...)
+		if err != bufio.ErrBufferFull {
+			return out, err
 		}
 	}
 }
@@ -255,10 +335,8 @@ func streamOracleFixed(src io.Reader, rule *fixedColumns, emit func([]string) er
 	br := bufio.NewReaderSize(src, 256<<10)
 	inData := false
 	for {
-		line, err := br.ReadString('\n')
-		if len(line) > maxTextLine {
-			return errors.New("定宽 TXT 单行超过 64MB")
-		}
+		raw, err := readBoundedLineBytes(br, maxTextLine)
+		line := string(raw)
 		if len(line) > 0 {
 			line = strings.TrimRight(line, "\r\n")
 			trimmed := strings.TrimSpace(strings.ReplaceAll(line, "\f", ""))

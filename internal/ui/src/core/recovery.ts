@@ -132,6 +132,7 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
   private inflight: InflightBatch<TRecord> | null = null;
   private running: Promise<boolean> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly listeners = new AbortController();
   public error = '';
   public blocked = false;
   private capacityBlocked = false;
@@ -158,19 +159,31 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
       options.prepareCopy ?? ((records) => ({ ...records }));
     this.ready = this.initialize();
 
-    window.addEventListener('beforeunload', (event: BeforeUnloadEvent) => {
-      if (!this.dirty) return;
-      if (!this.session?.cacheCleared) {
-        event.preventDefault();
-      }
-      void this.flush(true);
-    });
-    window.addEventListener('pagehide', () => {
-      void this.flush(true);
-    });
-    window.addEventListener('online', () => {
-      if (this.dirty && !this.blocked) void this.flush();
-    });
+    window.addEventListener(
+      'beforeunload',
+      (event: BeforeUnloadEvent) => {
+        if (!this.dirty) return;
+        if (!this.session?.cacheCleared) {
+          event.preventDefault();
+        }
+        void this.flush(true);
+      },
+      { signal: this.listeners.signal },
+    );
+    window.addEventListener(
+      'pagehide',
+      () => {
+        void this.flush(true);
+      },
+      { signal: this.listeners.signal },
+    );
+    window.addEventListener(
+      'online',
+      () => {
+        if (this.dirty && !this.blocked) void this.flush();
+      },
+      { signal: this.listeners.signal },
+    );
   }
 
   get dirty(): boolean {
@@ -291,6 +304,7 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
   }
 
   dispose(): void {
+    this.listeners.abort();
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -409,6 +423,9 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
   async fork(): Promise<boolean> {
     await this.ready;
     if (this.running) await this.running;
+    const previousOwner = this.owner;
+    const previousRevision = this.revision;
+    const previousPending = new Map(this.pending);
     this.owner = makeID();
     this.revision = 0;
     this.inflight = null;
@@ -419,9 +436,17 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
     this.error = '';
     this.failures = 0;
     this.pending = new Map([...this.records].map(([key, data]) => [key, { key, data }]));
-    this.rememberOwner();
     this.notify();
-    return this.flush();
+    const saved = await this.flush();
+    if (saved || this.revision > 0) {
+      this.rememberOwner();
+    } else if (previousOwner) {
+      this.owner = previousOwner;
+      this.revision = previousRevision;
+      this.pending = previousPending;
+      this.notify();
+    }
+    return saved;
   }
 
   async importCopy(entry: RecoveryListEntry): Promise<RecoveryImportResult> {

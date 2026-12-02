@@ -7,9 +7,11 @@ import (
 	"runtime"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-var kernel32 = syscall.NewLazyDLL("kernel32.dll")
+var kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 var lockFileEx = kernel32.NewProc("LockFileEx")
 var unlockFileEx = kernel32.NewProc("UnlockFileEx")
 

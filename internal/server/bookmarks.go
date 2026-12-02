@@ -3,8 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-
-	"io"
 	"net/http"
 	"os"
 	"sort"
@@ -34,14 +32,14 @@ type bookmarkStore struct {
 
 func readBookmarks(path string) (bookmarkStore, error) {
 	store := bookmarkStore{Version: 1, Items: []Bookmark{}}
-	bytes, err := os.ReadFile(path)
+	bytes, tooLarge, err := readFileBounded(path, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
 	}
 	if err != nil {
 		return store, err
 	}
-	if len(bytes) > 4<<20 {
+	if tooLarge {
 		return store, i18n.Error("service.bookmarks.localMarkedFilesExceedSize")
 	}
 	if err := json.Unmarshal(bytes, &store); err != nil {
@@ -56,10 +54,30 @@ func readBookmarks(path string) (bookmarkStore, error) {
 	return store, nil
 }
 func (a *App) handleBookmarks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
 	wb := a.currentWorkbook()
 	if wb == nil {
 		writeMessage(w, 409, "service.bookmarks.openWorkbookFirst")
 		return
+	}
+	var input struct {
+		Action  string `json:"action"`
+		ID      string `json:"id"`
+		Sheet   string `json:"sheet"`
+		Ref     string `json:"ref"`
+		Tag     string `json:"tag"`
+		Note    string `json:"note"`
+		Value   string `json:"value"`
+		Formula string `json:"formula"`
+	}
+	if r.Method == http.MethodPost {
+		if err := decodeControlRequest(w, r, 8<<10, &input); err != nil {
+			writeMessage(w, 400, "service.bookmarks.invalidMarkingContent")
+			return
+		}
 	}
 	a.bookmarkMu.Lock()
 	defer a.bookmarkMu.Unlock()
@@ -77,24 +95,6 @@ func (a *App) handleBookmarks(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		sort.Slice(store.Items, func(i, j int) bool { return store.Items[i].Created > store.Items[j].Created })
 		writeJSON(w, store)
-		return
-	}
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w)
-		return
-	}
-	var input struct {
-		Action  string `json:"action"`
-		ID      string `json:"id"`
-		Sheet   string `json:"sheet"`
-		Ref     string `json:"ref"`
-		Tag     string `json:"tag"`
-		Note    string `json:"note"`
-		Value   string `json:"value"`
-		Formula string `json:"formula"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&input); err != nil {
-		writeMessage(w, 400, "service.bookmarks.invalidMarkingContent")
 		return
 	}
 	if input.Action == "delete" {

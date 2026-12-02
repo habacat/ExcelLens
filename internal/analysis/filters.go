@@ -108,58 +108,157 @@ func filterCompare(v Value, p preparedFilter) (int, bool) {
 	}
 	return a.Cmp(p.first), true
 }
-func matchCompiled(vals map[string]Value, filters []preparedFilter) bool {
-	for _, f := range filters {
-		v := vals[f.Field]
-		a := v.Text
-		b := f.Value
-		var ok bool
+func matchSingleFilter(v Value, f preparedFilter) bool {
+	a := v.Text
+	b := f.Value
+	switch f.Op {
+	case "eq":
+		return a == b
+	case "neq":
+		return a != b
+	case "blank":
+		return a == ""
+	case "notblank":
+		return a != ""
+	case "in":
+		_, ok := f.set[a]
+		return ok
+	case "contains":
+		return strings.Contains(strings.ToLower(a), f.lower)
+	case "notcontains":
+		return !strings.Contains(strings.ToLower(a), f.lower)
+	case "startswith":
+		return strings.HasPrefix(strings.ToLower(a), f.lower)
+	case "endswith":
+		return strings.HasSuffix(strings.ToLower(a), f.lower)
+	case "gt", "gte", "lt", "lte", "between":
+		cmp, valid := filterCompare(v, f)
+		if !valid {
+			return false
+		}
 		switch f.Op {
-		case "eq":
-			ok = a == b
-		case "neq":
-			ok = a != b
-		case "blank":
-			ok = a == ""
-		case "notblank":
-			ok = a != ""
-		case "in":
-			_, ok = f.set[a]
-		case "contains":
-			ok = strings.Contains(strings.ToLower(a), f.lower)
-		case "notcontains":
-			ok = !strings.Contains(strings.ToLower(a), f.lower)
-		case "startswith":
-			ok = strings.HasPrefix(strings.ToLower(a), f.lower)
-		case "endswith":
-			ok = strings.HasSuffix(strings.ToLower(a), f.lower)
-		case "gt", "gte", "lt", "lte", "between":
-			cmp, valid := filterCompare(v, f)
-			if valid {
-				switch f.Op {
-				case "gt":
-					ok = cmp > 0
-				case "gte":
-					ok = cmp >= 0
-				case "lt":
-					ok = cmp < 0
-				case "lte":
-					ok = cmp <= 0
-				case "between":
-					if f.dateMode {
-						for _, s := range []string{v.Text, v.Display} {
-							if date, err := parseISODate(s); err == nil && (date.Year() == 0) == f.timeOnly {
-								ok = !date.Before(f.dateFirst) && !date.After(f.dateSecond)
-								break
-							}
-						}
-					} else if n, yes := AccountingDecimal(v.Text); yes {
-						ok = cmp >= 0 && n.Cmp(f.second) <= 0
+		case "gt":
+			return cmp > 0
+		case "gte":
+			return cmp >= 0
+		case "lt":
+			return cmp < 0
+		case "lte":
+			return cmp <= 0
+		case "between":
+			if f.dateMode {
+				for _, s := range []string{v.Text, v.Display} {
+					if date, err := parseISODate(s); err == nil && (date.Year() == 0) == f.timeOnly {
+						return !date.Before(f.dateFirst) && !date.After(f.dateSecond)
 					}
+				}
+				return false
+			}
+			if n, yes := AccountingDecimal(v.Text); yes {
+				return cmp >= 0 && n.Cmp(f.second) <= 0
+			}
+		}
+	}
+	return false
+}
+
+type queryFilters struct {
+	report, dashboard []preparedFilter
+	logic             string
+}
+
+func compileQueryFilters(q Query) (queryFilters, error) {
+	report, err := compileFilters(q.Filters)
+	if err != nil {
+		return queryFilters{}, err
+	}
+	dashboard, err := compileFilters(q.DashboardFilters)
+	return queryFilters{report: report, dashboard: dashboard, logic: q.FilterLogic}, err
+}
+
+func (f queryFilters) matches(values map[string]Value) bool {
+	return matchCompiledLogic(values, f.report, f.logic) && matchCompiled(values, f.dashboard)
+}
+
+func matchCompiled(vals map[string]Value, filters []preparedFilter) bool {
+	return matchCompiledLogic(vals, filters, "and")
+}
+
+func matchCompiledLogic(vals map[string]Value, filters []preparedFilter, logic string) bool {
+	if len(filters) == 0 {
+		return true
+	}
+	if logic == "or" {
+		for _, f := range filters {
+			if matchSingleFilter(vals[f.Field], f) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, f := range filters {
+		if !matchSingleFilter(vals[f.Field], f) {
+			return false
+		}
+	}
+	return true
+}
+
+type preparedHaving struct {
+	metricIndex int
+	filter      preparedFilter
+}
+
+func parseHavingMetricIndex(field string, metricCount int) (int, bool) {
+	if len(field) != 2 || field[0] != 'M' || field[1] < '0' || field[1] > '9' {
+		return -1, false
+	}
+	idx := int(field[1] - '0')
+	if idx < 0 || idx >= metricCount {
+		return -1, false
+	}
+	return idx, true
+}
+
+func compileHaving(having []Filter, metricCount int) ([]preparedHaving, error) {
+	if len(having) == 0 {
+		return nil, nil
+	}
+	compiled, err := compileFilters(having)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]preparedHaving, len(compiled))
+	for i, f := range compiled {
+		idx, ok := parseHavingMetricIndex(f.Field, metricCount)
+		if !ok {
+			return nil, fmt.Errorf("聚合筛选引用的指标无效：%s", f.Field)
+		}
+		out[i] = preparedHaving{metricIndex: idx, filter: f}
+	}
+	return out, nil
+}
+
+func matchHaving(cells []Cell, filters []preparedHaving) bool {
+	for _, h := range filters {
+		if h.metricIndex < 0 || h.metricIndex >= len(cells) {
+			return false
+		}
+		c := cells[h.metricIndex]
+		v := Value{Text: c.Exact, Numeric: c.Exact != ""}
+		// Exact rational/numeric equality should compare numerically when both sides are numeric
+		if (h.filter.Op == "eq" || h.filter.Op == "neq") && c.Exact != "" {
+			if lv, ok1 := Decimal(c.Exact); ok1 {
+				if rv, ok2 := Decimal(h.filter.Value); ok2 {
+					eq := lv.Cmp(rv) == 0
+					if h.filter.Op == "eq" && !eq || h.filter.Op == "neq" && eq {
+						return false
+					}
+					continue
 				}
 			}
 		}
-		if !ok {
+		if !matchSingleFilter(v, h.filter) {
 			return false
 		}
 	}

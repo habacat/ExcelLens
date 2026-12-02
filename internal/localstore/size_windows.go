@@ -5,11 +5,13 @@ package localstore
 import (
 	"io/fs"
 	"os"
-	"syscall"
+	"runtime"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-var standardInfo = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFileInformationByHandleEx")
+var standardInfo = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetFileInformationByHandleEx")
 
 func allocatedSize(root *os.Root, name string, _ fs.FileInfo) (int64, error) {
 	f, err := root.Open(name)
@@ -25,6 +27,7 @@ func allocatedSize(root *os.Root, name string, _ fs.FileInfo) (int64, error) {
 		Padding                  [2]byte
 	}
 	ok, _, cause := standardInfo.Call(f.Fd(), 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+	runtime.KeepAlive(f)
 	if ok == 0 {
 		return 0, cause
 	}

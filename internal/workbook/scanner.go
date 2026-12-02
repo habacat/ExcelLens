@@ -235,7 +235,7 @@ func scanWorksheetWithSharedHint(source io.Reader, total int64, cancel <-chan st
 							if rowNumber <= 0 {
 								rowNumber = len(rows) + 1
 							}
-							if rowNumber > maxExcelRows {
+							if rowNumber > maxExcelRows || len(rows) >= maxExcelRows {
 								return nil, nil, "", 0, 0, fmt.Errorf("工作表行号超出 Excel 上限：%d", rowNumber)
 							}
 							rows = append(rows, RowOffset{Number: rowNumber, Start: rowStart, End: end})
@@ -261,8 +261,10 @@ func scanWorksheetWithSharedHint(source io.Reader, total int64, cancel <-chan st
 								if rowNumber <= 0 {
 									rowNumber = len(rows) + 1
 								}
+								if rowNumber > maxExcelRows || len(rows) >= maxExcelRows {
+									return nil, nil, "", 0, 0, fmt.Errorf("工作表行号超出 Excel 上限：%d", rowNumber)
+								}
 								rows = append(rows, RowOffset{Number: rowNumber, Start: rowStart, End: counted.n - int64(reader.Buffered())})
-
 							}
 						case string(info.name) == "rPh" || string(info.name) == "extLst":
 							if !info.selfClosing {

@@ -32,6 +32,9 @@ export class RecentWorkbooks {
   private readonly list: HTMLElement;
   private readonly search: HTMLInputElement;
   private readonly ageTimer: ReturnType<typeof setInterval>;
+  private readonly onFocus = (): void => {
+    this.refreshTimes();
+  };
 
   constructor(options: RecentWorkbooksOptions) {
     this.api = options.api;
@@ -57,7 +60,7 @@ export class RecentWorkbooks {
         event.target.click();
       }
     });
-    window.addEventListener('focus', () => this.refreshTimes());
+    window.addEventListener('focus', this.onFocus);
     this.ageTimer = setInterval(() => this.refreshTimes(), 60000);
   }
 
@@ -255,6 +258,7 @@ export class RecentWorkbooks {
   }
 
   dispose(): void {
+    window.removeEventListener('focus', this.onFocus);
     clearInterval(this.ageTimer);
   }
 }

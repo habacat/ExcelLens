@@ -13,11 +13,16 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $originalLocation = Get-Location
 $compilerPath = (Get-Command -Name $Compiler -CommandType Application -ErrorAction Stop).Source
 $previousEnv = @{}
-foreach ($key in @('CC', 'CGO_LDFLAGS', 'PATH')) {
+foreach ($key in @('CC', 'CGO_LDFLAGS', 'PATH', 'GOTOOLCHAIN', 'GOPROXY', 'GOSUMDB', 'GOFLAGS', 'GOWORK')) {
     $previousEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
     Set-Location -LiteralPath $projectRoot
+    $env:GOTOOLCHAIN = 'local'
+    $env:GOPROXY = 'off'
+    $env:GOSUMDB = 'off'
+    $env:GOFLAGS = '-mod=vendor'
+    $env:GOWORK = 'off'
     $env:CC = '"' + $compilerPath.Replace('\', '/') + '"'
     $env:PATH = (Split-Path -Parent $compilerPath) + [IO.Path]::PathSeparator + $previousEnv['PATH']
     if ($CompilerToolsDir) {

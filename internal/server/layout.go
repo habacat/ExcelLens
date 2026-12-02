@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,14 +44,14 @@ type workbookLayouts struct {
 
 func readLayouts(path string) (workbookLayouts, error) {
 	out := workbookLayouts{Version: 1, Sheets: make(map[string]sheetLayout)}
-	b, err := os.ReadFile(path)
+	b, tooLarge, err := readFileBounded(path, 2<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil
 	}
 	if err != nil {
 		return out, err
 	}
-	if len(b) > 2<<20 {
+	if tooLarge {
 		return out, i18n.Error("service.layout.localLayoutFileExceedsMaximum")
 	}
 	var found workbookLayouts
@@ -166,7 +165,7 @@ func (a *App) handleLayout(w http.ResponseWriter, r *http.Request) {
 		Hidden bool   `json:"hidden"`
 	}
 	if r.Method == http.MethodPost {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&input); err != nil {
+		if err := decodeControlRequest(w, r, 8192, &input); err != nil {
 			writeMessage(w, 400, "service.layout.invalidSizeSettings")
 			return
 		}

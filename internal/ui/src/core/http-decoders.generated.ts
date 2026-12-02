@@ -155,7 +155,7 @@ const isComparedValue = /* @__PURE__ */ object({
   exact: text,
 }, {
   axis: text,
-  status: /* @__PURE__ */ literals("", "empty", "empty_denominator", "zero_denominator", "missing", "only_right", "only_left", "unavailable", "zero_base"),
+  status: /* @__PURE__ */ literals("", "empty", "empty_denominator", "zero_denominator", "no_previous", "not_applicable", "missing", "only_right", "only_left", "unavailable", "zero_base"),
   percent: bool,
   numerator: text,
   denominator: text,
@@ -177,12 +177,14 @@ const isAnalysisResultRow = /* @__PURE__ */ object({
   metricTotals: /* @__PURE__ */ array(isAnalysisCell),
 });
 const isAnalysisMetric = /* @__PURE__ */ object({
-  aggregate: /* @__PURE__ */ literals("count", "sum", "average", "min", "max", "distinct"),
+  aggregate: /* @__PURE__ */ literals("count", "sum", "average", "min", "max", "distinct", "median", "p25", "p75", "p90", "p95", "stddev", "formula"),
 }, {
   field: text,
   name: text,
-  comparison: /* @__PURE__ */ literals("", "percent_grand", "percent_row", "percent_column", "running_total", "running_percent"),
+  formula: text,
+  comparison: /* @__PURE__ */ literals("", "percent_grand", "percent_row", "percent_column", "percent_parent", "running_total", "running_percent", "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg"),
   comparisonAxis: /* @__PURE__ */ literals("", "rows", "columns"),
+  comparisonWindow: numeric,
 });
 const isAnalysisIssue = /* @__PURE__ */ object({
   kind: /* @__PURE__ */ literals("number", "conversion", "missing_cache"),
@@ -241,7 +243,7 @@ const isAnalysisTransform = /* @__PURE__ */ object({
   id: text,
   name: text,
   source: text,
-  op: /* @__PURE__ */ literals("number", "trim", "upper", "lower", "year", "month", "yearmonth", "text", "abs", "multiply", "divide", "prefix", "suffix", "replace", "length", "map_text", "date", "time", "datetime"),
+  op: /* @__PURE__ */ literals("number", "trim", "upper", "lower", "year", "quarter", "month", "yearmonth", "week", "day", "weekday", "hour", "text", "abs", "multiply", "divide", "prefix", "suffix", "replace", "length", "split", "substr", "coalesce", "bucket", "expr", "map_text", "date", "time", "datetime"),
 }, {
   arg: text,
   mapping: /* @__PURE__ */ array(isTextMapping),
@@ -249,7 +251,7 @@ const isAnalysisTransform = /* @__PURE__ */ object({
 const isAnalysisQuery = /* @__PURE__ */ object({
   source: text,
   rows: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(text)),
-  aggregate: /* @__PURE__ */ literals("count", "sum", "average", "min", "max", "distinct"),
+  aggregate: /* @__PURE__ */ literals("count", "sum", "average", "min", "max", "distinct", "median", "p25", "p75", "p90", "p95", "stddev", "formula"),
 }, {
   sourceScope: isSourceScope,
   composition: isCompositionDefinition,
@@ -258,8 +260,13 @@ const isAnalysisQuery = /* @__PURE__ */ object({
   value: text,
   metrics: /* @__PURE__ */ array(isAnalysisMetric),
   filters: /* @__PURE__ */ array(isAnalysisFilter),
+  dashboardFilters: /* @__PURE__ */ array(isAnalysisFilter),
+  filterLogic: /* @__PURE__ */ literals("", "and", "or"),
+  having: /* @__PURE__ */ array(isAnalysisFilter),
   transforms: /* @__PURE__ */ array(isAnalysisTransform),
   sort: /* @__PURE__ */ literals("", "value_desc", "value_asc", "label_asc", "label_desc"),
+  sortMetric: numeric,
+  columnSort: /* @__PURE__ */ literals("", "value_desc", "value_asc", "label_asc", "label_desc"),
   top: numeric,
   precision: numeric,
   chart: text,
@@ -333,6 +340,34 @@ const isAnalysisReport = /* @__PURE__ */ object({
   query: isAnalysisQuery,
   updated: text,
 }, {});
+const isDashboardRefLine = /* @__PURE__ */ object({
+  mode: /* @__PURE__ */ literals("", "median", "mean", "fixed"),
+}, {
+  value: text,
+  label: text,
+});
+const isDashboardWidgetConfig = /* @__PURE__ */ object({
+  reportId: text,
+}, {
+  colSpan: numeric,
+  viewMode: /* @__PURE__ */ literals("", "chart", "table", "kpi"),
+  chartType: text,
+  showLabels: bool,
+  referenceLine: /* @__PURE__ */ oneOf(nil, isDashboardRefLine),
+});
+const isDashboardSlicerConfig = /* @__PURE__ */ object({
+  id: text,
+  label: text,
+  field: text,
+}, {
+  source: text,
+  mode: /* @__PURE__ */ literals("", "in", "range", "search"),
+});
+const isDashboardConfig = /* @__PURE__ */ object({}, {
+  widgets: /* @__PURE__ */ array(isDashboardWidgetConfig),
+  slicers: /* @__PURE__ */ array(isDashboardSlicerConfig),
+  linkage: bool,
+});
 const isAnalysisSheetMeta = /* @__PURE__ */ object({
   name: text,
 }, {
@@ -347,7 +382,9 @@ const isAnalysisWorkspaceResponse = /* @__PURE__ */ object({
   sourceSheets: /* @__PURE__ */ array(isAnalysisSheetMeta),
   workbook: text,
   fingerprint: text,
-}, {});
+}, {
+  dashboardConfig: /* @__PURE__ */ oneOf(nil, isDashboardConfig),
+});
 const isArchiveJobStatusResponse = /* @__PURE__ */ object({
   status: /* @__PURE__ */ literals("queued", "running", "done", "error", "cancelled"),
   stage: text,
@@ -1351,7 +1388,7 @@ const isEditArtifact = /* @__PURE__ */ object({
   pivotCachesAfterCalc: numeric,
 });
 const isEditValue = /* @__PURE__ */ object({
-  kind: /* @__PURE__ */ literals("", "number", "boolean", "error", "missing", "blank", "text", "date", "formula"),
+  kind: /* @__PURE__ */ literals("", "number", "boolean", "error", "missing", "formula", "blank", "text", "date"),
   raw: text,
 }, {
   style: text,
@@ -2312,6 +2349,11 @@ const isRecipeGroup = /* @__PURE__ */ object({
   chart: text,
   chartMetric: numeric,
 }, {
+  filterLogic: /* @__PURE__ */ literals("", "and", "or"),
+  having: /* @__PURE__ */ array(isAnalysisFilter),
+  dashboardFilters: /* @__PURE__ */ array(isAnalysisFilter),
+  sortMetric: numeric,
+  columnSort: /* @__PURE__ */ literals("", "value_desc", "value_asc", "label_asc", "label_desc"),
   layout: /* @__PURE__ */ literals("", "tree"),
 });
 const isRecipeCatalogResponse_store_items___steps___export = /* @__PURE__ */ object({

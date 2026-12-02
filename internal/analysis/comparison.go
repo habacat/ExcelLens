@@ -3,12 +3,17 @@ package analysis
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
 )
 
 // ComparisonLabel is shared by exact exports and describes units without
 // implying that a rational ratio is already multiplied by one hundred.
 func ComparisonLabel(metric Metric) string {
+	axisPrefix := ""
+	if metric.ComparisonAxis == "columns" {
+		axisPrefix = "沿列"
+	}
 	switch metric.Comparison {
 	case "percent_grand":
 		return "占范围总计（比值，1=100%）"
@@ -16,6 +21,8 @@ func ComparisonLabel(metric Metric) string {
 		return "占行合计（比值，1=100%）"
 	case "percent_column":
 		return "占列合计（比值，1=100%）"
+	case "percent_parent":
+		return "占父级小计（比值，1=100%）"
 	case "running_total", "running_percent":
 		axis := "沿行累计"
 		if metric.ComparisonAxis == "columns" {
@@ -25,6 +32,26 @@ func ComparisonLabel(metric Metric) string {
 			axis += "占比（比值，1=100%）"
 		}
 		return axis
+	case "rank":
+		return axisPrefix + "降序排名"
+	case "rank_asc":
+		return axisPrefix + "升序排名"
+	case "dense_rank":
+		return axisPrefix + "密集排名"
+	case "diff_prev":
+		return axisPrefix + "环比差值"
+	case "pct_change_prev":
+		return axisPrefix + "环比增长率（比值，1=100%）"
+	case "yoy_diff":
+		return axisPrefix + "同比差值"
+	case "yoy_pct":
+		return axisPrefix + "同比增长率（比值，1=100%）"
+	case "moving_avg":
+		w := metric.ComparisonWindow
+		if w == 0 {
+			w = 3
+		}
+		return fmt.Sprintf("%s%d期移动平均", axisPrefix, w)
 	}
 	return ""
 }
@@ -54,9 +81,17 @@ type ComparedValue struct {
 
 func HasComparisons(q Query) bool {
 	for _, metric := range q.Metrics {
-		if metric.Comparison != "" || metric.ComparisonAxis != "" {
+		if metric.Comparison != "" || metric.ComparisonAxis != "" || metric.ComparisonWindow != 0 {
 			return true
 		}
+	}
+	return false
+}
+
+func isSeriesComparison(mode string) bool {
+	switch mode {
+	case "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg":
+		return true
 	}
 	return false
 }
@@ -64,13 +99,26 @@ func HasComparisons(q Query) bool {
 func ValidateComparisons(q Query) error {
 	for _, metric := range q.Metrics {
 		switch metric.Comparison {
-		case "", "percent_grand", "percent_row", "percent_column":
+		case "", "percent_grand", "percent_row", "percent_column", "percent_parent":
 			if metric.ComparisonAxis != "" {
-				return errors.New("只有累计指标可以指定行列方向")
+				return errors.New("只有累计、排名、同环比或移动平均指标可以指定行列方向")
 			}
-		case "running_total", "running_percent":
+			if metric.ComparisonWindow != 0 {
+				return errors.New("只有移动平均指标可以设置窗口期数")
+			}
+		case "running_total", "running_percent", "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct":
 			if metric.ComparisonAxis != "" && metric.ComparisonAxis != "rows" && metric.ComparisonAxis != "columns" {
-				return errors.New("累计方向无效，请选择沿行或沿列")
+				return errors.New("比较方向无效，请选择沿行或沿列")
+			}
+			if metric.ComparisonWindow != 0 {
+				return errors.New("只有移动平均指标可以设置窗口期数")
+			}
+		case "moving_avg":
+			if metric.ComparisonAxis != "" && metric.ComparisonAxis != "rows" && metric.ComparisonAxis != "columns" {
+				return errors.New("比较方向无效，请选择沿行或沿列")
+			}
+			if metric.ComparisonWindow != 0 && (metric.ComparisonWindow < 2 || metric.ComparisonWindow > 24) {
+				return errors.New("移动平均窗口期数须在 2 至 24 之间")
 			}
 		default:
 			return errors.New("指标比较方式不支持")
@@ -83,27 +131,42 @@ func running(metric Metric) bool {
 	return metric.Comparison == "running_total" || metric.Comparison == "running_percent"
 }
 
+func applyMetricNeedsForPlan(needs []metricNeeds, plan metricPlan, i int, metric Metric) {
+	if metric.Aggregate == "formula" {
+		if i < len(plan.formulas) && plan.formulas[i] != nil {
+			for _, ref := range plan.formulas[i].aggRefs {
+				applyAggNeed(&needs[ref.slot], ref.agg.agg)
+			}
+		}
+		return
+	}
+	if plan.slots[i] >= 0 && plan.slots[i] < len(needs) {
+		applyAggNeed(&needs[plan.slots[i]], metric.Aggregate)
+	}
+}
+
 func comparisonNeeds(metrics []Metric, plan metricPlan, columns bool) []metricNeeds {
 	needs := make([]metricNeeds, len(plan.fields))
 	for i, metric := range metrics {
 		if !running(metric) || (metric.ComparisonAxis == "columns") != columns {
 			continue
 		}
-		n := &needs[plan.slots[i]]
-		switch metric.Aggregate {
-		case "count":
-			n.count = true
-		case "distinct":
-			n.count, n.distinct = true, true
-		case "sum", "average":
-			n.number, n.sum = true, true
-		case "min":
-			n.number, n.min = true, true
-		case "max":
-			n.number, n.max = true, true
-		}
+		applyMetricNeedsForPlan(needs, plan, i, metric)
 	}
 	return needs
+}
+
+func parentComparisonNeeds(metrics []Metric, plan metricPlan) ([]metricNeeds, bool) {
+	needs := make([]metricNeeds, len(plan.fields))
+	has := false
+	for i, metric := range metrics {
+		if metric.Comparison != "percent_parent" {
+			continue
+		}
+		has = true
+		applyMetricNeedsForPlan(needs, plan, i, metric)
+	}
+	return needs, has
 }
 
 // Merge original accumulator states, not displayed subtotals. Average keeps
@@ -130,11 +193,27 @@ func mergeMetrics(ctx context.Context, target, source []accumulator, needs []met
 				a.sum.Add(a.sum, b.sum)
 			}
 		}
+		if need.sumSq && b.sumSq != nil {
+			if a.sumSq == nil {
+				a.sumSq = new(big.Rat).Set(b.sumSq)
+			} else {
+				a.sumSq.Add(a.sumSq, b.sumSq)
+			}
+		}
 		if need.min && b.min != nil && (a.min == nil || b.min.Cmp(a.min) < 0) {
 			a.min = new(big.Rat).Set(b.min)
 		}
 		if need.max && b.max != nil && (a.max == nil || b.max.Cmp(a.max) > 0) {
 			a.max = new(big.Rat).Set(b.max)
+		}
+		if need.samples && len(b.samples) > 0 {
+			if memory != nil {
+				if err := memory.reserve(int64(len(b.samples)) * 8); err != nil {
+					return err
+				}
+			}
+			a.samples = append(a.samples, b.samples...)
+			a.sorted = false
 		}
 		if need.distinct {
 			at := 0
@@ -154,6 +233,16 @@ func mergeMetrics(ctx context.Context, target, source []accumulator, needs []met
 	return ctx.Err()
 }
 
+func validComparisonCell(cell Cell, metric Metric) bool {
+	return cell.Exact != "" && (cell.Count > 0 || metric.Aggregate == "count" || metric.Aggregate == "distinct" || metric.Aggregate == "formula")
+}
+
+func reserveComparedValue(value *ComparedValue, memory *queryMemory) error {
+	// Account strings and their transient UTF-8/JSON representations as well as
+	// the attached object; this is a work budget, not the whole process limit.
+	return memory.reserve(256 + 4*int64(len(value.Exact)+len(value.Display)+len(value.Numerator)+len(value.Denominator)))
+}
+
 func comparedCell(base Cell, numerator Cell, denominator *Cell, metric Metric, precision int, memory *queryMemory) (Cell, error) {
 	value := &ComparedValue{Mode: metric.Comparison, Numerator: numerator.Exact, Percent: metric.Comparison != "running_total"}
 	if running(metric) {
@@ -162,15 +251,12 @@ func comparedCell(base Cell, numerator Cell, denominator *Cell, metric Metric, p
 			value.Axis = "rows"
 		}
 	}
-	valid := func(cell Cell) bool {
-		return cell.Exact != "" && (cell.Count > 0 || metric.Aggregate == "count" || metric.Aggregate == "distinct")
-	}
 	if denominator != nil {
 		value.Denominator = denominator.Exact
 	}
-	if !valid(numerator) {
+	if !validComparisonCell(numerator, metric) {
 		value.Status, value.Display = "empty", "无有效值"
-	} else if denominator != nil && !valid(*denominator) {
+	} else if denominator != nil && !validComparisonCell(*denominator, metric) {
 		value.Status, value.Display = "empty_denominator", "分母无有效值"
 	} else {
 		n, ok := new(big.Rat).SetString(numerator.Exact)
@@ -197,9 +283,26 @@ func comparedCell(base Cell, numerator Cell, denominator *Cell, metric Metric, p
 			}
 		}
 	}
-	// Account strings and their transient UTF-8/JSON representations as well as
-	// the attached object; this is a work budget, not the whole process limit.
-	if err := memory.reserve(256 + 4*int64(len(value.Exact)+len(value.Display)+len(value.Numerator)+len(value.Denominator))); err != nil {
+	if err := reserveComparedValue(value, memory); err != nil {
+		return Cell{}, err
+	}
+	base.Comparison = value
+	return base, nil
+}
+
+func notApplicableCell(base Cell, metric Metric, memory *queryMemory) (Cell, error) {
+	axis := metric.ComparisonAxis
+	if axis == "" {
+		axis = "rows"
+	}
+	value := &ComparedValue{
+		Mode:    metric.Comparison,
+		Axis:    axis,
+		Status:  "not_applicable",
+		Display: "—",
+		Percent: metric.Comparison == "pct_change_prev" || metric.Comparison == "yoy_pct",
+	}
+	if err := reserveComparedValue(value, memory); err != nil {
 		return Cell{}, err
 	}
 	base.Comparison = value
@@ -214,9 +317,53 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 	}
 	metrics := queryMetrics(q)
 	rowNeeds, columnNeeds := comparisonNeeds(metrics, plan, false), comparisonNeeds(metrics, plan, true)
+	parentNeeds, hasParent := parentComparisonNeeds(metrics, plan)
 	states := len(plan.fields)
 	if err := memory.reserve(int64(states*(len(result.ColumnKeys)+3))*256 + int64(len(result.Rows))*128); err != nil {
 		return err
+	}
+	// Precompute parent-group accumulators when percent_parent is active with >= 2 row dimensions.
+	var parentTotalAcc map[string][]accumulator
+	var parentColAcc map[string]map[string][]accumulator
+	if hasParent && len(result.RowFields) >= 2 {
+		parentTotalAcc = make(map[string][]accumulator)
+		parentColAcc = make(map[string]map[string][]accumulator)
+		for r := range result.Rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row := &result.Rows[r]
+			pKey := groupKey(row.Keys[:len(row.Keys)-1])
+			grp := groups[groupKey(row.Keys)]
+			if grp == nil {
+				continue
+			}
+			pt := parentTotalAcc[pKey]
+			if pt == nil {
+				if err := memory.reserve(int64(states)*128 + 64); err != nil {
+					return err
+				}
+				pt = make([]accumulator, states)
+				parentTotalAcc[pKey] = pt
+				parentColAcc[pKey] = make(map[string][]accumulator)
+			}
+			if err := mergeMetrics(ctx, pt, grp.total, parentNeeds, distinctUsed, memory); err != nil {
+				return err
+			}
+			for colKey, bucket := range grp.buckets {
+				pc := parentColAcc[pKey][colKey]
+				if pc == nil {
+					if err := memory.reserve(int64(states)*128 + 64); err != nil {
+						return err
+					}
+					pc = make([]accumulator, states)
+					parentColAcc[pKey][colKey] = pc
+				}
+				if err := mergeMetrics(ctx, pc, bucket, parentNeeds, distinctUsed, memory); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	prefix := make([]accumulator, states)
 	prefixColumns := make([][]accumulator, len(result.ColumnKeys))
@@ -249,6 +396,10 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			return err
 		}
 		across := columnPrefix()
+		pKey := ""
+		if len(row.Keys) >= 2 {
+			pKey = groupKey(row.Keys[:len(row.Keys)-1])
+		}
 		for j, key := range result.ColumnKeys {
 			if err := mergeMetrics(ctx, prefixColumns[j], group.buckets[key], rowNeeds, distinctUsed, memory); err != nil {
 				return err
@@ -257,7 +408,7 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				return err
 			}
 			for m, metric := range metrics {
-				if metric.Comparison == "" {
+				if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
 					continue
 				}
 				numerator := row.MetricValues[j][m]
@@ -269,13 +420,20 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 					denominator = &row.MetricTotals[m]
 				case "percent_column":
 					denominator = &result.MetricColumnTotals[j][m]
+				case "percent_parent":
+					if len(result.RowFields) >= 2 && parentColAcc[pKey] != nil {
+						pCell := plan.evalMetric(m, metric, parentColAcc[pKey][key], q.Precision)
+						denominator = &pCell
+					} else {
+						denominator = &result.MetricColumnTotals[j][m]
+					}
 				default:
-					a := &prefixColumns[j][plan.slots[m]]
+					accs := prefixColumns[j]
 					denominator = &result.MetricColumnTotals[j][m]
 					if metric.ComparisonAxis == "columns" {
-						a, denominator = &across[plan.slots[m]], &row.MetricTotals[m]
+						accs, denominator = across, &row.MetricTotals[m]
 					}
-					numerator = a.result(metric.Aggregate, q.Precision)
+					numerator = plan.evalMetric(m, metric, accs, q.Precision)
 					if metric.Comparison == "running_total" {
 						denominator = nil
 					}
@@ -289,16 +447,19 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			row.Values[j] = row.MetricValues[j][0]
 		}
 		for m, metric := range metrics {
-			if metric.Comparison == "" {
+			if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
 				continue
 			}
 			numerator := row.MetricTotals[m]
 			denominator := &result.MetricGrand[m]
 			if metric.Comparison == "percent_row" || running(metric) && metric.ComparisonAxis == "columns" {
 				denominator = &row.MetricTotals[m]
+			} else if metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 && parentTotalAcc[pKey] != nil {
+				pCell := plan.evalMetric(m, metric, parentTotalAcc[pKey], q.Precision)
+				denominator = &pCell
 			}
 			if running(metric) && metric.ComparisonAxis != "columns" {
-				numerator = prefix[plan.slots[m]].result(metric.Aggregate, q.Precision)
+				numerator = plan.evalMetric(m, metric, prefix, q.Precision)
 			}
 			if metric.Comparison == "running_total" {
 				denominator = nil
@@ -317,16 +478,16 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			return err
 		}
 		for m, metric := range metrics {
-			if metric.Comparison == "" {
+			if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
 				continue
 			}
 			numerator := result.MetricColumnTotals[j][m]
 			denominator := &result.MetricGrand[m]
-			if metric.Comparison == "percent_column" || running(metric) && metric.ComparisonAxis != "columns" {
+			if metric.Comparison == "percent_column" || metric.Comparison == "percent_parent" || running(metric) && metric.ComparisonAxis != "columns" {
 				denominator = &result.MetricColumnTotals[j][m]
 			}
 			if running(metric) && metric.ComparisonAxis == "columns" {
-				numerator = across[plan.slots[m]].result(metric.Aggregate, q.Precision)
+				numerator = plan.evalMetric(m, metric, across, q.Precision)
 			}
 			if metric.Comparison == "running_total" {
 				denominator = nil
@@ -340,10 +501,10 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		result.Totals[j] = result.MetricColumnTotals[j][0]
 	}
 	for m, metric := range metrics {
-		if metric.Comparison == "" {
+		if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
 			continue
 		}
-		numerator := grand[plan.slots[m]].result(metric.Aggregate, q.Precision)
+		numerator := plan.evalMetric(m, metric, grand, q.Precision)
 		denominator := &result.MetricGrand[m]
 		if metric.Comparison == "running_total" {
 			denominator = nil
@@ -353,6 +514,83 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			return err
 		}
 		result.MetricGrand[m] = cell
+	}
+	// Second pass: series/window comparisons (rank, diff_prev, pct_change_prev, yoy_*, moving_avg)
+	rowKeySlices := make([][]string, len(result.Rows))
+	for r := range result.Rows {
+		rowKeySlices[r] = result.Rows[r].Keys
+	}
+	colKeySlices := make([][]string, len(result.ColumnKeys))
+	for j, k := range result.ColumnKeys {
+		colKeySlices[j] = []string{k}
+	}
+	for m, metric := range metrics {
+		if !isSeriesComparison(metric.Comparison) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if metric.ComparisonAxis == "columns" {
+			for r := range result.Rows {
+				series := make([]*Cell, len(result.ColumnKeys))
+				for j := range result.ColumnKeys {
+					series[j] = &result.Rows[r].MetricValues[j][m]
+				}
+				if err := applySeriesComparison(series, colKeySlices, metric, q.Precision, memory); err != nil {
+					return err
+				}
+				cell, err := notApplicableCell(result.Rows[r].MetricTotals[m], metric, memory)
+				if err != nil {
+					return err
+				}
+				result.Rows[r].MetricTotals[m] = cell
+			}
+			colSeries := make([]*Cell, len(result.ColumnKeys))
+			for j := range result.ColumnKeys {
+				colSeries[j] = &result.MetricColumnTotals[j][m]
+			}
+			if err := applySeriesComparison(colSeries, colKeySlices, metric, q.Precision, memory); err != nil {
+				return err
+			}
+		} else {
+			for j := range result.ColumnKeys {
+				series := make([]*Cell, len(result.Rows))
+				for r := range result.Rows {
+					series[r] = &result.Rows[r].MetricValues[j][m]
+				}
+				if err := applySeriesComparison(series, rowKeySlices, metric, q.Precision, memory); err != nil {
+					return err
+				}
+				cell, err := notApplicableCell(result.MetricColumnTotals[j][m], metric, memory)
+				if err != nil {
+					return err
+				}
+				result.MetricColumnTotals[j][m] = cell
+			}
+			totSeries := make([]*Cell, len(result.Rows))
+			for r := range result.Rows {
+				totSeries[r] = &result.Rows[r].MetricTotals[m]
+			}
+			if err := applySeriesComparison(totSeries, rowKeySlices, metric, q.Precision, memory); err != nil {
+				return err
+			}
+		}
+		grandCell, err := notApplicableCell(result.MetricGrand[m], metric, memory)
+		if err != nil {
+			return err
+		}
+		result.MetricGrand[m] = grandCell
+	}
+	// Sync primary metric aliases (Values, Total, Totals, Grand)
+	for r := range result.Rows {
+		for j := range result.ColumnKeys {
+			result.Rows[r].Values[j] = result.Rows[r].MetricValues[j][0]
+		}
+		result.Rows[r].Total = result.Rows[r].MetricTotals[0]
+	}
+	for j := range result.ColumnKeys {
+		result.Totals[j] = result.MetricColumnTotals[j][0]
 	}
 	result.Grand = result.MetricGrand[0]
 	return ctx.Err()

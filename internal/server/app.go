@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -57,9 +58,9 @@ type App struct {
 	locale        localePreference
 	viewMu        sync.Mutex
 	bookmarkMu    sync.Mutex
-	recentMu      sync.Mutex
 
 	server       *http.Server
+	baseCancel   context.CancelFunc
 	token        string
 	mediaTicket  string
 	shutdownOnce sync.Once
@@ -144,15 +145,20 @@ func (a *App) Listen() (net.Listener, string, error) {
 	if err != nil {
 		return nil, "", i18n.Wrap("service.app.failedStartLocalService", err)
 	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.baseCancel = baseCancel
 	a.server = &http.Server{
 		DisableGeneralOptionsHandler: true,
 		Handler:                      a.Handler(),
+		BaseContext:                  func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout:            10 * time.Second,
 		ReadTimeout:                  10 * time.Minute,
 		WriteTimeout:                 10 * time.Minute,
 		IdleTimeout:                  120 * time.Second,
 		MaxHeaderBytes:               1 << 20,
 	}
+	a.mu.Unlock()
 	url := fmt.Sprintf("http://127.0.0.1:%d/", ln.Addr().(*net.TCPAddr).Port)
 	return ln, url, nil
 }
@@ -177,27 +183,57 @@ func (a *App) Serve(ln net.Listener) error {
 	return err
 }
 
+func (a *App) cancelBackgroundTasks() {
+	a.mu.Lock()
+	a.cancelAllLocked()
+	a.queryController.cancelLocked()
+	a.exports.cancelAllLocked()
+	a.mu.Unlock()
+	a.analysisController.cancelAll()
+	a.cancelReconciliations()
+	a.cancelRecipeCaptures()
+	a.archiveMu.Lock()
+	if a.archiveTask != nil && a.archiveTask.cancel != nil {
+		a.archiveTask.cancel()
+	}
+	a.archiveMu.Unlock()
+	a.databaseMu.Lock()
+	if a.databaseJob != nil && a.databaseJob.cancel != nil {
+		a.databaseJob.cancel()
+	}
+	a.databaseMu.Unlock()
+}
+
 func (a *App) Shutdown() {
 	a.shutdownOnce.Do(func() {
-		a.restoreState.stop()
-		a.transfers.Stop()
+		a.cancelBackgroundTasks()
 		a.mu.Lock()
-		a.metadataJobs.cancelAllLocked()
-		a.queryController.cancelLocked()
-		a.exports.cancelAllLocked()
-		srv := a.server
+		srv, baseCancel := a.server, a.baseCancel
 		a.mu.Unlock()
-		a.analysisController.cancelAll()
-		a.cancelReconciliations()
-		a.cancelRecipeCaptures()
 		if a.owner == nil {
 			a.toolbar.shutdown()
+			for _, child := range a.activeBrowserWorkbooks() {
+				if child != a {
+					child.cancelBackgroundTasks()
+				}
+			}
 		}
 		if srv != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = srv.Shutdown(ctx)
+			if err := srv.Shutdown(ctx); err != nil {
+				if baseCancel != nil {
+					baseCancel()
+				}
+				_ = srv.Close()
+			} else if baseCancel != nil {
+				baseCancel()
+			}
+		} else if baseCancel != nil {
+			baseCancel()
 		}
+		a.restoreState.stop()
+		a.transfers.Stop()
 	})
 }
 
@@ -248,9 +284,25 @@ func ConfigureLog() func() {
 func randomID() string {
 	var b [12]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("job-%d", time.Now().UnixNano())
+		panic(fmt.Errorf("crypto/rand failed: %w", err))
 	}
 	return hex.EncodeToString(b[:])
+}
+
+func randomTicket() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Errorf("crypto/rand failed: %w", err))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func tokensEqual(candidate, expected string) bool {
+	return len(expected) > 0 && len(candidate) == len(expected) && subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+}
+
+func isTicketDownloadRoute(path string) bool {
+	return path == "/api/search/export" || path == "/api/export/download" || path == "/api/image/content" || path == "/api/edits/download"
 }
 
 func (a *App) securityHeaders(next http.Handler) http.Handler {
@@ -259,7 +311,7 @@ func (a *App) securityHeaders(next http.Handler) http.Handler {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/search/export" && r.URL.Path != "/api/export/download" && r.URL.Path != "/api/image/content" && r.URL.Path != "/api/edits/download" && r.Header.Get("X-ExcelLens-Token") != a.token {
+		if strings.HasPrefix(r.URL.Path, "/api/") && !isTicketDownloadRoute(r.URL.Path) && !tokensEqual(r.Header.Get("X-ExcelLens-Token"), a.token) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}

@@ -6,14 +6,18 @@ import (
 	"io"
 
 	"excellens/internal/fileidentity"
+	"excellens/internal/formats"
 	"excellens/internal/styles"
 )
+
+const maxBIFFSSTBytes = 256 << 20
 
 func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 	b := newBIFFReader(stream, 0, size)
 	g := &xlsGlobals{formats: make(map[int]string), styles: []StyleInfo{}}
 	catalogue := new(biffCatalogueCapture)
 	var ss [][]byte
+	sstBytes := 0
 	inSST := false
 	var fonts []VisualStyle
 	var xfRecords [][]byte
@@ -71,9 +75,17 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 			g.sheets = append(g.sheets, xlsSheet{name: name, offset: int64(xlsUint32(data, 0)), state: state})
 		case 0x00FC:
 			inSST = true
+			sstBytes = len(data)
+			if sstBytes > maxBIFFSSTBytes {
+				return nil, errors.New("BIFF 共享字符串表超过安全容量")
+			}
 			ss = [][]byte{append([]byte(nil), data...)}
 		case 0x003C:
 			if inSST {
+				sstBytes += len(data)
+				if sstBytes > maxBIFFSSTBytes {
+					return nil, errors.New("BIFF 共享字符串表超过安全容量")
+				}
 				ss = append(ss, append([]byte(nil), data...))
 			}
 		case 0x0022:
@@ -97,10 +109,16 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 			}
 		case 0x00E0: // XF, consume after the entire globals stream (PALETTE may follow it).
 			if len(data) >= 20 {
+				if len(xfRecords) >= formats.XLSXStyleRecords {
+					return nil, errors.New("BIFF 样式记录数量超过安全上限")
+				}
 				xfRecords = append(xfRecords, append([]byte(nil), data[:20]...))
 				g.styles = append(g.styles, StyleInfo{NumFmtID: int(xlsUint16(data, 2))})
 			}
 		case 0x0031:
+			if len(fonts) >= formats.XLSXStyleRecords {
+				return nil, errors.New("BIFF 字体记录数量超过安全上限")
+			}
 			var v VisualStyle
 			if len(data) >= 16 {
 				v.FontSize = float64(xlsUint16(data, 0)) / 20

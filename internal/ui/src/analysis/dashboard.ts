@@ -1,24 +1,41 @@
 /**
- * Analytics Dashboard (lazy-loaded report cards, drag-and-drop ordering) and
+ * Interactive BI Dashboard (lazy-loaded multi-widget cards, global slicers,
+ * cross-chart linkage, drag-and-drop ordering, presentation mode) and
  * Metadata-driven Template Gallery controller.
  */
-import { t as localize, th as localizeHTML } from '../core/i18n.ts';
+import { t as localize } from '../core/i18n.ts';
 import type {
   AnalysisAggregateKind,
   AnalysisField,
+  AnalysisFilter,
   AnalysisMetric,
   AnalysisReport,
   AnalysisResult,
   AnalysisTransformOp,
   AnalysisWorkspaceResponse,
+  DashboardConfig,
+  DashboardSlicerConfig,
+  DashboardWidgetConfig,
   SourceScope,
 } from '../contracts/analysis.ts';
 import type { PostClient, ToastFn } from '../contracts/common.ts';
-import { errorMessage, escapeHtml } from '../core/display-format.ts';
-import { requireEl } from '../core/dom.ts';
+import { errorMessage, escapeHtml, icon } from '../core/display-format.ts';
+import { byId, requireEl } from '../core/dom.ts';
+import type { ChartViewSettings } from './chart-export-model.ts';
 import { revalidateChartExport } from './chart-export.ts';
-import { drawChart, isChartMode, type ChartMode } from './charts.ts';
 import {
+  CHART_MODES,
+  drawChart,
+  isChartMode,
+  resizeCharts,
+  type ChartMode,
+  type ChartRenderOptions,
+  type ChartResultLike,
+} from './charts.ts';
+import { formatAnalysisNumber } from './numbers.ts';
+import {
+  metricCell,
+  projectChartResult,
   projectMetric,
   type AnalysisResultCache,
   type AnalysisResultSnapshot,
@@ -30,6 +47,7 @@ export interface MutableAnalysisWorkspace {
   readonly sheets: AnalysisWorkspaceResponse['sheets'];
   readonly reports: AnalysisWorkspaceResponse['reports'];
   dashboardOrder: readonly string[] | null;
+  dashboardConfig?: DashboardConfig | null;
   readonly sourceSheets: AnalysisWorkspaceResponse['sourceSheets'];
   readonly workbook: string;
   readonly fingerprint: string;
@@ -91,11 +109,12 @@ export interface AnalysisDashboardDeps {
   readonly openResultImage: (
     snapshot: AnalysisResultSnapshot,
     canvas: HTMLCanvasElement,
-    expectedResult: AnalysisResult,
+    expectedResult: ChartResultLike,
     mode: ChartMode,
     index: number,
     title: string,
     current: () => boolean,
+    view?: ChartViewSettings,
   ) => void;
   readonly allFields: () => readonly DashboardFieldChoice[];
   readonly setTab: (tab: 'pivot' | 'dashboard' | 'sheets' | 'templates') => Promise<void> | void;
@@ -111,15 +130,716 @@ interface DashboardChartToken {
   readonly metric: number;
 }
 
+interface LinkageFilterState {
+  readonly reportId: string;
+  readonly source: string;
+  readonly field: string;
+  readonly fieldLabel: string;
+  readonly value: string;
+}
+
+interface RenderedCardHandle {
+  readonly report: AnalysisReport;
+  readonly card: HTMLElement;
+  readonly snapshot: AnalysisResultSnapshot;
+  readonly renderBody: () => void;
+}
+
+type DashboardCardViewMode = 'chart' | 'table' | 'kpi';
+type DashboardSlicerMode = 'search' | 'in' | 'range';
+
+const MAX_DASHBOARD_SLICERS = 12;
+const MAX_CARD_TABLE_ROWS = 30;
+const ICON_ID_PATTERN = /^[a-z0-9-]+$/i;
+
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function normalizeViewMode(mode: string | undefined): DashboardCardViewMode {
+  return mode === 'table' || mode === 'kpi' ? mode : 'chart';
+}
+
+function normalizeColSpan(span: number | undefined): 1 | 2 | 3 {
+  return span === 1 || span === 3 ? span : 2;
+}
+
+function normalizeSlicerMode(mode: string | undefined): DashboardSlicerMode {
+  return mode === 'in' || mode === 'range' ? mode : 'search';
+}
+
+function chartModeLabels(): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const select = byId('analysisChartSelect');
+  if (select instanceof HTMLSelectElement) {
+    for (const opt of select.options) {
+      map.set(opt.value, opt.textContent || opt.value);
+    }
+  }
+  return map;
+}
+
+function metricDisplayName(
+  metric: AnalysisMetric | undefined,
+  index: number,
+  fields: readonly AnalysisField[] | undefined,
+): string {
+  if (!metric) return `M${index + 1}`;
+  if (metric.name?.trim()) return metric.name.trim();
+  if (metric.aggregate === 'formula' && metric.formula) return metric.formula;
+  const fieldName = metric.field
+    ? (fields?.find((f) => f.id === metric.field)?.name ?? metric.field)
+    : '';
+  return fieldName ? `${fieldName} (${metric.aggregate})` : metric.aggregate;
+}
+
+function slicerToFilter(
+  fieldId: string,
+  mode: DashboardSlicerMode,
+  rawValue: string,
+): AnalysisFilter | null {
+  const val = rawValue.trim();
+  if (!val) return null;
+  if (mode === 'in') {
+    const normalized = val.replace(/，/g, ',');
+    return normalized.includes(',') || normalized.includes('|')
+      ? { field: fieldId, op: 'in', value: normalized }
+      : { field: fieldId, op: 'eq', value: normalized };
+  }
+  if (mode === 'range') {
+    if (val.includes('..')) {
+      return { field: fieldId, op: 'between', value: val };
+    }
+    if (val.startsWith('>=')) return { field: fieldId, op: 'gte', value: val.slice(2).trim() };
+    if (val.startsWith('<=')) return { field: fieldId, op: 'lte', value: val.slice(2).trim() };
+    if (val.startsWith('>')) return { field: fieldId, op: 'gt', value: val.slice(1).trim() };
+    if (val.startsWith('<')) return { field: fieldId, op: 'lt', value: val.slice(1).trim() };
+    return { field: fieldId, op: 'gte', value: val };
+  }
+  return { field: fieldId, op: 'contains', value: val };
+}
+
 export class AnalysisDashboardController {
   private readonly d: AnalysisDashboardDeps;
+  private readonly slicerValues = new Map<string, string>();
+  private readonly renderedCards = new Map<string, RenderedCardHandle>();
+  private linkageFilter: LinkageFilterState | null = null;
+  private configSave?: {
+    book: string;
+    serial: number;
+    confirmed: DashboardConfig | null;
+    revision: number;
+    tail: Promise<void>;
+  };
+  private boundBookKey = '';
+  private slicerTimer: ReturnType<typeof setTimeout> | undefined;
+  private resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deps: AnalysisDashboardDeps) {
     this.d = deps;
+  }
+
+  bindToolbar(): void {
+    const linkageToggle = byId('analysisDashboardLinkage');
+    if (linkageToggle instanceof HTMLInputElement) {
+      linkageToggle.addEventListener('change', () => {
+        const cfg = this.currentConfig();
+        cfg.linkage = linkageToggle.checked;
+        void this.persistConfig(cfg);
+        if (!cfg.linkage && this.linkageFilter) {
+          this.linkageFilter = null;
+          this.renderDashboard();
+        }
+      });
+    }
+
+    const addSlicerBtn = byId('analysisDashboardAddSlicer');
+    if (addSlicerBtn instanceof HTMLButtonElement) {
+      addSlicerBtn.addEventListener('click', () => {
+        void this.addSlicer();
+      });
+    }
+
+    const presentBtn = byId('analysisDashboardPresent');
+    if (presentBtn instanceof HTMLButtonElement) {
+      presentBtn.addEventListener('click', () => {
+        this.togglePresent();
+      });
+    }
+  }
+
+  isPresenting(): boolean {
+    return this.d.root.classList.contains('is-presenting');
+  }
+
+  togglePresent(force?: boolean): void {
+    const next = force ?? !this.isPresenting();
+    this.d.root.classList.toggle('is-presenting', next);
+    const btn = byId('analysisDashboardPresent');
+    const span = btn?.querySelector('span');
+    if (span) {
+      span.textContent = next
+        ? localize('ui.dashboard.exitPresent')
+        : localize('ui.dashboard.present');
+    }
+    if (this.resizeTimer !== undefined) clearTimeout(this.resizeTimer);
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = undefined;
+      if (this.d.state.opened && typeof requestAnimationFrame === 'function') resizeCharts();
+    }, 50);
+  }
+
+  resetRuntimeState(): void {
+    if (this.slicerTimer !== undefined) {
+      clearTimeout(this.slicerTimer);
+      this.slicerTimer = undefined;
+    }
+    if (this.resizeTimer !== undefined) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = undefined;
+    }
+    this.slicerValues.clear();
+    this.renderedCards.clear();
+    this.linkageFilter = null;
+    this.boundBookKey = '';
+    if (this.isPresenting()) this.togglePresent(false);
+  }
+
+  refreshDisplayedCards(): void {
+    for (const handle of this.renderedCards.values()) {
+      if (handle.card.isConnected) handle.renderBody();
+    }
+  }
+
+  private syncBookScope(): void {
+    const key = `${this.d.state.fingerprint}#${this.d.state.openSerial}`;
+    if (this.boundBookKey !== key) {
+      this.boundBookKey = key;
+      this.slicerValues.clear();
+      this.renderedCards.clear();
+      this.linkageFilter = null;
+    }
+  }
+
+  private currentConfig(): DashboardConfig {
+    const raw = this.d.state.workspace?.dashboardConfig;
+    return {
+      widgets: raw?.widgets ? cloneJson(raw.widgets) : [],
+      slicers: raw?.slicers ? cloneJson(raw.slicers) : [],
+      linkage: Boolean(raw?.linkage),
+    };
+  }
+
+  private widgetConfigFor(cfg: DashboardConfig, reportId: string): DashboardWidgetConfig {
+    const found = cfg.widgets?.find((w) => w.reportId === reportId);
+    if (found) return found;
+    return { reportId, colSpan: 2, viewMode: 'chart' };
+  }
+
+  private async persistConfig(next: DashboardConfig, notify = false): Promise<void> {
+    const { state, post, toast } = this.d;
+    const book = state.fingerprint;
+    const openSerial = state.openSerial;
+    const knownReports = new Set((state.workspace?.reports ?? []).map((r) => r.id));
+    const sanitized: DashboardConfig = {
+      widgets: (next.widgets ?? []).filter((w) => knownReports.has(w.reportId)),
+      slicers: (next.slicers ?? []).slice(0, MAX_DASHBOARD_SLICERS),
+      linkage: Boolean(next.linkage),
+    };
+    if (!state.workspace) return;
+    if (this.configSave?.book !== book || this.configSave.serial !== openSerial) {
+      this.configSave = {
+        book, serial: openSerial, confirmed: state.workspace.dashboardConfig ?? null,
+        revision: 0, tail: Promise.resolve(),
+      };
+    }
+    const queue = this.configSave;
+    const revision = ++queue.revision;
+    state.workspace.dashboardConfig = sanitized;
+    const current = (): boolean => state.fingerprint === book && state.openSerial === openSerial;
+    queue.tail = queue.tail.then(async () => {
+      if (!current()) return;
+      try {
+        await post('/api/analysis/dashboard/config', { config: sanitized }, {
+          headers: { 'X-ExcelLens-Workbook': book },
+        });
+        queue.confirmed = sanitized;
+        if (current() && notify) toast(localize('ui.dashboard.configSaved'), 'success');
+      } catch (e: unknown) {
+        if (!current()) return;
+        if (state.workspace && revision === queue.revision) {
+          state.workspace.dashboardConfig = queue.confirmed;
+          this.renderDashboard();
+        }
+        toast(errorMessage(e), 'error');
+      }
+    });
+    await queue.tail;
+    if (this.configSave === queue && revision === queue.revision) this.configSave = undefined;
+  }
+
+  private updateWidgetConfig(
+    reportId: string,
+    patch: Partial<Omit<DashboardWidgetConfig, 'reportId'>>,
+  ): DashboardWidgetConfig {
+    const cfg = this.currentConfig();
+    const list = cfg.widgets ?? [];
+    const idx = list.findIndex((w) => w.reportId === reportId);
+    const updated: DashboardWidgetConfig = {
+      ...(idx >= 0 ? list[idx] : { reportId, colSpan: 2, viewMode: 'chart' }),
+      ...patch,
+      reportId,
+    };
+    if (idx >= 0) list[idx] = updated;
+    else list.push(updated);
+    cfg.widgets = list;
+    void this.persistConfig(cfg);
+    return updated;
+  }
+
+  private async addSlicer(): Promise<void> {
+    const { state, askText, allFields } = this.d;
+    if ((this.currentConfig().slicers?.length ?? 0) >= MAX_DASHBOARD_SLICERS) return;
+
+    const firstRowId = state.workspace?.reports[0]?.query.rows?.[0] ?? '';
+    const fields = allFields();
+    const suggestedField =
+      fields.find((f) => f.id === firstRowId)?.name ??
+      fields.find((f) => !f.numeric)?.name ??
+      fields[0]?.name ??
+      '';
+    const book = state.fingerprint;
+    const openSerial = state.openSerial;
+    const entered = await askText(
+      localize('ui.dashboard.addSlicer'),
+      suggestedField,
+      localize('ui.dashboard.slicerPromptField'),
+    );
+    const clean = entered?.trim() ?? '';
+    if (!clean || book !== state.fingerprint || openSerial !== state.openSerial) return;
+
+    const cfg = this.currentConfig();
+    const slicers = cfg.slicers ?? [];
+    if (slicers.length >= MAX_DASHBOARD_SLICERS) return;
+    const slicer: DashboardSlicerConfig = {
+      id: `S_${Date.now().toString(36)}_${slicers.length}`,
+      label: clean.slice(0, 60),
+      field: clean.slice(0, 80),
+      mode: 'search',
+    };
+    cfg.slicers = [...slicers, slicer];
+    await this.persistConfig(cfg, true);
+    this.renderSlicers();
+  }
+
+  private buildCardQuery(report: AnalysisReport): WorkspaceAnalysisQuery {
+    const viewQuery = cloneJson({ ...report.query, rows: report.query.rows ?? [] });
+    const filters = [...(viewQuery.dashboardFilters ?? [])];
+    const cfg = this.currentConfig();
+    for (const slicer of cfg.slicers ?? []) {
+      if (slicer.source && slicer.source !== report.query.source) continue;
+      const filter = slicerToFilter(slicer.field, normalizeSlicerMode(slicer.mode), this.slicerValues.get(slicer.id) ?? '');
+      if (filter) filters.push(filter);
+    }
+    const link = this.linkageFilter;
+    if (link && cfg.linkage && report.id !== link.reportId) {
+      filters.push({
+        field: report.query.source === link.source && !link.field.startsWith('D_') ? link.field : link.fieldLabel,
+        op: link.value === '' ? 'blank' : 'eq',
+        value: link.value,
+      });
+    }
+    if (filters.length) viewQuery.dashboardFilters = filters;
+    return viewQuery;
+  }
+
+  private renderSlicers(): void {
+    const cfg = this.currentConfig();
+    const linkageToggle = byId('analysisDashboardLinkage');
+    if (linkageToggle instanceof HTMLInputElement) {
+      linkageToggle.checked = Boolean(cfg.linkage);
+    }
+
+    const bar = byId('analysisDashboardSlicers');
+    if (!bar) return;
+    const slicers = cfg.slicers ?? [];
+    if (!slicers.length) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    bar.hidden = false;
+    bar.replaceChildren();
+
+    for (const slicer of slicers) {
+      const chip = document.createElement('div');
+      chip.className = 'analysis-slicer-chip';
+      chip.dataset.slicerId = slicer.id;
+
+      const label = document.createElement('label');
+      label.textContent = slicer.label;
+
+      const modeSel = document.createElement('select');
+      modeSel.className = 'analysis-control';
+      modeSel.setAttribute('aria-label', slicer.label);
+      const currentMode = normalizeSlicerMode(slicer.mode);
+      const modes: readonly (readonly [DashboardSlicerMode, string])[] = [
+        ['search', localize('ui.common.including')],
+        ['in', localize('ui.queryEditor.multipleValueMatching')],
+        ['range', localize('ui.common.between')],
+      ];
+      for (const [val, text] of modes) {
+        modeSel.append(new Option(text, val, false, val === currentMode));
+      }
+
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.className = 'analysis-control';
+      input.value = this.slicerValues.get(slicer.id) ?? '';
+      input.placeholder =
+        currentMode === 'range'
+          ? localize('ui.dashboard.slicerRangePlaceholder')
+          : localize('ui.dashboard.slicerSearchPlaceholder');
+      input.setAttribute('aria-label', `${slicer.label} ${localize('ui.common.filteringValues')}`);
+
+      const applyInput = (): void => {
+        const nextVal = input.value.trim();
+        if (nextVal) this.slicerValues.set(slicer.id, nextVal);
+        else this.slicerValues.delete(slicer.id);
+        this.renderDashboard();
+      };
+
+      input.addEventListener('input', () => {
+        if (this.slicerTimer !== undefined) clearTimeout(this.slicerTimer);
+        this.slicerTimer = setTimeout(() => {
+          this.slicerTimer = undefined;
+          applyInput();
+        }, 280);
+      });
+      input.addEventListener('change', () => {
+        if (this.slicerTimer !== undefined) {
+          clearTimeout(this.slicerTimer);
+          this.slicerTimer = undefined;
+        }
+        applyInput();
+      });
+
+      modeSel.addEventListener('change', () => {
+        const nextMode = normalizeSlicerMode(modeSel.value);
+        input.placeholder =
+          nextMode === 'range'
+            ? localize('ui.dashboard.slicerRangePlaceholder')
+            : localize('ui.dashboard.slicerSearchPlaceholder');
+        const nextCfg = this.currentConfig();
+        const target = nextCfg.slicers?.find((s) => s.id === slicer.id);
+        if (target) target.mode = nextMode;
+        void this.persistConfig(nextCfg);
+        if (this.slicerValues.get(slicer.id)) this.renderDashboard();
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'analysis-slicer-remove';
+      removeBtn.textContent = '×';
+      removeBtn.title = localize('ui.common.remove');
+      removeBtn.setAttribute('aria-label', `${localize('ui.common.remove')} ${slicer.label}`);
+      removeBtn.onclick = (): void => {
+        const nextCfg = this.currentConfig();
+        nextCfg.slicers = (nextCfg.slicers ?? []).filter((s) => s.id !== slicer.id);
+        const hadValue = this.slicerValues.delete(slicer.id);
+        void this.persistConfig(nextCfg);
+        this.renderSlicers();
+        if (hadValue) this.renderDashboard();
+      };
+
+      chip.append(label, modeSel, input, removeBtn);
+      bar.append(chip);
+    }
+  }
+
+  private renderLinkageBanner(): void {
+    const banner = byId('analysisDashboardLinkageBanner');
+    if (!banner) return;
+    const link = this.linkageFilter;
+    if (!link) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    banner.hidden = false;
+    banner.replaceChildren();
+
+    const text = document.createElement('span');
+    text.textContent = localize('ui.dashboard.linkageBanner', {
+      field: link.fieldLabel,
+      value: link.value || localize('ui.common.empty'),
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'analysis-quiet-button';
+    clearBtn.textContent = localize('ui.dashboard.clearLinkage');
+    clearBtn.onclick = (): void => {
+      this.linkageFilter = null;
+      this.renderDashboard();
+    };
+
+    banner.append(text, clearBtn);
+  }
+
+  private handleCardInteraction(
+    report: AnalysisReport,
+    snapshot: AnalysisResultSnapshot,
+    keys: readonly string[],
+    col: string,
+  ): void {
+    const { state, activateResult, renderResult, drill } = this.d;
+    const cfg = this.currentConfig();
+    if (cfg.linkage && keys.length > 0 && report.query.rows?.length) {
+      const rowField = report.query.rows[0] ?? '';
+      const val = keys[0] ?? '';
+      if (
+        this.linkageFilter?.reportId === report.id &&
+        this.linkageFilter.value === val
+      ) {
+        this.linkageFilter = null;
+      } else {
+        const fieldLabel =
+          report.query.transforms?.find((tr) => tr.id === rowField)?.name ??
+          snapshot.sourceFields?.find((f) => f.id === rowField)?.name ??
+          state.fields.find((f) => f.id === rowField)?.name ??
+          rowField;
+        this.linkageFilter = {
+          reportId: report.id,
+          source: report.query.source,
+          field: rowField,
+          fieldLabel,
+          value: val,
+        };
+      }
+      this.renderDashboard();
+      return;
+    }
+
+    if (activateResult(snapshot) && state.activeResultQuery) {
+      renderResult(snapshot.result, state.activeResultQuery);
+      void drill(keys, col, 0, Boolean(state.activeResultQuery.columns?.length));
+    }
+  }
+
+  private renderCardKpi(
+    plot: HTMLElement,
+    report: AnalysisReport,
+    snapshot: AnalysisResultSnapshot,
+    metric: number,
+  ): void {
+    const { effectiveMetrics } = this.d;
+    const measures = effectiveMetrics(snapshot.query);
+    const projected = projectMetric(snapshot.result, metric);
+    const stage = document.createElement('div');
+    stage.className = 'analysis-kpi-stage';
+
+    const hero = document.createElement('div');
+    hero.className = 'analysis-kpi-hero';
+    const grandVal = formatAnalysisNumber(projected.grand) || projected.grand.display || '—';
+    hero.textContent = grandVal;
+    hero.title = projected.grand.exact || grandVal;
+
+    const sub = document.createElement('div');
+    sub.className = 'analysis-kpi-sub';
+    const caption = metricDisplayName(measures[metric], metric, snapshot.sourceFields);
+    const countText = String(snapshot.result.included);
+    const extraMeasures = measures
+      .slice(0, 4)
+      .map((m, idx) => {
+        if (idx === metric) return '';
+        const c = metricCell(snapshot.result, null, 0, idx, true);
+        return `${metricDisplayName(m, idx, snapshot.sourceFields)} ${formatAnalysisNumber(c) || c.display || '—'}`;
+      })
+      .filter(Boolean);
+    sub.textContent = [
+      `${caption} · ${formatAnalysisNumber({ display: countText, exact: countText })}`,
+      ...extraMeasures,
+    ].join(' · ');
+
+    stage.append(hero, sub);
+
+    const grid = document.createElement('div');
+    grid.className = 'analysis-kpi-grid';
+    if (projected.rows.length) {
+      for (const row of projected.rows.slice(0, 4)) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'analysis-kpi-mini';
+        item.style.border = '0';
+        item.style.background = 'transparent';
+        item.style.padding = '0';
+        item.style.textAlign = 'left';
+        item.style.cursor = 'pointer';
+        const label = document.createElement('span');
+        label.textContent = row.keys.join(' / ') || localize('ui.common.empty');
+        const val = document.createElement('strong');
+        val.textContent = formatAnalysisNumber(row.total) || row.total.display || '—';
+        item.onclick = (): void => this.handleCardInteraction(report, snapshot, row.keys, '');
+        item.append(label, val);
+        grid.append(item);
+      }
+    } else if (measures.length > 1) {
+      measures.slice(0, 4).forEach((m, idx) => {
+        const item = document.createElement('div');
+        item.className = 'analysis-kpi-mini';
+        const label = document.createElement('span');
+        label.textContent = metricDisplayName(m, idx, snapshot.sourceFields);
+        const val = document.createElement('strong');
+        const cell = metricCell(snapshot.result, null, 0, idx, true);
+        val.textContent = formatAnalysisNumber(cell) || cell.display || '—';
+        item.append(label, val);
+        grid.append(item);
+      });
+    }
+    if (grid.childElementCount) stage.append(grid);
+    plot.replaceChildren(stage);
+  }
+
+  private renderCardTable(
+    plot: HTMLElement,
+    report: AnalysisReport,
+    snapshot: AnalysisResultSnapshot,
+    metric: number,
+  ): void {
+    const { effectiveMetrics } = this.d;
+    const measures = effectiveMetrics(snapshot.query);
+    const projected = projectMetric(snapshot.result, metric);
+    const wrap = document.createElement('div');
+    wrap.className = 'analysis-card-table-wrap';
+    const table = document.createElement('table');
+
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    const dimTitle =
+      (snapshot.result.rowFields ?? [])
+        .map((id) => snapshot.sourceFields?.find((f) => f.id === id)?.name ?? id)
+        .join(' / ') || localize('ui.common.categories');
+    const thDim = document.createElement('th');
+    thDim.textContent = dimTitle;
+    headRow.append(thDim);
+
+    const hasColumns = Boolean(projected.columnField) || projected.columnKeys.length > 1;
+    const colKeys = hasColumns ? projected.columnKeys.slice(0, 4) : [];
+    const shownMeasures = !hasColumns && measures.length > 1 ? measures.slice(0, 4) : null;
+    if (hasColumns) {
+      for (const key of colKeys) {
+        const th = document.createElement('th');
+        th.className = 'analysis-number';
+        th.textContent = key || localize('ui.common.empty');
+        headRow.append(th);
+      }
+      const thTotal = document.createElement('th');
+      thTotal.className = 'analysis-number';
+      thTotal.textContent = localize('ui.common.total');
+      headRow.append(thTotal);
+    } else if (shownMeasures) {
+      shownMeasures.forEach((m, idx) => {
+        const th = document.createElement('th');
+        th.className = 'analysis-number';
+        th.textContent = metricDisplayName(m, idx, snapshot.sourceFields);
+        headRow.append(th);
+      });
+    } else {
+      const thTotal = document.createElement('th');
+      thTotal.className = 'analysis-number';
+      thTotal.textContent = metricDisplayName(measures[metric], metric, snapshot.sourceFields);
+      headRow.append(thTotal);
+    }
+    thead.append(headRow);
+    table.append(thead);
+
+    const tbody = document.createElement('tbody');
+    const sourceRows = snapshot.result.rows.slice(0, MAX_CARD_TABLE_ROWS);
+    sourceRows.forEach((origRow, rIdx) => {
+      const projRow = projected.rows[rIdx] ?? origRow;
+      const tr = document.createElement('tr');
+      tr.style.cursor = 'pointer';
+      const tdKey = document.createElement('td');
+      tdKey.textContent = projRow.keys.join(' / ') || localize('ui.common.empty');
+      tr.append(tdKey);
+
+      if (hasColumns) {
+        colKeys.forEach((colKey, j) => {
+          const td = document.createElement('td');
+          td.className = 'analysis-number';
+          const cell = projRow.values[j];
+          td.textContent = cell ? (formatAnalysisNumber(cell) || cell.display || '') : '';
+          td.onclick = (e: MouseEvent): void => {
+            e.stopPropagation();
+            this.handleCardInteraction(report, snapshot, projRow.keys, colKey);
+          };
+          tr.append(td);
+        });
+        const tdTotal = document.createElement('td');
+        tdTotal.className = 'analysis-number';
+        tdTotal.textContent = formatAnalysisNumber(projRow.total) || projRow.total.display || '';
+        tr.append(tdTotal);
+      } else if (shownMeasures) {
+        shownMeasures.forEach((_, idx) => {
+          const td = document.createElement('td');
+          td.className = 'analysis-number';
+          const cell = metricCell(snapshot.result, origRow, 0, idx, true);
+          td.textContent = formatAnalysisNumber(cell) || cell.display || '';
+          tr.append(td);
+        });
+      } else {
+        const tdTotal = document.createElement('td');
+        tdTotal.className = 'analysis-number';
+        tdTotal.textContent = formatAnalysisNumber(projRow.total) || projRow.total.display || '';
+        tr.append(tdTotal);
+      }
+      tr.onclick = (): void => this.handleCardInteraction(report, snapshot, projRow.keys, '');
+      tbody.append(tr);
+    });
+    table.append(tbody);
+
+    const tfoot = document.createElement('tfoot');
+    const footRow = document.createElement('tr');
+    const tdFootLabel = document.createElement('td');
+    tdFootLabel.textContent = localize('ui.common.total');
+    tdFootLabel.style.fontWeight = '600';
+    footRow.append(tdFootLabel);
+    if (hasColumns) {
+      colKeys.forEach((_, j) => {
+        const td = document.createElement('td');
+        td.className = 'analysis-number';
+        td.style.fontWeight = '600';
+        const cell = projected.totals[j];
+        td.textContent = cell ? (formatAnalysisNumber(cell) || cell.display || '') : '';
+        footRow.append(td);
+      });
+      const tdGrand = document.createElement('td');
+      tdGrand.className = 'analysis-number';
+      tdGrand.style.fontWeight = '600';
+      tdGrand.textContent = formatAnalysisNumber(projected.grand) || projected.grand.display || '';
+      footRow.append(tdGrand);
+    } else if (shownMeasures) {
+      shownMeasures.forEach((_, idx) => {
+        const td = document.createElement('td');
+        td.className = 'analysis-number';
+        td.style.fontWeight = '600';
+        const cell = metricCell(snapshot.result, null, 0, idx, true);
+        td.textContent = formatAnalysisNumber(cell) || cell.display || '';
+        footRow.append(td);
+      });
+    } else {
+      const tdGrand = document.createElement('td');
+      tdGrand.className = 'analysis-number';
+      tdGrand.style.fontWeight = '600';
+      tdGrand.textContent = formatAnalysisNumber(projected.grand) || projected.grand.display || '';
+      footRow.append(tdGrand);
+    }
+    tfoot.append(footRow);
+    table.append(tfoot);
+
+    wrap.append(table);
+    plot.replaceChildren(wrap);
   }
 
   renderDashboard(): void {
@@ -133,17 +853,19 @@ export class AnalysisDashboardController {
       openReport,
       executeQuery,
       effectiveMetrics,
-      activateResult,
-      renderResult,
-      drill,
       openResultImage,
     } = this.d;
     if (!state.opened) return;
+    this.syncBookScope();
+    this.renderSlicers();
+    this.renderLinkageBanner();
+
     const book = state.fingerprint;
     const pathBook = state.book;
     const opened = state.openSerial;
     const host = requireEl('analysisDashboardCards');
     host.replaceChildren();
+    this.renderedCards.clear();
     revalidateChartExport();
 
     const reports = [...(state.workspace?.reports ?? [])].reverse();
@@ -189,17 +911,128 @@ export class AnalysisDashboardController {
     state.dashboardObserver = lazyObserver;
 
     if (state.tab !== 'dashboard') return;
+    const cfg = this.currentConfig();
+    const modeLabels = chartModeLabels();
+
     for (const report of reports) {
+      const widget = this.widgetConfigFor(cfg, report.id);
+      let activeViewMode: DashboardCardViewMode = normalizeViewMode(widget.viewMode);
+      let activeColSpan: 1 | 2 | 3 = normalizeColSpan(widget.colSpan);
+      let activeChartType: string = widget.chartType || report.query.chart || 'bar';
+
       const card = document.createElement('div');
       card.className = 'analysis-dashboard-card';
+      if (this.linkageFilter?.reportId === report.id) {
+        card.classList.add('is-linkage-source');
+      }
       card.dataset.reportId = report.id;
+      card.dataset.colSpan = String(activeColSpan);
       card.draggable = true;
       card.title = localize('ui.dashboard.dragAdjustDashboardOrder');
-      card.innerHTML = `<div class="analysis-dashboard-card-head"><h3><span class="analysis-dashboard-grip" aria-hidden="true"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-grip"/></svg></span><span>${escapeHtml(report.name)}</span></h3><div class="analysis-dashboard-actions"><button type="button" data-report-image disabled title="${localizeHTML('ui.dashboard.exportingLoadedChartsPreciseAttachments')}">${localizeHTML('ui.dashboard.images')}</button><button type="button" data-report-open>${localizeHTML('ui.dashboard.open')}</button><button type="button" class="analysis-dashboard-remove" data-report-remove title="${localizeHTML('ui.dashboard.deleteReport')}" aria-label="${localizeHTML('ui.dashboard.deleteReport98c7fb0')}">×</button></div></div><div class="analysis-dashboard-plot"><canvas></canvas><div class="analysis-chart-tooltip" hidden></div></div>`;
+
+      const head = document.createElement('div');
+      head.className = 'analysis-dashboard-card-head';
+
+      const h3 = document.createElement('h3');
+      h3.innerHTML = `<span class="analysis-dashboard-grip" aria-hidden="true"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-grip"/></svg></span><span>${escapeHtml(report.name)}</span>`;
+
+      const actions = document.createElement('div');
+      actions.className = 'analysis-dashboard-actions';
+
+      const viewSel = document.createElement('select');
+      viewSel.dataset.cardView = '1';
+      viewSel.setAttribute('aria-label', localize('ui.common.type'));
+      viewSel.append(
+        new Option(localize('ui.dashboard.cardModeChart'), 'chart', false, activeViewMode === 'chart'),
+        new Option(localize('ui.dashboard.cardModeTable'), 'table', false, activeViewMode === 'table'),
+        new Option(localize('ui.dashboard.cardModeKpi'), 'kpi', false, activeViewMode === 'kpi'),
+      );
+
+      const widthSel = document.createElement('select');
+      widthSel.dataset.cardWidth = '1';
+      widthSel.setAttribute('aria-label', localize('ui.dashboard.cardWidth2'));
+      widthSel.append(
+        new Option(localize('ui.dashboard.cardWidth1'), '1', false, activeColSpan === 1),
+        new Option(localize('ui.dashboard.cardWidth2'), '2', false, activeColSpan === 2),
+        new Option(localize('ui.dashboard.cardWidth3'), '3', false, activeColSpan === 3),
+      );
+
+      const chartSel = document.createElement('select');
+      chartSel.dataset.cardChart = '1';
+      chartSel.hidden = activeViewMode !== 'chart';
+      chartSel.setAttribute('aria-label', localize('ui.dashboard.cardModeChart'));
+      const resolvedInitChart = isChartMode(activeChartType) ? activeChartType : 'bar';
+      for (const m of CHART_MODES) {
+        chartSel.append(new Option(modeLabels.get(m) ?? m, m, false, m === resolvedInitChart));
+      }
+
+      const imageButton = document.createElement('button');
+      imageButton.type = 'button';
+      imageButton.dataset.reportImage = '1';
+      imageButton.disabled = true;
+      imageButton.title = localize('ui.dashboard.exportingLoadedChartsPreciseAttachments');
+      imageButton.textContent = localize('ui.dashboard.images');
+
+      const openButton = document.createElement('button');
+      openButton.type = 'button';
+      openButton.dataset.reportOpen = '1';
+      openButton.textContent = localize('ui.dashboard.open');
+      openButton.onclick = (): void => {
+        void openReport(report);
+      };
+
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'analysis-dashboard-remove';
+      removeButton.dataset.reportRemove = '1';
+      removeButton.title = localize('ui.dashboard.deleteReport');
+      removeButton.setAttribute('aria-label', localize('ui.dashboard.deleteReport98c7fb0'));
+      removeButton.textContent = '×';
+      removeButton.onclick = (): void => {
+        void (async () => {
+          const curBook = state.fingerprint;
+          const curSerial = state.openSerial;
+          const typed = await askText(
+            localize('ui.dashboard.deleteAnalysisReport'),
+            '',
+            localize('ui.dashboard.enterConfirm', { name: report.name }),
+          );
+          if (typed !== report.name || curBook !== state.fingerprint || curSerial !== state.openSerial) {
+            return;
+          }
+          try {
+            await post('/api/analysis/delete', { kind: 'report', id: report.id });
+            if (curBook !== state.fingerprint || curSerial !== state.openSerial) return;
+            if (this.linkageFilter?.reportId === report.id) this.linkageFilter = null;
+            await refreshWorkspace();
+            toast(localize('ui.dashboard.reportDeleted'), 'success');
+          } catch (e: unknown) {
+            if (curBook === state.fingerprint && curSerial === state.openSerial) {
+              toast(errorMessage(e), 'error');
+            }
+          }
+        })();
+      };
+
+      actions.append(viewSel, widthSel, chartSel, imageButton, openButton, removeButton);
+      head.append(h3, actions);
+
+      const plot = document.createElement('div');
+      plot.className = 'analysis-dashboard-plot';
+      plot.innerHTML = '<canvas></canvas><div class="analysis-chart-tooltip" hidden></div>';
+      const info = document.createElement('span');
+      info.className = 'analysis-card-loading';
+      info.textContent = localize('ui.dashboard.loadWhenScrollingVisibleArea');
+      plot.append(info);
+
+      card.append(head, plot);
       host.append(card);
 
       card.addEventListener('dragstart', (event: DragEvent) => {
-        if (event.target instanceof Element && event.target.closest('button')) {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('button, select, input, table')
+        ) {
           event.preventDefault();
           return;
         }
@@ -235,61 +1068,125 @@ export class AnalysisDashboardController {
         const ids = [...host.querySelectorAll<HTMLElement>('.analysis-dashboard-card')]
           .map((el) => el.dataset.reportId ?? '')
           .filter(Boolean);
+        const curBook = state.fingerprint;
+        const curSerial = state.openSerial;
         void post('/api/analysis/dashboard/order', { ids })
           .then(() => {
+            if (curBook !== state.fingerprint || curSerial !== state.openSerial) return;
             if (state.workspace) state.workspace.dashboardOrder = ids;
             toast(localize('ui.dashboard.dashboardOrderSaved'), 'success');
           })
           .catch((e: unknown) => {
+            if (curBook !== state.fingerprint || curSerial !== state.openSerial) return;
             toast(localize('ui.dashboard.sortingSavingFailed', { errorMessage: errorMessage(e) }), 'error');
             this.renderDashboard();
           });
       });
 
-      const removeButton = card.querySelector<HTMLButtonElement>('[data-report-remove]');
-      if (removeButton) {
-        removeButton.onclick = (): void => {
-          void (async () => {
-            const typed = await askText(localize('ui.dashboard.deleteAnalysisReport'), '', localize('ui.dashboard.enterConfirm', { name: report.name }));
-            if (typed !== report.name) return;
-            try {
-              await post('/api/analysis/delete', { kind: 'report', id: report.id });
-              await refreshWorkspace();
-              toast(localize('ui.dashboard.reportDeleted'), 'success');
-            } catch (e: unknown) {
-              toast(errorMessage(e), 'error');
-            }
-          })();
-        };
-      }
-
-      const openButton = card.querySelector<HTMLButtonElement>('[data-report-open]');
-      if (openButton) {
-        openButton.onclick = (): void => {
-          void openReport(report);
-        };
-      }
-
-      const info = document.createElement('span');
-      info.className = 'analysis-card-loading';
-      info.textContent = localize('ui.dashboard.loadWhenScrollingVisibleArea');
-      const plot = card.querySelector('.analysis-dashboard-plot');
-      plot?.append(info);
-
       let chartLoad = 0;
       let chartImageToken: DashboardChartToken | null = null;
-      const imageButton = card.querySelector<HTMLButtonElement>('[data-report-image]');
-      const canvas = card.querySelector('canvas');
+      let activeSnapshot: AnalysisResultSnapshot | null = null;
 
       const isCardConnected = (): boolean => card.isConnected;
       const isDashboardTab = (): boolean => state.tab === 'dashboard';
 
+      const renderLoadedBody = (): void => {
+        const snap = activeSnapshot;
+        if (!snap || !isCardConnected() || !isDashboardTab()) return;
+        const measures = effectiveMetrics(snap.query);
+        const metric = Math.min(
+          Math.max(0, measures.length - 1),
+          Math.max(0, Number(snap.query.chartMetric) || 0),
+        );
+        chartSel.hidden = activeViewMode !== 'chart';
+
+        if (activeViewMode === 'kpi') {
+          chartImageToken = null;
+          imageButton.disabled = true;
+          this.renderCardKpi(plot, report, snap, metric);
+          revalidateChartExport();
+          return;
+        }
+        if (activeViewMode === 'table') {
+          chartImageToken = null;
+          imageButton.disabled = true;
+          this.renderCardTable(plot, report, snap, metric);
+          revalidateChartExport();
+          return;
+        }
+
+        const canvas = document.createElement('canvas');
+        const tooltip = document.createElement('div');
+        tooltip.className = 'analysis-chart-tooltip';
+        tooltip.hidden = true;
+        plot.replaceChildren(canvas, tooltip);
+
+        const mode: ChartMode = isChartMode(activeChartType) ? activeChartType : 'bar';
+        const metricNames = measures.map((m, idx) => metricDisplayName(m, idx, snap.sourceFields));
+        const chartPlot = projectChartResult(snap.result, mode, metric, metricNames);
+        const latestWidget = this.widgetConfigFor(this.currentConfig(), report.id);
+        const renderOptions: ChartRenderOptions = {
+          ...(latestWidget.showLabels ? { showLabels: true } : {}),
+          ...(latestWidget.referenceLine ? { referenceLine: latestWidget.referenceLine } : {}),
+          ...(this.linkageFilter?.reportId === report.id
+            ? { highlightKey: this.linkageFilter.value }
+            : {}),
+        };
+        const token: DashboardChartToken = { snapshot: snap, mode, metric };
+        drawChart(
+          canvas,
+          chartPlot,
+          mode,
+          (keys, col) => this.handleCardInteraction(report, snap, keys, col),
+          renderOptions,
+        );
+        chartImageToken = token;
+        revalidateChartExport();
+        const current = (): boolean =>
+          state.opened &&
+          isDashboardTab() &&
+          isCardConnected() &&
+          book === state.fingerprint &&
+          pathBook === state.book &&
+          opened === state.openSerial &&
+          chartImageToken === token;
+        imageButton.disabled = false;
+        imageButton.onclick = (): void => {
+          if (current()) {
+            openResultImage(snap, canvas, chartPlot, mode, metric, report.name, current, { metricNames });
+          }
+        };
+      };
+
+      viewSel.addEventListener('change', () => {
+        activeViewMode = normalizeViewMode(viewSel.value);
+        chartSel.hidden = activeViewMode !== 'chart';
+        this.updateWidgetConfig(report.id, { viewMode: activeViewMode });
+        if (activeSnapshot) renderLoadedBody();
+      });
+
+      widthSel.addEventListener('change', () => {
+        activeColSpan = normalizeColSpan(Number(widthSel.value));
+        card.dataset.colSpan = String(activeColSpan);
+        this.updateWidgetConfig(report.id, { colSpan: activeColSpan });
+        if (activeViewMode === 'chart' && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => resizeCharts());
+        }
+      });
+
+      chartSel.addEventListener('change', () => {
+        if (!isChartMode(chartSel.value)) return;
+        activeChartType = chartSel.value;
+        this.updateWidgetConfig(report.id, { chartType: activeChartType });
+        if (activeSnapshot && activeViewMode === 'chart') renderLoadedBody();
+      });
+
       const loadCard = async (): Promise<void> => {
         if (!isCardConnected() || !isDashboardTab()) return;
         const load = ++chartLoad;
-        const viewQuery: WorkspaceAnalysisQuery = cloneJson({ ...report.query, rows: report.query.rows ?? [] });
+        const viewQuery = this.buildCardQuery(report);
         chartImageToken = null;
-        if (imageButton) imageButton.disabled = true;
+        imageButton.disabled = true;
         revalidateChartExport();
         info.textContent = localize('ui.dashboard.calculating');
         try {
@@ -297,7 +1194,7 @@ export class AnalysisDashboardController {
           if (!snapshot) {
             const fetched = await executeQuery(viewQuery);
             if (!fetched.current() || !isCardConnected()) return;
-            snapshot = state.reportCache.set(book, fetched.query ?? viewQuery, fetched);
+            snapshot = state.reportCache.set(book, viewQuery, fetched);
           }
           if (
             isCardConnected() &&
@@ -305,43 +1202,17 @@ export class AnalysisDashboardController {
             book === state.fingerprint &&
             pathBook === state.book &&
             opened === state.openSerial &&
-            load === chartLoad &&
-            canvas
+            load === chartLoad
           ) {
-            const rawMode = viewQuery.chart || 'bar';
-            const mode: ChartMode = isChartMode(rawMode) ? rawMode : 'bar';
-            const metric = Math.min(
-              effectiveMetrics(snapshot.query).length - 1,
-              Math.max(0, Number(viewQuery.chartMetric) || 0),
-            );
-            const projected = projectMetric(snapshot.result, metric);
-            const token: DashboardChartToken = { snapshot, mode, metric };
-            info.remove();
-            const activeSnapshot = snapshot;
-            drawChart(canvas, projected, mode, (keys, col) => {
-              if (activateResult(activeSnapshot) && state.activeResultQuery) {
-                renderResult(activeSnapshot.result, state.activeResultQuery);
-                void drill(keys, col, 0, Boolean(state.activeResultQuery.columns?.length));
-              }
+            activeSnapshot = snapshot;
+            this.renderedCards.set(report.id, {
+              report,
+              card,
+              snapshot,
+              renderBody: renderLoadedBody,
             });
-            chartImageToken = token;
-            revalidateChartExport();
-            const current = (): boolean =>
-              state.opened &&
-              isDashboardTab() &&
-              isCardConnected() &&
-              book === state.fingerprint &&
-              pathBook === state.book &&
-              opened === state.openSerial &&
-              chartImageToken === token;
-            if (imageButton) {
-              imageButton.disabled = false;
-              imageButton.onclick = (): void => {
-                if (current()) {
-                  openResultImage(activeSnapshot, canvas, projected, mode, metric, report.name, current);
-                }
-              };
-            }
+            info.remove();
+            renderLoadedBody();
           }
         } catch (e: unknown) {
           if (isCardConnected()) {
@@ -397,7 +1268,8 @@ export class AnalysisDashboardController {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'analysis-template-card';
-      card.innerHTML = `<span class="analysis-template-ico">${escapeHtml(t.icon)}</span><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.description)}</small>`;
+      const ico = ICON_ID_PATTERN.test(t.icon) ? icon(t.icon, 'icon') : escapeHtml(t.icon);
+      card.innerHTML = `<span class="analysis-template-ico">${ico}</span><strong>${escapeHtml(t.title)}</strong><small>${escapeHtml(t.description)}</small>`;
       card.onclick = (): void => this.applyTemplate(t);
       container.append(card);
     }
@@ -438,7 +1310,13 @@ export class AnalysisDashboardController {
       const fieldID = 'D_template_date';
       const op: AnalysisTransformOp = template.dateGrouping;
       q.transforms = [
-        { id: fieldID, name: op === 'year' ? localize('ui.dashboard.years') : localize('ui.dashboard.monthYear'), source: main.id, op, arg: '' },
+        {
+          id: fieldID,
+          name: op === 'year' ? localize('ui.dashboard.years') : localize('ui.dashboard.monthYear'),
+          source: main.id,
+          op,
+          arg: '',
+        },
       ];
       q.rows = [fieldID];
     }
@@ -450,7 +1328,13 @@ export class AnalysisDashboardController {
       void run();
     } else {
       toast(
-        localize('ui.dashboard.templateLoadedNoMatchFound', { detail: !main ? localize('ui.dashboard.categoryField') : !metric ? localize('ui.dashboard.valueMetrics') : localize('ui.dashboard.requiredFields') }),
+        localize('ui.dashboard.templateLoadedNoMatchFound', {
+          detail: !main
+            ? localize('ui.dashboard.categoryField')
+            : !metric
+              ? localize('ui.dashboard.valueMetrics')
+              : localize('ui.dashboard.requiredFields'),
+        }),
         'warning',
       );
     }

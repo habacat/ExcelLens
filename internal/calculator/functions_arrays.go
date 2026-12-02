@@ -5,10 +5,24 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 	"strings"
 )
+
+func clampAbs64(n int64, limit int) int {
+	if n == math.MinInt64 {
+		return limit
+	}
+	if n < 0 {
+		n = -n
+	}
+	if n > int64(limit) {
+		return limit
+	}
+	return int(n)
+}
 
 func arrayValue(values []FormulaValue, rows, cols int) FormulaValue {
 	r := &RangeValue{Rows: rows, Cols: cols, Ordered: true}
@@ -434,21 +448,25 @@ func arrayFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 		}
 		return arrayValue(out, a.cols, a.rows), nil
 	case "TAKE", "DROP":
-		rows, err := integer(1, int64(a.rows))
+		defaultRows, defaultCols := int64(0), int64(0)
+		if n.op == "TAKE" {
+			defaultRows, defaultCols = int64(a.rows), int64(a.cols)
+		}
+		rows, err := integer(1, defaultRows)
 		if err != nil {
 			return FormulaValue{}, err
 		}
-		cols, err := integer(2, int64(a.cols))
+		cols, err := integer(2, defaultCols)
 		if err != nil {
 			return FormulaValue{}, err
 		}
-		r0, c0, nr, nc := 0, 0, a.rows, a.cols
+		var r0, c0, nr, nc int
 		if n.op == "TAKE" {
 			if rows == 0 || cols == 0 {
 				return FormulaValue{}, errors.New("#CALC! 空数组")
 			}
-			nr = min(a.rows, absInt(int(rows)))
-			nc = min(a.cols, absInt(int(cols)))
+			nr = clampAbs64(rows, a.rows)
+			nc = clampAbs64(cols, a.cols)
 			if rows < 0 {
 				r0 = a.rows - nr
 			}
@@ -456,17 +474,16 @@ func arrayFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 				c0 = a.cols - nc
 			}
 		} else {
+			dropRows := clampAbs64(rows, a.rows)
 			if rows > 0 {
-				r0 = min(a.rows, int(rows))
+				r0 = dropRows
 			}
-			nr = a.rows - min(a.rows, absInt(int(rows)))
-			if len(n.args) == 2 {
-				cols = 0
-			}
+			nr = a.rows - dropRows
+			dropCols := clampAbs64(cols, a.cols)
 			if cols > 0 {
-				c0 = min(a.cols, int(cols))
+				c0 = dropCols
 			}
-			nc = a.cols - min(a.cols, absInt(int(cols)))
+			nc = a.cols - dropCols
 			if nr < 1 || nc < 1 {
 				return FormulaValue{}, errors.New("#CALC! 空数组")
 			}

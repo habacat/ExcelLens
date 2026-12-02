@@ -49,7 +49,9 @@ func (l *Lease) Begin(now time.Time) {
 }
 
 func (l *Lease) End(now time.Time) {
-	l.requests--
+	if l.requests > 0 {
+		l.requests--
+	}
 	if !l.detached {
 		l.deadline = now.Add(SilenceLimit)
 	}

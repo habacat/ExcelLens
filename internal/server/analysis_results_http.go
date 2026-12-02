@@ -215,17 +215,30 @@ func (a *App) handleAnalysisExport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-Analysis.csv"`)
-	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+	if _, err := w.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 	writer := csv.NewWriter(w)
-	_ = writer.Write(grid.Headers)
+	escapedHeaders := make([]string, len(grid.Headers))
+	for i, h := range grid.Headers {
+		escapedHeaders[i] = safeCSVString(h)
+	}
+	if err := writer.Write(escapedHeaders); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 	for _, line := range grid.Rows {
 		escaped := make([]string, len(line))
 		for i, v := range line {
 			escaped[i] = safeCSVString(v)
 		}
-		_ = writer.Write(escaped)
+		if err := writer.Write(escaped); err != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
 	writer.Flush()
+	if err := writer.Error(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // MaterializeDetail applies the same filter and calculated-column pipeline as

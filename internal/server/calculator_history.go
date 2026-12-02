@@ -142,15 +142,14 @@ func (a *App) handleCalculatorHistory(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
-	calculatorHistoryMu.Lock()
-	defer calculatorHistoryMu.Unlock()
-	path := calculatorHistoryPath()
-	history, err := readCalculatorHistory(path)
-	if err != nil {
-		writeFailure(w, 500, err)
-		return
-	}
 	if r.Method == http.MethodGet {
+		calculatorHistoryMu.Lock()
+		history, err := readCalculatorHistory(calculatorHistoryPath())
+		calculatorHistoryMu.Unlock()
+		if err != nil {
+			writeFailure(w, 500, err)
+			return
+		}
 		if id := r.URL.Query().Get("id"); id != "" {
 			for _, record := range history.Records {
 				if record.ID == id {
@@ -168,6 +167,8 @@ func (a *App) handleCalculatorHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"items": items, "limit": 50})
 		return
 	}
+	// Decode, validate, and evaluate outside calculatorHistoryMu so slow
+	// clients or complex formulas do not block other history reads/writes.
 	var snapshot calculatorSnapshot
 	if decodeCalculator(w, r, &snapshot) != nil {
 		writeMessage(w, 400, "service.calculatorHistory.invalidCalculationRecordFormat")
@@ -203,8 +204,18 @@ func (a *App) handleCalculatorHistory(w http.ResponseWriter, r *http.Request) {
 	canonical, _ := json.Marshal(snapshot)
 	hash := sha256.Sum256(canonical)
 	id := hex.EncodeToString(hash[:16])
+
+	calculatorHistoryMu.Lock()
+	path := calculatorHistoryPath()
+	history, err := readCalculatorHistory(path)
+	if err != nil {
+		calculatorHistoryMu.Unlock()
+		writeFailure(w, 500, err)
+		return
+	}
 	for _, record := range history.Records {
 		if record.ID == id {
+			calculatorHistoryMu.Unlock()
 			writeJSON(w, map[string]any{"id": id, "saved": true, "createdAt": record.CreatedAt})
 			return
 		}
@@ -214,7 +225,9 @@ func (a *App) handleCalculatorHistory(w http.ResponseWriter, r *http.Request) {
 	if len(history.Records) > 50 {
 		history.Records = history.Records[:50]
 	}
-	if err := writeCalculatorHistory(path, history); err != nil {
+	err = writeCalculatorHistory(path, history)
+	calculatorHistoryMu.Unlock()
+	if err != nil {
 		writeMessage(w, 500, "service.calculatorHistory.failedSaveCalculationRecords", i18n.Args{"detail": err})
 		return
 	}

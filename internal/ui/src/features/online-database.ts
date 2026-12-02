@@ -97,6 +97,7 @@ export class DatabasePanel {
   private truncated = false;
   private busy = false;
   private cancelRequested = false;
+  private openSeq = 0;
   private step: 'connection' | 'tables' = 'connection';
 
   constructor(options: DatabasePanelOptions) {
@@ -156,20 +157,23 @@ export class DatabasePanel {
 
   async open(): Promise<void> {
     if (this.dialog.open) return;
+    const seq = ++this.openSeq;
     this.back();
     this.dialog.showModal();
     if (!this.options) {
       requireButton('databaseConnect').disabled = true;
       try {
-        this.options = await this.api('/api/database/options', undefined, decodeDatabaseOptionsResponse);
+        const loaded = await this.api('/api/database/options', undefined, decodeDatabaseOptionsResponse);
+        if (seq !== this.openSeq) return;
+        this.options = loaded;
         this.selectField('engine').replaceChildren(
           ...this.options.engines.map((engine) => new Option(engine.label, engine.id)),
         );
         this.protocols();
       } catch (error: unknown) {
-        this.feedback(errorMessage(error), true);
+        if (seq === this.openSeq) this.feedback(errorMessage(error), true);
       } finally {
-        this.controls();
+        if (seq === this.openSeq) this.controls();
       }
     }
   }

@@ -3,6 +3,7 @@ package searchservice
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,11 +42,26 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 		rows    int
 		err     error
 	}
+	var progressMu sync.Mutex
+	var maxPercent float64
+	emitProgress := func(p QuickProgress) {
+		if progress == nil {
+			return
+		}
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		if p.Percent < maxPercent {
+			p.Percent = maxPercent
+		} else {
+			maxPercent = p.Percent
+		}
+		progress(p)
+	}
 	slots := [2]chan sheetResult{make(chan sheetResult, 1), make(chan sheetResult, 1)}
 	scan := func(i int) sheetResult {
 		meta := wb.Sheets[i]
 		report := func(stage string, ratio float64) {
-			progress(QuickProgress{Stage: fmt.Sprintf("%s %d/%d · %s", stage, i+1, len(wb.Sheets), meta.Name), Percent: (float64(i) + ratio) * 100 / float64(len(wb.Sheets))})
+			emitProgress(QuickProgress{Stage: fmt.Sprintf("%s %d/%d · %s", stage, i+1, len(wb.Sheets), meta.Name), Percent: (float64(i) + ratio) * 100 / float64(len(wb.Sheets))})
 		}
 		idx := wb.GetCachedIndex(meta.Path)
 		if idx == nil {
@@ -97,7 +113,7 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 		result.Matches = append(result.Matches, item.hits[:take]...)
 		result.SheetsDone++
 		rows += item.rows
-		progress(QuickProgress{Percent: float64(i+1) * 100 / float64(len(wb.Sheets)), SheetsDone: i + 1, Rows: rows, Matches: result.Matches})
+		emitProgress(QuickProgress{Percent: float64(i+1) * 100 / float64(len(wb.Sheets)), SheetsDone: i + 1, Rows: rows, Matches: slices.Clone(result.Matches)})
 		if len(result.Matches) == formats.QuickSearchHits {
 			result.Truncated = item.clipped || take < len(item.hits) || i+1 < len(wb.Sheets)
 			break

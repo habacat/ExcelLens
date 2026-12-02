@@ -38,7 +38,7 @@ func ValidateWorkspace(w Workspace) error {
 			return fmt.Errorf("报表名称或标识无效")
 		}
 		ids["report:"+r.ID] = true
-		if r.Query.Source == "" || len(r.Query.Filters) > 8 || len(r.Query.Metrics) > 6 {
+		if r.Query.Source == "" || !r.Query.WithinLimits() {
 			return fmt.Errorf("报表查询配置无效")
 		}
 	}
@@ -47,16 +47,36 @@ func ValidateWorkspace(w Workspace) error {
 			return fmt.Errorf("仪表盘引用不存在的报表")
 		}
 	}
+	if w.DashboardConfig != nil {
+		knownReports := make(map[string]bool, len(w.Reports))
+		for _, r := range w.Reports {
+			knownReports[r.ID] = true
+		}
+		if err := ValidateDashboardConfig(w.DashboardConfig, knownReports); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 func validateWorkspaceScopes(w Workspace) error {
-	if w.Version < 1 || w.Version > 6 {
+	if w.Version < 1 || w.Version > 7 {
 		return fmt.Errorf("分析工作区格式版本不支持")
+	}
+	if w.DashboardConfig != nil {
+		if w.Version < 7 {
+			return fmt.Errorf("高级仪表板配置要求分析工作区版本7，原文件已保留")
+		}
+		if err := ValidateDashboardConfig(w.DashboardConfig, nil); err != nil {
+			return err
+		}
 	}
 	for _, report := range w.Reports {
 		if err := ValidateSource(report.Query); err != nil {
 			return err
+		}
+		if QueryUsesV7(report.Query) && w.Version < 7 {
+			return fmt.Errorf("高级指标、表达式或筛选报表要求分析工作区版本7，原文件已保留")
 		}
 		if report.Query.Composition != nil && w.Version < 6 {
 			return fmt.Errorf("联合来源报表要求分析工作区版本6，原文件已保留")

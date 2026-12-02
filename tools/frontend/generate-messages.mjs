@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 
 const catalogsDir = new URL('../../internal/i18n/catalogs/', import.meta.url);
 const generated = new URL('../../internal/ui/src/core/messages.generated.ts', import.meta.url);
@@ -148,8 +148,8 @@ for (const locale of locales) {
 
 for (const page of ['index.html', 'storage-recovery.html']) {
   const html = readFileSync(new URL('../../internal/ui/web/' + page, import.meta.url), 'utf8');
-  for (const match of html.matchAll(/\{\{\.T \x60([^\x60]+)\x60\}\}/g)) {
-    const key = match[1];
+  for (const match of html.matchAll(/\{\{\.T (?:\x60([^\x60]+)\x60|"([^"]+)")\}\}/g)) {
+    const key = match[1] ?? match[2];
     const args = definitions.get(key)?.parameters;
     if (!args || args.length) throw new Error(page + ': invalid static message ' + key);
   }
@@ -170,7 +170,10 @@ const expected = [
   '',
 ].join('\n');
 if (process.argv.includes('--check')) {
-  if (readFileSync(generated, 'utf8') !== expected) {
+  if (!existsSync(generated)) {
+    throw new Error('Generated message types file is missing. Run npm run generate:messages.');
+  }
+  if (readFileSync(generated, 'utf8').replace(/\r\n/g, '\n') !== expected) {
     throw new Error('Message types are stale. Run npm run generate:messages.');
   }
   const pluralCount = [...definitions.values()].filter((definition) => definition.plural).length;

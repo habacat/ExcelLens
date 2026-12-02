@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -79,7 +78,7 @@ func (a *App) handleImageContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ticket := r.URL.Query().Get("ticket")
-	if len(ticket) != len(a.mediaTicket) || subtle.ConstantTimeCompare([]byte(ticket), []byte(a.mediaTicket)) != 1 {
+	if !tokensEqual(ticket, a.mediaTicket) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -104,9 +103,11 @@ func (a *App) handleImageContent(w http.ResponseWriter, r *http.Request) {
 			writeMessage(w, http.StatusUnprocessableEntity, "service.images.imageDownloadFailed", i18n.Args{"detail": err})
 			return
 		}
-		// The file name originates in a ZIP part, not from the HTTP client.
+		// The ZIP part name is untrusted input; sanitize before emitting headers
+		// so embedded quotes or parameters cannot inject filename*= spoofing.
+		downloadName, asciiExt := safeImageDownloadName(name, id)
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", path.Base(name)))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ExcelLens-image-%d%s"; filename*=UTF-8''%s`, id, asciiExt, url.PathEscape(downloadName)))
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(raw))
 		return
@@ -125,4 +126,33 @@ func (a *App) handleImageContent(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; sandbox")
 	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
+func asciiLetterOrDigit(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+}
+
+func safeASCIIExt(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	if len(ext) < 2 || len(ext) > 10 || ext[0] != '.' {
+		return ""
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !asciiLetterOrDigit(c) {
+			return ""
+		}
+	}
+	return ext
+}
+
+func safeImageDownloadName(raw string, id int) (string, string) {
+	base := path.Base(strings.ReplaceAll(raw, "\\", "/"))
+	ext := safeASCIIExt(base)
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	clean := safeExportBase(stem)
+	if clean == "" || clean == "ExcelLens-export" {
+		clean = fmt.Sprintf("ExcelLens-image-%d", id)
+	}
+	return clean + ext, ext
 }

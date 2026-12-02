@@ -35,7 +35,7 @@ function initStorageRecovery(): void {
         headers,
         cache: 'no-store',
       });
-      const raw: unknown = await response.json();
+      const raw: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         throw new Error(readError(raw) || localize('ui.storageRecovery.unableReadRecoveryTransaction'));
       }
@@ -70,13 +70,16 @@ function initStorageRecovery(): void {
   }
 
   const usage = requireEl('recoveryUsage') as HTMLDetailsElement;
+  let usageSeq = 0;
   usage.addEventListener('toggle', () => {
     if (!usage.open) return;
+    const seq = ++usageSeq;
     const holder = requireEl('recoveryGroups');
     void (async () => {
       try {
         const response = await fetch('/api/storage', { headers, cache: 'no-store' });
-        const raw: unknown = await response.json();
+        const raw: unknown = await response.json().catch(() => null);
+        if (seq !== usageSeq || !usage.open) return;
         if (!response.ok) throw new Error(readError(raw) || localize('ui.storageRecovery.requestFailed', { status: response.status }));
         const data = decodeStorageUsageResponse(raw);
         holder.replaceChildren(
@@ -87,7 +90,7 @@ function initStorageRecovery(): void {
           }),
         );
       } catch (error: unknown) {
-        holder.textContent = errorMessage(error);
+        if (seq === usageSeq) holder.textContent = errorMessage(error);
       }
     })();
   });

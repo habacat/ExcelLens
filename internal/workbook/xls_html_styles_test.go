@@ -51,8 +51,8 @@ func TestHTMLXLSCommonStylesPreviewAndMetadataCache(t *testing.T) {
 	if !reflect.DeepEqual(wb.VisualStyles, reopened.VisualStyles) {
 		t.Fatal("cached style palette changed")
 	}
-	cachePath := filepath.Join(wb.CacheDir, "html-metadata-v4.json")
-	bad := htmlWorkbookMetadata{Version: 4, Fingerprint: wb.Fingerprint, Names: []string{"bogus"}, Styles: htmlStyleMetadata{Palette: []VisualStyle{{}}, IDs: map[string]int{"bad": 65535}}}
+	cachePath := htmlMetadataPath(wb.CacheDir)
+	bad := htmlWorkbookMetadata{Version: htmlReaderVersion, Fingerprint: wb.Fingerprint, Names: []string{"bogus"}, Styles: htmlStyleMetadata{Palette: []VisualStyle{{}}, IDs: map[string]int{"bad": 65535}}}
 	bad.Checksum = bad.checksum()
 	raw, _ := json.Marshal(bad)
 	_ = os.WriteFile(cachePath, raw, 0600)

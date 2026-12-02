@@ -3,12 +3,15 @@
 package workbook
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
 	"strings"
-	"syscall"
+	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"excellens/internal/formats"
 )
@@ -17,9 +20,11 @@ import (
 // SQLite C ABI with explicit read-only flags and prepared statements. No CGO,
 // third-party drivers, Oracle client, or external executable is required.
 var (
-	sqlDLL               = syscall.NewLazyDLL("winsqlite3.dll")
+	sqlDLL               = windows.NewLazySystemDLL("winsqlite3.dll")
 	sqlOpen              = sqlDLL.NewProc("sqlite3_open_v2")
 	sqlClose             = sqlDLL.NewProc("sqlite3_close")
+	sqlDBConfig          = sqlDLL.NewProc("sqlite3_db_config")
+	sqlLimit             = sqlDLL.NewProc("sqlite3_limit")
 	sqlPrepare           = sqlDLL.NewProc("sqlite3_prepare_v2")
 	sqlStep              = sqlDLL.NewProc("sqlite3_step")
 	sqlFinalize          = sqlDLL.NewProc("sqlite3_finalize")
@@ -29,18 +34,29 @@ var (
 	sqlColText           = sqlDLL.NewProc("sqlite3_column_text")
 	sqlColBytes          = sqlDLL.NewProc("sqlite3_column_bytes")
 	sqlErrMsg            = sqlDLL.NewProc("sqlite3_errmsg")
-	winGetCurrentProcess = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentProcess")
-	winReadProcessMemory = syscall.NewLazyDLL("kernel32.dll").NewProc("ReadProcessMemory")
+	kernel32DLL          = windows.NewLazySystemDLL("kernel32.dll")
+	winGetCurrentProcess = kernel32DLL.NewProc("GetCurrentProcess")
+	winReadProcessMemory = kernel32DLL.NewProc("ReadProcessMemory")
 )
 
 const (
-	sqlOK           = 0
-	sqlRow          = 100
-	sqlDone         = 101
-	sqlOpenReadOnly = 0x00000001
-	sqlOpenNoMutex  = 0x00008000
-	sqlNull         = 5
-	sqlBlob         = 4
+	sqlOK                    = 0
+	sqlRow                   = 100
+	sqlDone                  = 101
+	sqlOpenReadOnly          = 0x00000001
+	sqlOpenNoMutex           = 0x00008000
+	sqlNull                  = 5
+	sqlBlob                  = 4
+	sqlDBConfigDefensive     = 1010 // SQLITE_DBCONFIG_DEFENSIVE
+	sqlDBConfigTrustedSchema = 1017 // SQLITE_DBCONFIG_TRUSTED_SCHEMA
+	sqlLimitLength           = 0
+	sqlLimitExprDepth        = 3
+	sqlLimitCompoundSelect   = 4
+	sqlLimitVDBEOp           = 5
+	sqlMaxStringBytes        = 8 << 20
+	sqlMaxExprDepth          = 200
+	sqlMaxCompoundSelect     = 50
+	sqlMaxVDBEOps            = 50_000_000
 )
 
 type readonlySQLite struct{ ptr uintptr }
@@ -67,7 +83,43 @@ func openReadonlySQLite(path string) (*readonlySQLite, error) {
 		}
 		return nil, fmt.Errorf("%s (SQLite 错误 %d)", msg, rc)
 	}
-	return &readonlySQLite{ptr: db}, nil
+	conn := &readonlySQLite{ptr: db}
+	// Harden against malicious schemas/views: enable defensive mode, disable
+	// trusted_schema, enforce query_only, and bound statement complexity/length.
+	if sqlDBConfig.Find() == nil {
+		var enabled int32
+		_, _, _ = sqlDBConfig.Call(db, sqlDBConfigDefensive, 1, uintptr(unsafe.Pointer(&enabled)))
+		_, _, _ = sqlDBConfig.Call(db, sqlDBConfigTrustedSchema, 0, uintptr(unsafe.Pointer(&enabled)))
+		runtime.KeepAlive(&enabled)
+	}
+	if sqlLimit.Find() == nil {
+		_, _, _ = sqlLimit.Call(db, sqlLimitLength, sqlMaxStringBytes)
+		_, _, _ = sqlLimit.Call(db, sqlLimitExprDepth, sqlMaxExprDepth)
+		_, _, _ = sqlLimit.Call(db, sqlLimitCompoundSelect, sqlMaxCompoundSelect)
+		_, _, _ = sqlLimit.Call(db, sqlLimitVDBEOp, sqlMaxVDBEOps)
+	}
+	_ = conn.execPragma("PRAGMA trusted_schema = OFF")
+	if err := conn.execPragma("PRAGMA query_only = ON"); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+func (d *readonlySQLite) execPragma(pragma string) error {
+	stmt, err := d.prepare(pragma)
+	if err != nil {
+		return err
+	}
+	defer sqlFinalize.Call(stmt)
+	for {
+		code, _, _ := sqlStep.Call(stmt)
+		if code == sqlDone {
+			return nil
+		}
+		if code != sqlRow {
+			return fmt.Errorf("SQLite 只读配置失败（%d）：%s", code, sqliteLastError(d.ptr))
+		}
+	}
 }
 func (d *readonlySQLite) Close() {
 	if d.ptr != 0 {
@@ -100,17 +152,26 @@ func sqliteReadLocal(addr uintptr, n int) ([]byte, error) {
 }
 func sqliteCString(ptr uintptr) (string, error) {
 	// Column names and sqlite3_errmsg are NUL terminated, with no exposed
-	// byte length. Read in bounded chunks; never dereference uintptr in Go.
+	// byte length. Read in page-bounded chunks; never dereference uintptr in Go.
+	if ptr == 0 {
+		return "", errors.New("SQLite 返回空指针")
+	}
+	const maxLen = 65536
+	const pageSize = 4096
 	var result []byte
-	for i := 0; i < 65536; i++ {
-		b, e := sqliteReadLocal(ptr+uintptr(i), 1)
+	for len(result) < maxLen {
+		addr := ptr + uintptr(len(result))
+		pageRem := pageSize - int(addr&(pageSize-1))
+		chunk := min(64, pageRem, maxLen-len(result))
+		b, e := sqliteReadLocal(addr, chunk)
 		if e != nil {
 			return "", e
 		}
-		if b[0] == 0 {
+		if nul := bytes.IndexByte(b, 0); nul >= 0 {
+			result = append(result, b[:nul]...)
 			return string(result), nil
 		}
-		result = append(result, b[0])
+		result = append(result, b...)
 	}
 	return "", errors.New("SQLite 标识符超过 64KB")
 }
@@ -238,7 +299,7 @@ func sqliteStreamRows(path, table string, emit func([]string) error) error {
 
 // GB18030 (Windows codepage 54936) covers GBK/CP936 exports as a subset.
 // Conversion is performed by the OS without any downloadable dependency.
-var winMultiByteToWide = syscall.NewLazyDLL("kernel32.dll").NewProc("MultiByteToWideChar")
+var winMultiByteToWide = kernel32DLL.NewProc("MultiByteToWideChar")
 
 func decodeGB18030(data []byte) (string, error) {
 	if len(data) == 0 {
@@ -258,7 +319,7 @@ func decodeGB18030(data []byte) (string, error) {
 		if done == 0 {
 			return "", e
 		}
-		return syscall.UTF16ToString(append(chars, 0)), nil
+		return string(utf16.Decode(chars[:int(done)])), nil
 	}
 	if s, e := decode(54936); e == nil {
 		return s, nil

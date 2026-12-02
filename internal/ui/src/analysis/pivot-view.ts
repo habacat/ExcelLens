@@ -17,16 +17,33 @@ import type {
   DrillRow,
 } from '../contracts/analysis.ts';
 import type { ApiClient, ToastFn } from '../contracts/common.ts';
-import { errorMessage, escapeHtml } from '../core/display-format.ts';
-import { byId, queryButton, requireButton, requireEl, requireSelect } from '../core/dom.ts';
+import { errorMessage, escapeHtml, icon } from '../core/display-format.ts';
+import {
+  browserClipboard,
+  byId,
+  queryButton,
+  requireButton,
+  requireEl,
+  requireSelect,
+} from '../core/dom.ts';
 import { openChartExport, revalidateChartExport } from './chart-export.ts';
-import { drawChart, isChartMode, type ChartMode } from './charts.ts';
+import type { ChartViewSettings } from './chart-export-model.ts';
+import { recommendCharts } from './chart-recommend.ts';
+import {
+  chartNumber,
+  drawChart,
+  isChartMode,
+  type ChartMode,
+  type ChartReferenceLine,
+  type ChartRenderOptions,
+  type ChartResultLike,
+} from './charts.ts';
 import { comparisonLabel, comparisonScope, comparisonTitle } from './comparisons.ts';
 import type { AnalysisIssues } from './issues.ts';
 import { formatAnalysisNumber } from './numbers.ts';
 import {
   metricCell,
-  projectMetric,
+  projectChartResult,
   type AnalysisResultSnapshot,
   type WorkspaceAnalysisQuery,
 } from './results.ts';
@@ -42,7 +59,16 @@ export const AGGREGATIONS: readonly (readonly [AnalysisAggregateKind, string])[]
   ['min', localize('ui.common.minimum')] as const,
   ['max', localize('ui.common.maximum')] as const,
   ['distinct', localize('ui.pivotView.deductionDuplicateCounts')] as const,
+  ['median', localize('ui.queryEditor.aggMedian')] as const,
+  ['p25', localize('ui.queryEditor.aggP25')] as const,
+  ['p75', localize('ui.queryEditor.aggP75')] as const,
+  ['p90', localize('ui.queryEditor.aggP90')] as const,
+  ['p95', localize('ui.queryEditor.aggP95')] as const,
+  ['stddev', localize('ui.queryEditor.aggStddev')] as const,
+  ['formula', localize('ui.queryEditor.aggFormula')] as const,
 ]);
+
+export type PivotConditionalStyle = 'none' | 'bars' | 'heat' | 'sign';
 
 export interface EditableAnalysisQuery extends WorkspaceAnalysisQuery {
   source: string;
@@ -53,8 +79,12 @@ export interface EditableAnalysisQuery extends WorkspaceAnalysisQuery {
   aggregate: AnalysisAggregateKind;
   metrics: AnalysisMetric[];
   filters: AnalysisFilter[];
+  filterLogic?: '' | 'and' | 'or';
+  having?: AnalysisFilter[];
   transforms: AnalysisTransform[];
   sort: AnalysisSortOrder;
+  sortMetric?: number;
+  columnSort?: AnalysisSortOrder;
   top: number;
   precision: number;
   chart: string;
@@ -71,7 +101,8 @@ export interface ChartCaptureState {
   readonly current: () => boolean;
   readonly snapshot: AnalysisResultSnapshot;
   readonly canvas: HTMLCanvasElement;
-  readonly projected: AnalysisResult;
+  readonly projected: ChartResultLike;
+  readonly view?: ChartViewSettings;
   readonly mode: ChartMode;
   readonly metric: number;
 }
@@ -123,9 +154,24 @@ export interface AnalysisPivotViewDeps {
   readonly drawChart?: typeof drawChart;
   readonly openChartExport?: typeof openChartExport;
   readonly revalidateChartExport?: typeof revalidateChartExport;
+  readonly onSortChange?: (sort: AnalysisSortOrder, sortMetric?: number) => void;
 }
 
-const VALID_AGGREGATES = new Set<string>(['sum', 'count', 'average', 'min', 'max', 'distinct']);
+const VALID_AGGREGATES = new Set<string>([
+  'sum',
+  'count',
+  'average',
+  'min',
+  'max',
+  'distinct',
+  'median',
+  'p25',
+  'p75',
+  'p90',
+  'p95',
+  'stddev',
+  'formula',
+]);
 const VALID_SORTS = new Set<string>(['', 'value_desc', 'value_asc', 'label_asc', 'label_desc']);
 
 function parseAggregateOrDefault(value: string | undefined): AnalysisAggregateKind {
@@ -175,7 +221,11 @@ export function effectiveMetrics(
 
 export function metricLabel(m: AnalysisMetric, lookup: (id: string) => string): string {
   const aggLabel = AGGREGATIONS.find((a) => a[0] === m.aggregate)?.[1] ?? m.aggregate;
-  const base = m.name || `${m.field ? lookup(m.field) : localize('ui.common.numberRecords')} · ${aggLabel}`;
+  const base =
+    m.name ||
+    (m.aggregate === 'formula'
+      ? m.formula?.trim() || aggLabel
+      : `${m.field ? lookup(m.field) : localize('ui.common.numberRecords')} · ${aggLabel}`);
   return m.comparison ? `${base} · ${comparisonLabel(m)}` : base;
 }
 
@@ -191,6 +241,7 @@ export function restoreReportQuery(query: RestorableAnalysisQuery): EditableAnal
   const columns = Array.isArray(raw.columns) ? [...raw.columns] : [];
   const metrics = Array.isArray(raw.metrics) ? raw.metrics.map((m) => ({ ...m })) : [];
   const filters = Array.isArray(raw.filters) ? raw.filters.map((f) => ({ ...f })) : [];
+  const having = Array.isArray(raw.having) ? raw.having.map((f) => ({ ...f })) : [];
   const transforms = Array.isArray(raw.transforms) ? raw.transforms.map((t) => ({ ...t })) : [];
   // Go omits zero-valued scalar settings. A saved precision/top of zero
   // must survive restoration instead of adopting new-query defaults.
@@ -201,6 +252,8 @@ export function restoreReportQuery(query: RestorableAnalysisQuery): EditableAnal
     columns,
     metrics,
     filters,
+    filterLogic: raw.filterLogic === 'or' ? 'or' : raw.filterLogic === 'and' ? 'and' : '',
+    having,
     transforms,
     value: raw.value ?? '',
     aggregate: parseAggregateOrDefault(raw.aggregate),
@@ -210,12 +263,17 @@ export function restoreReportQuery(query: RestorableAnalysisQuery): EditableAnal
     chart: raw.chart || 'bar',
     chartMetric: raw.chartMetric ?? 0,
     sort: parseSortOrDefault(raw.sort),
+    sortMetric: raw.sortMetric ?? 0,
+    columnSort: raw.columnSort && VALID_SORTS.has(raw.columnSort) ? raw.columnSort : '',
     layout: raw.layout === 'tree' ? 'tree' : '',
   };
 }
 
 export class AnalysisPivotView {
   private readonly d: AnalysisPivotViewDeps;
+  public pivotStyle: PivotConditionalStyle = 'none';
+  public pivotSearch = '';
+  public chartDrillPath: string[] = [];
 
   constructor(deps: AnalysisPivotViewDeps) {
     this.d = deps;
@@ -253,6 +311,11 @@ export class AnalysisPivotView {
   clearResultDisplay(): void {
     const { state, setText, tree, snapshots } = this.d;
     snapshots?.changed();
+    this.chartDrillPath = [];
+    const drillBar = byId('analysisChartDrillBar');
+    if (drillBar) drillBar.hidden = true;
+    const copyBtn = queryButton('analysisPivotCopy');
+    if (copyBtn) copyBtn.disabled = true;
     const snapshotSave = queryButton('analysisSnapshotSave');
     if (snapshotSave) snapshotSave.disabled = true;
     state.chartCapture = null;
@@ -281,11 +344,12 @@ export class AnalysisPivotView {
   openResultImage(
     snapshot: AnalysisResultSnapshot,
     canvas: HTMLCanvasElement,
-    expectedResult: AnalysisResult,
+    expectedResult: ChartResultLike,
     mode: ChartMode,
     index: number,
     title: string,
     current: () => boolean,
+    view?: ChartViewSettings,
   ): void {
     const { state, toast } = this.d;
     const q = snapshot.query;
@@ -309,6 +373,7 @@ export class AnalysisPivotView {
     const caption = byId('analysisSourceCaption')?.textContent ?? '';
     (this.d.openChartExport ?? openChartExport)({
       kind: 'analysis',
+      ...view,
       canvas,
       expectedResult,
       mode,
@@ -324,7 +389,7 @@ export class AnalysisPivotView {
       },
       title,
       source: `${state.workspace?.workbook || caption || localize('ui.common.currentWorkbook')} / ${sourceName}`,
-      scope: `${queryScopeCaption(q)}${q.filters?.length ? ` ${localize('ui.pivotView.filtered')}` : ''}`,
+      scope: `${queryScopeCaption(q)}${q.filters?.length || q.dashboardFilters?.length ? ` ${localize('ui.pivotView.filtered')}` : ''}`,
       metric: metricLabel(metric, lookup),
       unit: percent
         ? localize('ui.pivotView.percentage')
@@ -422,6 +487,9 @@ export class AnalysisPivotView {
     });
     chartMetric.value = String(Math.min(measures.length - 1, Math.max(0, Number(q.chartMetric) || 0)));
     chartMetric.hidden = chartLabel.hidden = measures.length <= 1;
+    const copyBtn = queryButton('analysisPivotCopy');
+    if (copyBtn) copyBtn.disabled = false;
+    this.chartDrillPath = [];
     requireEl('analysisChartHint').hidden = Boolean(result.rows.length);
     this.renderPivot();
     this.renderChart();
@@ -471,44 +539,205 @@ export class AnalysisPivotView {
     const measures = effectiveMetrics(q);
     const withColumns = Boolean(q.columns.length);
     const dimCount = Math.max(1, q.rows.length);
-    const headers: string[] = q.rows.length ? q.rows.map((id) => this.resultFieldName(id)) : [localize('ui.common.classification')];
-    if (withColumns) {
-      for (const k of result.columnKeys) {
-        for (const m of measures) {
-          headers.push(`${k || localize('ui.common.empty')} · ${this.resultMetricCaption(m)}`);
-        }
-      }
-      for (const m of measures) {
-        headers.push(localize('ui.pivotView.total', { resultMetricCaption: this.resultMetricCaption(m) }));
-      }
-    } else {
-      for (const m of measures) {
-        headers.push(this.resultMetricCaption(m));
-      }
-    }
+    const dimHeaders: string[] = q.rows.length
+      ? q.rows.map((id) => this.resultFieldName(id))
+      : [localize('ui.common.classification')];
+    const totalCols =
+      dimCount + (withColumns ? (result.columnKeys.length + 1) * measures.length : measures.length);
 
     const head = document.createElement('thead');
+    const makeSortBtn = (
+      text: string,
+      active: boolean,
+      dir: 'asc' | 'desc' | '',
+      onClick: () => void,
+    ): HTMLButtonElement => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `analysis-th-sort${active ? ' is-active' : ''}`;
+      b.textContent = dir === 'asc' ? `${text} ↑` : dir === 'desc' ? `${text} ↓` : text;
+      b.onclick = onClick;
+      return b;
+    };
+
+    const groupedHeader = withColumns && measures.length > 1;
     const headerRow = document.createElement('tr');
-    for (const name of headers) {
+    dimHeaders.forEach((name, idx) => {
       const th = document.createElement('th');
-      th.textContent = name;
+      th.className = 'analysis-dim-col';
+      if (groupedHeader) th.rowSpan = 2;
+      if (idx === 0 && this.d.onSortChange) {
+        const isLabel = q.sort === 'label_asc' || q.sort === 'label_desc';
+        const dir = q.sort === 'label_asc' ? 'asc' : q.sort === 'label_desc' ? 'desc' : '';
+        th.append(
+          makeSortBtn(name, isLabel, dir, () => {
+            this.d.onSortChange?.(q.sort === 'label_asc' ? 'label_desc' : 'label_asc');
+          }),
+        );
+      } else {
+        th.textContent = name;
+      }
       headerRow.append(th);
+    });
+
+    const subHeaderRow = groupedHeader ? document.createElement('tr') : null;
+    if (withColumns) {
+      for (const k of result.columnKeys) {
+        const colLabel = k || localize('ui.common.empty');
+        if (groupedHeader && subHeaderRow) {
+          const groupTh = document.createElement('th');
+          groupTh.colSpan = measures.length;
+          groupTh.className = 'analysis-col-group';
+          groupTh.textContent = colLabel;
+          headerRow.append(groupTh);
+          for (const m of measures) {
+            const sub = document.createElement('th');
+            sub.className = 'analysis-number';
+            sub.textContent = this.resultMetricCaption(m);
+            subHeaderRow.append(sub);
+          }
+        } else {
+          for (const m of measures) {
+            const th = document.createElement('th');
+            th.className = 'analysis-number';
+            th.textContent = `${colLabel} · ${this.resultMetricCaption(m)}`;
+            headerRow.append(th);
+          }
+        }
+      }
+      if (groupedHeader && subHeaderRow) {
+        const totGroupTh = document.createElement('th');
+        totGroupTh.colSpan = measures.length;
+        totGroupTh.className = 'analysis-col-group';
+        totGroupTh.textContent = localize('ui.pivotView.totalAmount');
+        headerRow.append(totGroupTh);
+      }
+      measures.forEach((m, mIdx) => {
+        const th = document.createElement('th');
+        th.className = 'analysis-number';
+        const label = groupedHeader
+          ? this.resultMetricCaption(m)
+          : localize('ui.pivotView.total', { resultMetricCaption: this.resultMetricCaption(m) });
+        if (this.d.onSortChange) {
+          const isActive =
+            (q.sort === 'value_desc' || q.sort === 'value_asc' || !q.sort) &&
+            (q.sortMetric ?? 0) === mIdx;
+          const dir = isActive ? (q.sort === 'value_asc' ? 'asc' : 'desc') : '';
+          th.append(
+            makeSortBtn(label, isActive, dir, () => {
+              const next: AnalysisSortOrder =
+                isActive && q.sort !== 'value_asc' ? 'value_asc' : 'value_desc';
+              this.d.onSortChange?.(next, mIdx);
+            }),
+          );
+        } else {
+          th.textContent = label;
+        }
+        (subHeaderRow ?? headerRow).append(th);
+      });
+    } else {
+      measures.forEach((m, mIdx) => {
+        const th = document.createElement('th');
+        th.className = 'analysis-number';
+        const label = this.resultMetricCaption(m);
+        if (this.d.onSortChange) {
+          const isActive =
+            (q.sort === 'value_desc' || q.sort === 'value_asc' || !q.sort) &&
+            (q.sortMetric ?? 0) === mIdx;
+          const dir = isActive ? (q.sort === 'value_asc' ? 'asc' : 'desc') : '';
+          th.append(
+            makeSortBtn(label, isActive, dir, () => {
+              const next: AnalysisSortOrder =
+                isActive && q.sort !== 'value_asc' ? 'value_asc' : 'value_desc';
+              this.d.onSortChange?.(next, mIdx);
+            }),
+          );
+        } else {
+          th.textContent = label;
+        }
+        headerRow.append(th);
+      });
     }
     head.append(headerRow);
+    if (subHeaderRow) head.append(subHeaderRow);
     table.append(head);
 
+    const search = this.pivotSearch.trim().toLocaleLowerCase();
+    const filteredRows = search
+      ? result.rows.filter((row) =>
+          row.keys.some((k) => (k || localize('ui.common.empty')).toLocaleLowerCase().includes(search)),
+        )
+      : result.rows;
+    if (search) {
+      setText(
+        'analysisTableSummary',
+        localize('ui.pivotView.filteredRowsCount', {
+          shown: formatCountNumber(filteredRows.length),
+          total: formatCountNumber(result.rows.length),
+        }),
+      );
+    } else {
+      setText(
+        'analysisTableSummary',
+        localize('ui.pivotView.categoriesRecords', {
+          count: formatCountNumber(result.rows.length),
+          formatCountNumber: formatCountNumber(result.included),
+        }),
+      );
+    }
+
+    const visible = filteredRows.slice(0, rowLimit);
+    // Precompute per-metric maxAbs strictly from exact rational numbers for conditional styling
+    const metricMaxAbs = measures.map((_, mIdx) => {
+      let maxAbs = 0;
+      if (this.pivotStyle === 'bars' || this.pivotStyle === 'heat') {
+        for (const row of visible) {
+          if (withColumns) {
+            for (let j = 0; j < result.columnKeys.length; j++) {
+              const v = chartNumber(metricCell(result, row, j, mIdx));
+              if (v !== null && Number.isFinite(v)) maxAbs = Math.max(maxAbs, Math.abs(v));
+            }
+          }
+          const tv = chartNumber(metricCell(result, row, 0, mIdx, true));
+          if (tv !== null && Number.isFinite(tv)) maxAbs = Math.max(maxAbs, Math.abs(tv));
+        }
+      }
+      return maxAbs;
+    });
+
     const body = document.createElement('tbody');
-    const visible = result.rows.slice(0, rowLimit);
     const addValue = (
       tr: HTMLTableRowElement,
       cell: AnalysisCell,
       keys: readonly string[],
       colKey: string,
       clickable: boolean,
+      metricIdx: number,
+      allowStyle: boolean,
     ): void => {
       const td = document.createElement('td');
       td.className = 'analysis-number';
       td.title = comparisonTitle(cell);
+      if (allowStyle && this.pivotStyle !== 'none') {
+        const num = chartNumber(cell);
+        if (num !== null && Number.isFinite(num)) {
+          const maxAbs = metricMaxAbs[metricIdx] ?? 0;
+          if (this.pivotStyle === 'bars' && maxAbs > 0) {
+            const pct = Math.max(2, Math.min(100, (Math.abs(num) / maxAbs) * 100));
+            td.classList.add('has-data-bar');
+            if (num < 0) td.classList.add('is-neg');
+            td.style.setProperty('--bar-pct', `${pct.toFixed(1)}%`);
+          } else if (this.pivotStyle === 'heat' && maxAbs > 0) {
+            const alpha = Math.max(0.06, Math.min(0.42, (Math.abs(num) / maxAbs) * 0.42));
+            td.classList.add('has-heat-cell');
+            if (num < 0) td.classList.add('is-neg');
+            td.style.setProperty('--heat-alpha', alpha.toFixed(3));
+          } else if (this.pivotStyle === 'sign') {
+            if (num > 0) td.classList.add('is-pos-val');
+            else if (num < 0) td.classList.add('is-neg-val');
+          }
+        }
+      }
       if (clickable && cell.exact !== '') {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -530,18 +759,19 @@ export class AnalysisPivotView {
       const keys = q.rows.length ? row.keys : [localize('ui.common.all')];
       for (const k of keys) {
         const td = document.createElement('td');
+        td.className = 'analysis-dim-col';
         td.textContent = k || localize('ui.common.empty');
         tr.append(td);
       }
       if (withColumns) {
         result.columnKeys.forEach((colKey, j) => {
           measures.forEach((_, k) => {
-            addValue(tr, metricCell(result, row, j, k), row.keys, colKey, true);
+            addValue(tr, metricCell(result, row, j, k), row.keys, colKey, true, k, true);
           });
         });
       }
       measures.forEach((_, k) => {
-        addValue(tr, metricCell(result, row, 0, k, true), row.keys, '', !withColumns);
+        addValue(tr, metricCell(result, row, 0, k, true), row.keys, '', !withColumns, k, true);
       });
       body.append(tr);
     }
@@ -551,34 +781,165 @@ export class AnalysisPivotView {
     const footer = document.createElement('tr');
     for (let i = 0; i < dimCount; i++) {
       const td = document.createElement('td');
+      td.className = 'analysis-dim-col';
       td.textContent = i === 0 ? localize('ui.pivotView.totalAmount') : '';
       footer.append(td);
     }
     if (withColumns) {
       result.columnKeys.forEach((_, j) => {
         measures.forEach((_, k) => {
-          addValue(footer, metricCell(result, null, j, k), [], '', false);
+          addValue(footer, metricCell(result, null, j, k), [], '', false, k, false);
         });
       });
     }
     measures.forEach((_, k) => {
-      addValue(footer, metricCell(result, null, 0, k, true), [], '', false);
+      addValue(footer, metricCell(result, null, 0, k, true), [], '', false, k, false);
     });
     foot.append(footer);
     table.append(foot);
 
-    if (result.rows.length > rowLimit) {
+    if (filteredRows.length > rowLimit) {
       const extra = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.colSpan = headers.length;
+      cell.colSpan = totalCols;
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'analysis-quiet-button';
-      button.textContent = localize('ui.pivotView.continueDisplayingThereStillRows', { formatCountNumber: formatCountNumber(result.rows.length - rowLimit) });
-      button.onclick = (): void => this.renderPivot(Math.min(result.rows.length, rowLimit + 150));
+      button.textContent = localize('ui.pivotView.continueDisplayingThereStillRows', {
+        formatCountNumber: formatCountNumber(filteredRows.length - rowLimit),
+      });
+      button.onclick = (): void => this.renderPivot(Math.min(filteredRows.length, rowLimit + 150));
       cell.append(button);
       extra.append(cell);
       body.append(extra);
+    }
+  }
+
+  async copyPivotTable(): Promise<void> {
+    const table = byId('analysisPivotTable');
+    if (!table) return;
+    const rows: string[][] = [];
+    for (const tr of table.querySelectorAll('tr')) {
+      const cells = [...tr.querySelectorAll('th, td')].map((el) =>
+        (el.textContent || '').replace(/[\t\r\n]+/g, ' ').trim(),
+      );
+      if (cells.length) rows.push(cells);
+    }
+    if (!rows.length) return;
+    const tsv = rows.map((r) => r.join('\t')).join('\n');
+    const clip = browserClipboard();
+    if (!clip) {
+      this.d.toast(localize('ui.pivotView.tableCopied'), 'info');
+      return;
+    }
+    try {
+      await clip.writeText(tsv);
+      this.d.toast(localize('ui.pivotView.tableCopied'), 'success');
+    } catch (err: unknown) {
+      this.d.toast(errorMessage(err), 'error');
+    }
+  }
+
+  private chartStyleOptions(): ChartRenderOptions {
+    const labelsEl = byId('analysisChartLabelsToggle');
+    const showLabels = labelsEl instanceof HTMLInputElement && labelsEl.checked;
+    const refModeEl = byId('analysisChartRefMode');
+    const refValEl = byId('analysisChartRefValue');
+    const rawRef = refModeEl instanceof HTMLSelectElement ? refModeEl.value : '';
+    let referenceLine: ChartReferenceLine | null = null;
+    if (rawRef === 'mean' || rawRef === 'median' || rawRef === 'fixed') {
+      referenceLine = {
+        mode: rawRef,
+        ...(rawRef === 'fixed' && refValEl instanceof HTMLInputElement
+          ? { value: refValEl.value.trim() }
+          : {}),
+      };
+    }
+    return { showLabels, referenceLine };
+  }
+
+  private renderChartPicker(q: EditableAnalysisQuery, result: AnalysisResult, activeMode: ChartMode): void {
+    const host = byId('analysisChartPicker');
+    if (!host) return;
+    const select = requireSelect('analysisChartSelect');
+    const optionTitles = new Map<string, string>();
+    for (const opt of select.options) {
+      optionTitles.set(opt.value, opt.textContent || opt.value);
+    }
+    const recs = recommendCharts(q, result);
+    host.replaceChildren();
+    for (const rec of recs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `analysis-chart-pick-btn${rec.mode === activeMode ? ' is-active' : ''}${rec.recommended ? ' is-recommended' : ''}`;
+      btn.disabled = !rec.supported && rec.mode !== activeMode;
+      const name = optionTitles.get(rec.mode) ?? rec.mode;
+      btn.title = rec.recommended
+        ? `${name} (${localize('ui.charts.recommended')})`
+        : name;
+      btn.setAttribute('aria-label', btn.title);
+      btn.setAttribute('aria-pressed', String(rec.mode === activeMode));
+      btn.innerHTML = `${icon(`chart-${rec.mode}`, 'icon icon-small')}${rec.recommended ? '<span class="analysis-rec-dot" aria-hidden="true"></span>' : ''}`;
+      btn.onclick = (): void => {
+        select.value = rec.mode;
+        this.setChartMode();
+      };
+      host.append(btn);
+    }
+  }
+
+  private renderChartDrillBar(q: EditableAnalysisQuery, result: AnalysisResult): void {
+    const bar = byId('analysisChartDrillBar');
+    if (!bar) return;
+    if (q.rows.length < 2 || result.tree) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    bar.hidden = false;
+    bar.replaceChildren();
+
+    const tag = document.createElement('span');
+    tag.className = 'analysis-drill-bar-tag';
+    tag.textContent = `${localize('ui.pivotView.drillIntoLevel')}:`;
+    bar.append(tag);
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `analysis-crumb-btn${this.chartDrillPath.length === 0 ? ' is-current' : ''}`;
+    allBtn.textContent = localize('ui.pivotView.drillBreadcrumbAll');
+    allBtn.onclick = (): void => {
+      if (this.chartDrillPath.length) {
+        this.chartDrillPath = [];
+        this.renderChart();
+      }
+    };
+    bar.append(allBtn);
+
+    this.chartDrillPath.forEach((seg, idx) => {
+      const sep = document.createElement('span');
+      sep.className = 'analysis-crumb-sep';
+      sep.textContent = '›';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `analysis-crumb-btn${idx === this.chartDrillPath.length - 1 ? ' is-current' : ''}`;
+      btn.textContent = seg || localize('ui.common.empty');
+      btn.onclick = (): void => {
+        this.chartDrillPath = this.chartDrillPath.slice(0, idx + 1);
+        this.renderChart();
+      };
+      bar.append(sep, btn);
+    });
+
+    if (this.chartDrillPath.length > 0) {
+      const detailBtn = document.createElement('button');
+      detailBtn.type = 'button';
+      detailBtn.className = 'analysis-quiet-button analysis-crumb-detail';
+      detailBtn.textContent = localize('ui.pivotView.viewSourceDetails');
+      detailBtn.onclick = (): void => {
+        void this.drill(this.chartDrillPath, '', 0, false);
+      };
+      bar.append(detailBtn);
     }
   }
 
@@ -593,12 +954,16 @@ export class AnalysisPivotView {
     const job = state.jobID;
     const metricSelect = requireSelect('analysisChartMetric');
     const chartSelect = requireSelect('analysisChartSelect');
+    const measures = effectiveMetrics(q);
     const metric = Math.max(
       0,
-      Math.min(effectiveMetrics(q).length - 1, Number(metricSelect.value) || 0),
+      Math.min(measures.length - 1, Number(metricSelect.value) || 0),
     );
     const rawMode = chartSelect.value;
     const mode: ChartMode = isChartMode(rawMode) ? rawMode : 'bar';
+    this.renderChartPicker(q, result, mode);
+    this.renderChartDrillBar(q, result);
+
     const current = (): boolean =>
       state.opened &&
       state.tab === 'pivot' &&
@@ -619,16 +984,33 @@ export class AnalysisPivotView {
     (this.d.revalidateChartExport ?? revalidateChartExport)();
     requestAnimationFrame(() => {
       if (!current()) return;
-      const projected = projectMetric(result, metric);
+      const metricNames = measures.map((m) => this.resultMetricCaption(m));
+      const drillPath = [...this.chartDrillPath];
+      const chartPlot = projectChartResult(result, mode, metric, metricNames, drillPath);
+      const styleOptions = this.chartStyleOptions();
       const canvas = requireCanvas('analysisChart');
-      (this.d.drawChart ?? drawChart)(canvas, projected, mode, (keys, colKey) => {
-        void this.drill(keys, colKey, 0, Boolean(q.columns.length));
-      });
+      (this.d.drawChart ?? drawChart)(
+        canvas,
+        chartPlot,
+        mode,
+        (keys, colKey) => {
+          const fullKeys =
+            this.chartDrillPath.length > 0 ? [...this.chartDrillPath, ...keys] : [...keys];
+          if (!result.tree && q.rows.length >= 2 && this.chartDrillPath.length < q.rows.length - 1 && fullKeys.length > this.chartDrillPath.length) {
+            this.chartDrillPath = fullKeys.slice(0, this.chartDrillPath.length + 1);
+            this.renderChart();
+            return;
+          }
+          void this.drill(fullKeys, colKey, 0, Boolean(q.columns.length));
+        },
+        styleOptions,
+      );
       state.chartCapture = {
         current,
         snapshot: { book, query: q, result, job, sourceFields: state.activeResultFields },
         canvas,
-        projected,
+        projected: chartPlot,
+        view: { drillPath, metricNames },
         mode,
         metric,
       };
@@ -650,6 +1032,7 @@ export class AnalysisPivotView {
         c.metric,
         c.snapshot.query.title || localize('ui.common.p'),
         c.current,
+        c.view,
       );
     }
   }

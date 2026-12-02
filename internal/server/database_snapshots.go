@@ -168,12 +168,19 @@ func (a *App) openDatabaseSnapshot(ctx context.Context, path, key string) (*work
 		return nil, err
 	}
 	a.archiveMu.Lock()
-	if a.archiveView != archive || !a.installWorkbook(wb, expected, true) {
+	ok, waitOld := false, (func())(nil)
+	if a.archiveView == archive {
+		ok, waitOld = a.detachAndInstallWorkbook(wb, expected, true)
+	}
+	if !ok {
 		a.archiveMu.Unlock()
 		return nil, i18n.Error("service.databaseSnapshots.workbookSwitched")
 	}
 	view, job := a.detachArchiveLocked()
 	a.archiveMu.Unlock()
+	if waitOld != nil {
+		waitOld()
+	}
 	finishClosedArchive(view, job)
 	a.recordRecent(wb)
 	return wb, nil

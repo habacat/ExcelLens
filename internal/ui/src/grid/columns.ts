@@ -20,6 +20,7 @@ export interface ColumnControllerOptions {
   readonly colLimit: () => number;
   readonly relayoutGrid: () => void;
   readonly selectCellByAddress: (ref: string, visualIndex: number) => void;
+  readonly applySelectionClasses?: () => void;
   readonly hideCellMenu: () => void;
   readonly closeColumnsMenu?: () => void;
   readonly selectionStats: () => { clear(): void } | null | undefined;
@@ -41,6 +42,7 @@ export class ColumnController {
   private readonly colLimit: () => number;
   private readonly relayoutGrid: () => void;
   private readonly selectCellByAddress: (ref: string, visualIndex: number) => void;
+  private readonly applySelectionClasses?: () => void;
   private readonly hideCellMenu: () => void;
   private readonly closeColumnsMenu?: () => void;
   private readonly selectionStats: () => { clear(): void } | null | undefined;
@@ -67,6 +69,7 @@ export class ColumnController {
     this.colLimit = options.colLimit;
     this.relayoutGrid = options.relayoutGrid;
     this.selectCellByAddress = options.selectCellByAddress;
+    this.applySelectionClasses = options.applySelectionClasses;
     this.hideCellMenu = options.hideCellMenu;
     this.closeColumnsMenu = options.closeColumnsMenu;
     this.selectionStats = options.selectionStats;
@@ -150,6 +153,7 @@ export class ColumnController {
         localize('ui.columns.column', { spanLabel: this.spanLabel(span), end: span.end - span.start + 1 });
     }
     this.selectionStats()?.clear();
+    this.applySelectionClasses?.();
     this.paintSelection();
   }
 

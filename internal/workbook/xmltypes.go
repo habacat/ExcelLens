@@ -15,14 +15,25 @@ type workbookSheetXML struct {
 }
 
 type workbookXML struct {
-	Date1904  string `xml:"workbookPr>date1904,attr"`
-	BookViews struct {
-		Views []struct {
-			ActiveTab int `xml:"activeTab,attr"`
-		} `xml:"workbookView"`
-	} `xml:"bookViews"`
-	Sheets    []workbookSheetXML `xml:"sheets>sheet"`
+	Date1904  string
+	Sheets    []workbookSheetXML
 	ActiveTab int
+}
+
+func parseBoundedAttrInt(s string) int {
+	const maxAttrInt = 1_000_000_000
+	v := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			break
+		}
+		d := int(c - '0')
+		if v > (maxAttrInt-d)/10 {
+			return maxAttrInt
+		}
+		v = v*10 + d
+	}
+	return v
 }
 
 func (w *workbookXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
@@ -46,14 +57,7 @@ func (w *workbookXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 			case "workbookView":
 				for _, a := range t.Attr {
 					if a.Name.Local == "activeTab" {
-						v := 0
-						for _, c := range a.Value {
-							if c < '0' || c > '9' {
-								break
-							}
-							v = v*10 + int(c-'0')
-						}
-						w.ActiveTab = v
+						w.ActiveTab = parseBoundedAttrInt(a.Value)
 					}
 				}
 			case "sheet":
@@ -179,12 +183,7 @@ type xmlRow struct {
 func (r *xmlRow) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	for _, a := range start.Attr {
 		if a.Name.Local == "r" {
-			for _, c := range a.Value {
-				if c < '0' || c > '9' {
-					break
-				}
-				r.Number = r.Number*10 + int(c-'0')
-			}
+			r.Number = parseBoundedAttrInt(a.Value)
 		}
 	}
 	for {
@@ -243,14 +242,7 @@ func (c *xmlCell) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			c.Type = a.Value
 		case "s":
 			c.StyleDefined = true
-			v := 0
-			for _, ch := range a.Value {
-				if ch < '0' || ch > '9' {
-					break
-				}
-				v = v*10 + int(ch-'0')
-			}
-			c.Style = v
+			c.Style = parseBoundedAttrInt(a.Value)
 		}
 	}
 	for {

@@ -49,9 +49,22 @@ func (a *App) handleSearchStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var idx *workbook.SheetIndex
+	var diskCached *persistedSearch
+	// Acquire cacheMu before App.mu (global lock order) and keep disk I/O
+	// outside App.mu so cache maintenance cannot ABBA deadlock with search start.
+	a.cacheMu.RLock()
+	if req.Scope == "current" {
+		idx = wb.GetCachedIndex(meta.Path)
+	}
+	if !req.Full {
+		if cached, err := loadSearchCache(wb, meta.Name, req.Query, req.Mode, req.Scope); err == nil {
+			diskCached = cached
+		}
+	}
+	a.cacheMu.RUnlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &SearchJob{
-		Full: req.Full, Ticket: randomID(), ID: randomID(), Sheet: meta.Name, Query: req.Query, Mode: req.Mode, Scope: req.Scope,
+		Full: req.Full, Ticket: randomTicket(), ID: randomID(), Sheet: meta.Name, Query: req.Query, Mode: req.Mode, Scope: req.Scope,
 		Status: "running", Stage: "stage.task.readyToSearch", Started: time.Now(), cancel: cancel, ctx: ctx, done: make(chan struct{}),
 	}
 	a.mu.Lock()
@@ -83,40 +96,33 @@ func (a *App) handleSearchStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// A completed search is also cached on disk across application restarts.
-	if !req.Full {
-		if cached, err := loadSearchCache(wb, meta.Name, req.Query, req.Mode, req.Scope); err == nil {
-			if !pruneSearchJobsLocked(a.searchJobs, formats.QueryTaskHistory) {
-				a.mu.Unlock()
-				cancel()
-				writeMessage(w, http.StatusTooManyRequests, "service.searchHttp.recoveringSearchTaskTryAgain")
-				return
-			}
-			close(job.done)
-			a.retainSubmitted(job.ID, job.done)
-			job.Status = "done"
-			job.Stage = "stage.task.loadFromLocalCache"
-			job.Progress = 100
-			job.Matches = cached.Matches
-			job.Truncated = cached.Truncated
-			a.searchJobs[job.ID] = job
+	if diskCached != nil {
+		if !pruneSearchJobsLocked(a.searchJobs, formats.QueryTaskHistory) {
 			a.mu.Unlock()
 			cancel()
-			writeJSON(w, map[string]any{"jobId": job.ID, "cached": true, "reused": false})
+			writeMessage(w, http.StatusTooManyRequests, "service.searchHttp.recoveringSearchTaskTryAgain")
 			return
 		}
+		close(job.done)
+		a.retainSubmitted(job.ID, job.done)
+		job.Status = "done"
+		job.Stage = "stage.task.loadFromLocalCache"
+		job.Progress = 100
+		job.Matches = diskCached.Matches
+		job.Truncated = diskCached.Truncated
+		a.searchJobs[job.ID] = job
+		a.mu.Unlock()
+		cancel()
+		writeJSON(w, map[string]any{"jobId": job.ID, "cached": true, "reused": false})
+		return
 	}
 	// Check persistent query results before requiring a worksheet index: a user
 	// can reopen prior search results without loading that Sheet's XML again.
-	if req.Scope == "current" {
-		a.cacheMu.RLock()
-		idx = wb.GetCachedIndex(meta.Path)
-		a.cacheMu.RUnlock()
-		if idx == nil {
-			a.mu.Unlock()
-			cancel()
-			writeMessage(w, http.StatusConflict, "service.searchHttp.openSheetFirstBeforePerforming")
-			return
-		}
+	if req.Scope == "current" && idx == nil {
+		a.mu.Unlock()
+		cancel()
+		writeMessage(w, http.StatusConflict, "service.searchHttp.openSheetFirstBeforePerforming")
+		return
 	}
 	if !pruneSearchJobsLocked(a.searchJobs, formats.QueryTaskHistory) {
 		a.mu.Unlock()
@@ -155,10 +161,6 @@ func (a *App) runSearch(wb *workbook.Workbook, current workbook.SheetMeta, curre
 				job.mu.Unlock()
 			}
 		}
-		// The quick search cache also supplies the recent search list.
-		if !job.Full {
-			_ = saveSearchCache(wb, job)
-		}
 		close(job.done)
 	}()
 	releaseScan, admissionErr := a.backgroundQuery(job.ctx)
@@ -172,6 +174,13 @@ func (a *App) runSearch(wb *workbook.Workbook, current workbook.SheetMeta, curre
 	defer releaseScan()
 	a.cacheMu.RLock()
 	defer a.cacheMu.RUnlock()
+	// Save the quick search cache while cacheMu.RLock() is still held so
+	// concurrent cache clear cannot race with writing into wb.CacheDir/search.
+	defer func() {
+		if !job.Full {
+			_ = saveSearchCache(wb, job)
+		}
+	}()
 	if job.Full {
 		a.runFullSearch(wb, job)
 		return

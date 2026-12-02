@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -19,6 +20,7 @@ const Version = 1
 const TreeVersion = 2
 const ComparisonVersion = 3
 const TextMappingVersion = 4
+const BIQueryVersion = 5
 const MaxFields = analysis.MaxSourceFields
 
 type Field struct {
@@ -43,17 +45,22 @@ type Origin struct {
 }
 
 type Group struct {
-	Rows        []string          `json:"rows"`
-	Columns     []string          `json:"columns"`
-	Value       string            `json:"value"`
-	Aggregate   string            `json:"aggregate"`
-	Metrics     []analysis.Metric `json:"metrics"`
-	Sort        string            `json:"sort"`
-	Top         int               `json:"top"`
-	Precision   int               `json:"precision"`
-	Chart       string            `json:"chart"`
-	ChartMetric int               `json:"chartMetric"`
-	Layout      string            `json:"layout,omitempty"`
+	FilterLogic      string            `json:"filterLogic,omitempty"`
+	Having           []analysis.Filter `json:"having,omitempty"`
+	DashboardFilters []analysis.Filter `json:"dashboardFilters,omitempty"`
+	SortMetric       int               `json:"sortMetric,omitempty"`
+	ColumnSort       string            `json:"columnSort,omitempty"`
+	Rows             []string          `json:"rows"`
+	Columns          []string          `json:"columns"`
+	Value            string            `json:"value"`
+	Aggregate        string            `json:"aggregate"`
+	Metrics          []analysis.Metric `json:"metrics"`
+	Sort             string            `json:"sort"`
+	Top              int               `json:"top"`
+	Precision        int               `json:"precision"`
+	Chart            string            `json:"chart"`
+	ChartMetric      int               `json:"chartMetric"`
+	Layout           string            `json:"layout,omitempty"`
 }
 
 type Export struct {
@@ -89,12 +96,15 @@ func StepsFromQuery(q analysis.Query, format string) []Step {
 		value := filter
 		steps = append(steps, Step{Kind: "filter", Filter: &value})
 	}
-	group := &Group{Rows: append([]string{}, q.Rows...), Columns: append([]string{}, q.Columns...), Value: q.Value, Aggregate: q.Aggregate, Metrics: append([]analysis.Metric{}, q.Metrics...), Sort: q.Sort, Top: q.Top, Precision: q.Precision, Chart: q.Chart, ChartMetric: q.ChartMetric, Layout: q.Layout}
+	group := &Group{Rows: append([]string{}, q.Rows...), Columns: append([]string{}, q.Columns...), Value: q.Value, Aggregate: q.Aggregate, Metrics: append([]analysis.Metric{}, q.Metrics...), FilterLogic: q.FilterLogic, Having: slices.Clone(q.Having), DashboardFilters: slices.Clone(q.DashboardFilters), SortMetric: q.SortMetric, ColumnSort: q.ColumnSort, Sort: q.Sort, Top: q.Top, Precision: q.Precision, Chart: q.Chart, ChartMetric: q.ChartMetric, Layout: q.Layout}
 	steps = append(steps, Step{Kind: "group", Group: group}, Step{Kind: "export", Export: &Export{Format: format}})
 	return steps
 }
 
 func VersionForQuery(q analysis.Query) int {
+	if analysis.QueryUsesV7(q) {
+		return BIQueryVersion
+	}
 	if analysis.HasTextMappings(q) {
 		return TextMappingVersion
 	}
@@ -111,7 +121,7 @@ func VersionForQuery(q analysis.Query) int {
 // secondary metrics. Derived IDs retain their explicitly declared semantics.
 func (recipe Recipe) Query(source string, header int, mapping map[string]string) (analysis.Query, Export, error) {
 	q := analysis.Query{Source: source, HeaderRow: header, Rows: []string{}, Columns: []string{}, Metrics: []analysis.Metric{}, Filters: []analysis.Filter{}, Transforms: []analysis.Transform{}}
-	if recipe.Version < Version || recipe.Version > TextMappingVersion || len(recipe.Fields) > MaxFields || len(recipe.Steps) < 2 || len(recipe.Steps) > 18 {
+	if recipe.Version < Version || recipe.Version > BIQueryVersion || len(recipe.Fields) > MaxFields || len(recipe.Steps) < 2 || len(recipe.Steps) > 22 {
 		return q, Export{}, errors.New("分析方案版本或步骤数量无效")
 	}
 	if !ValidName(recipe.Name) || len(recipe.Origin.Name) > 2048 || len(recipe.Origin.Source) > 512 || len(recipe.Origin.Fingerprint) > 128 || len(recipe.Origin.Format) > 32 {
@@ -160,6 +170,14 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 		}
 		return nil
 	}
+	rebind := func(expr string) (string, error) {
+		return analysis.RebindExpr(expr, func(id string) (string, error) {
+			if err := check(id); err != nil {
+				return "", err
+			}
+			return remap(id), nil
+		})
+	}
 	phase, groups, exports := 0, 0, 0
 	var output Export
 	for _, step := range recipe.Steps {
@@ -191,6 +209,13 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 			if references[value.ID] {
 				return q, output, errors.New("派生字段重复")
 			}
+			if value.Op == "expr" {
+				arg, err := rebind(value.Arg)
+				if err != nil {
+					return q, output, err
+				}
+				value.Arg = arg
+			}
 			references[value.ID] = true
 			value.Source = remap(value.Source)
 			q.Transforms = append(q.Transforms, value)
@@ -219,6 +244,15 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 				return q, output, errors.New("层级透视分析方案要求步骤版本2")
 			}
 			q.Layout = group.Layout
+			q.FilterLogic, q.Having = group.FilterLogic, slices.Clone(group.Having)
+			q.SortMetric, q.ColumnSort = group.SortMetric, group.ColumnSort
+			for _, f := range group.DashboardFilters {
+				if err := check(f.Field); err != nil {
+					return q, output, err
+				}
+				f.Field = remap(f.Field)
+				q.DashboardFilters = append(q.DashboardFilters, f)
+			}
 			for _, id := range append(append([]string{}, group.Rows...), group.Columns...) {
 				if id == "" {
 					return q, output, errors.New("分组维度缺少明确字段")
@@ -240,6 +274,13 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 				if err := check(metric.Field); err != nil {
 					return q, output, err
 				}
+				if metric.Aggregate == "formula" {
+					formula, err := rebind(metric.Formula)
+					if err != nil {
+						return q, output, err
+					}
+					metric.Formula = formula
+				}
 				metric.Field = remap(metric.Field)
 				q.Metrics = append(q.Metrics, metric)
 			}
@@ -259,6 +300,9 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 	}
 	if groups != 1 || exports != 1 || header < 1 || len(source) == 0 {
 		return q, output, errors.New("分析方案分组、导出或来源设置不完整")
+	}
+	if analysis.QueryUsesV7(q) != (recipe.Version == BIQueryVersion) {
+		return q, output, errors.New("高级分析方案的步骤版本与计算定义不一致")
 	}
 	if recipe.Version == TreeVersion && q.Layout != "tree" {
 		return q, output, errors.New("分析方案步骤版本2需要明确的层级透视布局")

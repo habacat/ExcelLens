@@ -72,35 +72,45 @@ type backgroundOwner struct {
 }
 
 func (a *App) handleBackground(w http.ResponseWriter, r *http.Request) {
-	// Workbook requests and background management use the same maintenance lock.
-	if r.Method == http.MethodGet {
-		a.cacheResetMu.RLock()
-		defer a.cacheResetMu.RUnlock()
-	} else {
-		a.cacheResetMu.Lock()
-		defer a.cacheResetMu.Unlock()
-	}
-	a.sessionGate.Lock()
-	defer a.sessionGate.Unlock()
-	if a.restoreState.pending() {
-		writeMessage(w, 503, "service.background.completeRestorationProcessFirst")
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		methodNotAllowed(w)
 		return
 	}
+	// Decode the request body before acquiring global maintenance/session locks
+	// so a slow client cannot stall unrelated tabs.
+	var cmd struct{ Action, Session, ID, Kind string }
 	if r.Method == http.MethodPost {
-		var cmd struct{ Action, Session, ID, Kind string }
-		if err := decodeAnalysis(r, &cmd); err != nil {
+		if err := decodeControlRequest(w, r, 16<<10, &cmd); err != nil {
 			writeMessage(w, 400, "service.background.invalidBackendTaskParameters")
 			return
 		}
-		if err := a.manageBackground(cmd.Action, cmd.Session, cmd.Kind, cmd.ID, r.Header.Get("X-ExcelLens-Session")); err != nil {
+	}
+	// Workbook requests and background management use the same maintenance lock.
+	if r.Method == http.MethodPost {
+		a.cacheResetMu.Lock()
+		a.sessionGate.Lock()
+		if a.restoreState.pending() {
+			a.sessionGate.Unlock()
+			a.cacheResetMu.Unlock()
+			writeMessage(w, 503, "service.background.completeRestorationProcessFirst")
+			return
+		}
+		err := a.manageBackground(cmd.Action, cmd.Session, cmd.Kind, cmd.ID, r.Header.Get("X-ExcelLens-Session"))
+		a.sessionGate.Unlock()
+		a.cacheResetMu.Unlock()
+		if err != nil {
 			writeFailure(w, 409, err)
 			return
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 		return
 	}
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
+	a.cacheResetMu.RLock()
+	a.sessionGate.Lock()
+	if a.restoreState.pending() {
+		a.sessionGate.Unlock()
+		a.cacheResetMu.RUnlock()
+		writeMessage(w, 503, "service.background.completeRestorationProcessFirst")
 		return
 	}
 	var items []backgroundItem
@@ -112,6 +122,8 @@ func (a *App) handleBackground(w http.ResponseWriter, r *http.Request) {
 			sessions = append(sessions, map[string]string{"session": o.id, "file": name})
 		}
 	}
+	a.sessionGate.Unlock()
+	a.cacheResetMu.RUnlock()
 	slices.SortFunc(items, func(a, b backgroundItem) int { return b.Created.Compare(a.Created) })
 	for i := range items {
 		items[i].Stage = responseLocale(w).Stage(items[i].Stage)

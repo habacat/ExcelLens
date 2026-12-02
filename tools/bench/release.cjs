@@ -81,7 +81,7 @@ async function withService(label,work){
     report.host.browser=(await h.page.call('Browser.getVersion')).product;
     await work(h,m);assert.deepEqual(errors,[]);save();
   }finally{
-    await m.close();
+    try{await m.close();}catch{}
     try{await h.close();}
     catch(error){if(!['EPERM','EBUSY','ENOTEMPTY'].includes(error.code))throw error;report.cleanup.push({scenario:label,code:error.code,temporaryProfile:path.basename(h.storage)});save();}
   }
@@ -228,7 +228,7 @@ async function lifecycle(){
       for(let i=0;i<Math.min(batch,cycles-round);i++){const p=await newPage(h);await open(p,file,501);pages.push({p,id:await p.evaluate('ExcelLensSession.id')});}
       for(const {p,id} of pages){
         await p.call('Page.close');
-        await waitFor(async()=>{try{await h.page.api('/api/background',{action:'release',session:id});return true;}catch(e){if(!String(e).includes('先关闭'))throw e;return false;}},'detached workbook');
+        await waitFor(async()=>{try{await h.page.api('/api/background',{action:'release',session:id});return true;}catch(e){const text=String(e);if(!text.includes('service.background.closeTabFirstCancelOr')&&!text.includes('先关闭'))throw e;return false;}},'detached workbook');
       }
       points.push({round:Math.min(cycles,round+batch),...(await m.sample()).current});report.lifecycle.roundsCompleted=points.at(-1).round;save();
     }

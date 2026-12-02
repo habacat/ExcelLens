@@ -237,7 +237,7 @@ export class DatabaseEvidence {
       link.href = url;
       link.download = `ExcelLens-snapshot-${key}.json`;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
       status.textContent = localize('ui.databaseEvidence.collectionListExported');
     } catch (err: unknown) {
       if (!controller.signal.aborted) status.textContent = errorMessage(err);

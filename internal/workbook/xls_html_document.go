@@ -207,7 +207,7 @@ func readStyledHTMLTables(src io.Reader, target int, emit func([]string) error, 
 			body = true
 		}
 		if t.kind == 's' && t.name == "style" && metadata != nil && target < 0 {
-			css, e := h.until("</style>", maxMetadataPart)
+			css, e := h.readRaw("style", maxMetadataPart, true)
 			if e != nil {
 				return nil, e
 			}

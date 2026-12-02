@@ -14,6 +14,7 @@ import type {
 } from '../contracts/workbook.ts';
 import { escapeHtml } from '../core/display-format.ts';
 import { conditionalColor, conditionalValue, conditionalVisual } from './conditional.ts';
+import { sanitizeFontName } from './display-font.ts';
 import type { MergeCopyAnchor } from './merges.ts';
 import { richTextHtml } from './richtext.ts';
 
@@ -226,7 +227,7 @@ export function styleOfCell(
       if (safe) parts.push(`border-${side}:${safe}`);
     }
   }
-  const font = (fontOverride || source?.fontName || '').replace(/["'<>;\\\r\n]/g, '').slice(0, 80);
+  const font = sanitizeFontName(fontOverride || source?.fontName || '').slice(0, 80);
   if (font) parts.push(`font-family:"${font}"`);
   if (
     cell?.type === 's' ||

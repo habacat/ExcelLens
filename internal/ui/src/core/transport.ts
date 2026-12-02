@@ -113,53 +113,64 @@ export function createTransport(deps: TransportDependencies = {}): TransportServ
     activity: ActivityHandle | null | undefined,
     fmtBytes: (value: unknown) => string,
   ): Promise<WorkbookStatusResponse> {
-    return new Promise<WorkbookStatusResponse>((resolve, reject) => {
-      activity?.stage(localize('ui.transport.readingFile'), 0, 28);
-      const form = new FormData();
-      form.append('file', file, file.name);
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/open');
-      xhr.setRequestHeader('X-ExcelLens-Token', token);
-      xhr.setRequestHeader(languageHeader, interfaceLocale());
-      deps.session?.apply(new Headers()).forEach((value, name) => xhr.setRequestHeader(name, value));
-      xhr.upload.onprogress = (event: ProgressEvent): void => {
-        if (event.lengthComputable) {
-          activity?.report(
-            event.loaded,
-            event.total,
-            '',
-            `${fmtBytes(event.loaded)} / ${fmtBytes(event.total)}`,
-          );
-        }
-      };
-      xhr.upload.onload = (): void => {
-        activity?.stage(localize('ui.transport.parsingFile'), 28, 60);
-      };
-      xhr.onload = (): void => {
-        let data: unknown;
-        try {
-          data = JSON.parse(xhr.responseText);
-        } catch {
-          // Surface malformed output as an open failure.
-        }
-        if (xhr.status >= 200 && xhr.status < 300 && data !== undefined) {
-          try {
-            resolve(decodeOpenResult(data));
-          } catch (error: unknown) {
-            reject(error instanceof Error ? error : new Error(localize('ui.transport.invalidOpenResponse')));
+    const startUpload = (): Promise<WorkbookStatusResponse> =>
+      new Promise<WorkbookStatusResponse>((resolve, reject) => {
+        activity?.stage(localize('ui.transport.readingFile'), 0, 28);
+        const form = new FormData();
+        form.append('file', file, file.name);
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/open');
+        xhr.setRequestHeader('X-ExcelLens-Token', token);
+        xhr.setRequestHeader(languageHeader, interfaceLocale());
+        deps.session?.apply(new Headers()).forEach((value, name) => xhr.setRequestHeader(name, value));
+        xhr.upload.onprogress = (event: ProgressEvent): void => {
+          if (event.lengthComputable) {
+            activity?.report(
+              event.loaded,
+              event.total,
+              '',
+              `${fmtBytes(event.loaded)} / ${fmtBytes(event.total)}`,
+            );
           }
-        } else {
-          const msg =
-            isRecord(data) && typeof data.error === 'string' && data.error
-              ? data.error
-              : localize('ui.transport.unableOpenFileHttp', { status: xhr.status });
-          reject(new Error(msg));
-        }
-      };
-      xhr.onerror = (): void => reject(new Error(localize('ui.transport.failedReadLocalFileSelect')));
-      xhr.onabort = (): void => reject(new Error(localize('ui.transport.readingCanceled')));
-      xhr.send(form);
-    });
+        };
+        xhr.upload.onload = (): void => {
+          activity?.stage(localize('ui.transport.parsingFile'), 28, 60);
+        };
+        xhr.onload = (): void => {
+          if (
+            typeof xhr.getResponseHeader === 'function' &&
+            xhr.getResponseHeader('X-ExcelLens-Recovery') === 'required'
+          ) {
+            window.location.replace(window.location.pathname);
+          }
+          let data: unknown;
+          try {
+            data = JSON.parse(xhr.responseText);
+          } catch {
+            // Surface malformed output as an open failure.
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && data !== undefined) {
+            try {
+              resolve(decodeOpenResult(data));
+            } catch (error: unknown) {
+              reject(error instanceof Error ? error : new Error(localize('ui.transport.invalidOpenResponse')));
+            }
+          } else {
+            const msg =
+              isRecord(data) && typeof data.error === 'string' && data.error
+                ? data.error
+                : localize('ui.transport.unableOpenFileHttp', { status: xhr.status });
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = (): void => reject(new Error(localize('ui.transport.failedReadLocalFileSelect')));
+        xhr.onabort = (): void => reject(new Error(localize('ui.transport.readingCanceled')));
+        xhr.send(form);
+      });
+    if (deps.session && !deps.session.id) {
+      return deps.session.ready.then(startUpload);
+    }
+    return startUpload();
   }
 
   return Object.freeze({ api, post, upload });

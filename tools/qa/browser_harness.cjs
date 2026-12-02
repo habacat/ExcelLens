@@ -22,8 +22,11 @@ async function launch({errors=[],duration='8m',exe=process.env.QA_UIPROBE||path.
   const stop = async child => {
     if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise(resolve => {
-      child.once('exit', resolve);
-      child.kill();
+      const done = () => { clearTimeout(hardKill); clearTimeout(giveUp); resolve(); };
+      const hardKill = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000);
+      const giveUp = setTimeout(done, 8000);
+      child.once('exit', done);
+      try { child.kill(); } catch { done(); }
     });
   };
   async function close() {

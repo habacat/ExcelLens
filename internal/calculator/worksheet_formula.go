@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 
 	"excellens/internal/formats"
 )
@@ -277,7 +278,7 @@ func (f WorksheetFormula) evaluate(ctx context.Context, resolve FormulaResolver,
 	if f.root == nil {
 		return FormulaValue{}, ErrWorksheetPending
 	}
-	e := formulaEval{ctx: ctx, resolve: resolve, cache: map[string]RangeValue{}, date1904: date1904FromContext(ctx), worksheet: true}
+	e := formulaEval{ctx: ctx, resolve: resolve, cache: map[string]RangeValue{}, now: time.Now(), date1904: date1904FromContext(ctx), worksheet: true}
 	v, err := e.eval(f.root)
 	if err == nil && v.Kind == "range" && v.Range.Rows == 1 && v.Range.Cols == 1 {
 		v, err = valueAt(&e, v, 0)

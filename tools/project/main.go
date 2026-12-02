@@ -137,7 +137,8 @@ func run(args []string) error {
 		{"offline vendored dependency resolution", func() error { return quietCommand(goExe, env, "list", "-deps", "./...") }},
 		{"Go tests", func() error { return command(goExe, env, "test", "-count=1", "./...") }},
 		{"Go vet", func() error { return command(goExe, env, "vet", "./...") }},
-		{"Frontend TypeScript typecheck, lint, architecture, bundle and tests", func() error { return checkFrontend(files, env) }},
+		{"Frontend TypeScript typecheck, lint, architecture, bundle and tests", func() error { return checkFrontend(goExe, files, env) }},
+		{"third-party license notices", func() error { return quietCommand(goExe, env, "run", "./tools/notices", "-check") }},
 		{"generated function catalog", func() error {
 			cmd := exec.Command(goExe, "run", "./tools/formulacatalog")
 			cmd.Env = env
@@ -199,21 +200,28 @@ func sourceFiles() ([]string, error) {
 			return nil, err
 		}
 	}
-	for _, name := range []string{"README.md", "AGENTS.md", "CONTRIBUTING.md", "NOTICE.md"} {
-		files = append(files, name)
-	}
+	files = append(files, "README.md", "AGENTS.md", "CONTRIBUTING.md", "NOTICE.md", "SECURITY.md")
 	return files, nil
 }
 
 func commandEnv(race bool) []string {
-	overrides := map[string]string{"GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off", "GOFLAGS": "-mod=vendor", "CGO_ENABLED": "0"}
+	overrides := map[string]string{
+		"GOTOOLCHAIN": "local",
+		"GOPROXY":     "off",
+		"GOSUMDB":     "off",
+		"GOFLAGS":     "-mod=vendor",
+		"GOWORK":      "off",
+		"CGO_ENABLED": "0",
+		"GOOS":        runtime.GOOS,
+		"GOARCH":      runtime.GOARCH,
+	}
 	if race {
 		overrides["CGO_ENABLED"] = "1"
 	}
 	var env []string
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if _, replace := overrides[strings.ToUpper(key)]; !replace && !strings.EqualFold(key, "GOOS") && !strings.EqualFold(key, "GOARCH") {
+		if _, replace := overrides[strings.ToUpper(key)]; !replace {
 			env = append(env, item)
 		}
 	}
@@ -275,7 +283,10 @@ func audit(files []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		if !bytes.Equal(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), formatted) {
+		if bytes.Contains(data, []byte("\r\n")) {
+			return fmt.Errorf("%s uses CRLF line endings; normalize to LF (go run ./tools/project fmt)", name)
+		}
+		if !bytes.Equal(data, formatted) {
 			return fmt.Errorf("%s needs gofmt; run go run ./tools/project fmt", name)
 		}
 		if err := checkPackageImports(name, data); err != nil {
@@ -333,7 +344,7 @@ func checkReleaseFiles() error {
 	}
 	for _, template := range files {
 		name := strings.ReplaceAll(template, "{version}", buildinfo.Version)
-		if name == releaseNotes || strings.HasPrefix(name, "docs/user/") && strings.HasSuffix(name, ".md") {
+		if name == "README.md" || name == releaseNotes || strings.HasPrefix(name, "docs/user/") && strings.HasSuffix(name, ".md") {
 			if err := checkLinks(name, seen); err != nil {
 				return err
 			}
@@ -356,8 +367,8 @@ func checkReleaseFiles() error {
 	return nil
 }
 
-func checkFrontend(files, env []string) error {
-	if err := command(filepath.Join(runtime.GOROOT(), "bin", "go"), env, "run", "./tools/httpcontract", "-check"); err != nil {
+func checkFrontend(goExe string, files, env []string) error {
+	if err := command(goExe, env, "run", "./tools/httpcontract", "-check"); err != nil {
 		return err
 	}
 

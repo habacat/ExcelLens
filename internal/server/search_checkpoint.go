@@ -24,9 +24,15 @@ import (
 // This is independent of disposable completed-search caches and source caches.
 const searchCheckpointDriver = "source-search"
 
-func searchCheckpointSemantics(format string) uint32 {
-	if format == "xlsx" {
-		return 3 // Includes the displayed values of elapsed-time number formats.
+func searchCheckpointSemantics(format, mode string) uint32 {
+	switch format {
+	case "xlsx":
+		return 4 // Date/currency display, XML row parsing and advanced numeric comparisons.
+	case "xls", "xls-html", "xlsb":
+		return 2 // Native cell interpretation or displayed values have changed.
+	}
+	if mode == "advanced" {
+		return 2 // Strict decimal predicate literals.
 	}
 	return 1
 }
@@ -107,7 +113,7 @@ func searchTaskDefinition(wb *workbook.Workbook, req searchRequest) (checkpoint.
 	if len(spec.Sheets) == 0 {
 		return checkpoint.Definition{}, checkpoint.ErrBinding
 	}
-	semantics := searchCheckpointSemantics(wb.Format)
+	semantics := searchCheckpointSemantics(wb.Format, req.Mode)
 	stampData, err := json.Marshal([]any{semantics, wb.Fingerprint, wb.Format, wb.Date1904, wb.SourceInfo, spec.Sheets})
 	if err != nil {
 		return checkpoint.Definition{}, err
@@ -172,7 +178,7 @@ func (a *App) queueCheckpointSearch(w http.ResponseWriter, r *http.Request, wb *
 	run := &taskCheckpointRun{store: store, lease: lease, release: release}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := lease.Snapshot()
-	job := &SearchJob{Full: req.Full, Ticket: randomID(), ID: randomID(), TaskID: m.ID, Sheet: req.Sheet, Query: req.Query, Mode: req.Mode, Scope: req.Scope,
+	job := &SearchJob{Full: req.Full, Ticket: randomTicket(), ID: randomID(), TaskID: m.ID, Sheet: req.Sheet, Query: req.Query, Mode: req.Mode, Scope: req.Scope,
 		Status: "running", Stage: "stage.task.readyToSearch", Started: time.Now(), ctx: ctx, cancel: cancel, done: make(chan struct{}), checkpoint: run}
 	a.mu.Lock()
 	if a.wb != wb || a.maintenance || r.Context().Err() != nil {
@@ -204,7 +210,7 @@ func (a *App) queueCheckpointSearch(w http.ResponseWriter, r *http.Request, wb *
 
 func searchCheckpointSpecFor(m checkpoint.Manifest) (searchCheckpointSpec, error) {
 	var spec searchCheckpointSpec
-	if m.Definition.Kind != "query" || m.Definition.Driver != searchCheckpointDriver || len(m.Definition.Sources) != 1 || m.Definition.Semantics != searchCheckpointSemantics(m.Definition.Sources[0].Format) || decodeSavedConfig(m.Definition.Payload, &spec) != nil || ((spec.Full && spec.Limit != 0) || (!spec.Full && spec.Limit != formats.CheckpointSearchHits)) || len(spec.Sheets) == 0 {
+	if m.Definition.Kind != "query" || m.Definition.Driver != searchCheckpointDriver || len(m.Definition.Sources) != 1 || decodeSavedConfig(m.Definition.Payload, &spec) != nil || m.Definition.Semantics != searchCheckpointSemantics(m.Definition.Sources[0].Format, spec.Mode) || ((spec.Full && spec.Limit != 0) || (!spec.Full && spec.Limit != formats.CheckpointSearchHits)) || len(spec.Sheets) == 0 {
 		return spec, checkpoint.ErrBinding
 	}
 	return spec, nil

@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"html"
 	"io/fs"
 	"path"
 	"strconv"
@@ -35,7 +36,7 @@ func IndexLocalized(token string, ribbon bool, cacheEpoch uint64, locale i18n.Lo
 	if err != nil {
 		return nil, err
 	}
-	return page.render("__APP_TOKEN__", token,
+	return page.render("__APP_TOKEN__", html.EscapeString(token),
 		"__RIBBON_LAYOUT__", strconv.FormatBool(ribbon), "__CACHE_EPOCH__", strconv.FormatUint(cacheEpoch, 10)), nil
 }
 

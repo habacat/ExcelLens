@@ -33,13 +33,16 @@ func (a *App) handleSearchHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"items": []SearchHistoryItem{}})
 		return
 	}
+	a.cacheMu.RLock()
 	dir := filepath.Join(wb.CacheDir, "search")
 	files, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
+		a.cacheMu.RUnlock()
 		writeJSON(w, map[string]any{"items": []SearchHistoryItem{}})
 		return
 	}
 	if err != nil {
+		a.cacheMu.RUnlock()
 		writeFailure(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -76,5 +79,6 @@ func (a *App) handleSearchHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, SearchHistoryItem{Sheet: c.Sheet, Query: c.Query, Mode: c.Mode, Scope: c.Scope, Hits: len(c.Matches), Truncated: c.Truncated, Updated: entry.mod})
 	}
+	a.cacheMu.RUnlock()
 	writeJSON(w, map[string]any{"items": out})
 }

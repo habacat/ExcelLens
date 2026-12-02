@@ -5,15 +5,21 @@ package filelock
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 )
 
 func Lock(file *os.File) error {
 	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	runtime.KeepAlive(file)
 	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 		return ErrBusy
 	}
 	return err
 }
 
-func Unlock(file *os.File) error { return syscall.Flock(int(file.Fd()), syscall.LOCK_UN) }
+func Unlock(file *os.File) error {
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	runtime.KeepAlive(file)
+	return err
+}

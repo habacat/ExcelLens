@@ -614,6 +614,7 @@ test('old animation frames cannot draw a new metric with an old projection or en
     const exported = h.exports[0];
     assert.ok(exported);
     assert.ok(exported.kind === 'analysis');
+    assert.equal(exported.expectedResult, paintedResult, 'export must bind the exact projection on the canvas');
     assert.equal(exported.metric, '完成时金额 · 求和');
     assert.equal(exported.query.source, 'wb:原表');
     assert.equal(exported.current(), true);

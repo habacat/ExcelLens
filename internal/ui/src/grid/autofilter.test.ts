@@ -125,3 +125,21 @@ test('large worksheets can use the header sort without discarding predicates', a
     h.restore();
   }
 });
+
+test('pressing Enter on a button inside the autofilter dropdown does not hijack into apply', async () => {
+  const h = setup(['a', 'b'], false);
+  try {
+    await h.dropdown.open(1, h.anchor);
+    const moreBtn = document.getElementById('autoFilterMore');
+    assert.ok(moreBtn instanceof HTMLButtonElement);
+    moreBtn.focus();
+    const ev = Object.assign(new Event('keydown', { cancelable: true, bubbles: true }), {
+      key: 'Enter',
+    });
+    document.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, false);
+    assert.equal(h.applied, 0);
+  } finally {
+    h.restore();
+  }
+});

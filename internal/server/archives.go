@@ -211,10 +211,19 @@ func (a *App) runArchiveOpen(ctx context.Context, view *archiveView, id int, job
 			}
 		} else {
 			progress(0, 0, "stage.task.identifyingMemberFilesReadingWorkbook")
+			var releasePin func()
 			if member.Incomplete {
+				a.cacheMu.RLock()
 				wb, err = workbook.OpenTextFragment(path)
+				if err == nil {
+					releasePin = a.pinWorkbooks(wb)
+				}
+				a.cacheMu.RUnlock()
 			} else {
-				wb, err = workbook.OpenWorkbook(path)
+				wb, releasePin, err = a.openPinnedWorkbook(path)
+			}
+			if releasePin != nil {
+				defer releasePin()
 			}
 			if err == nil {
 				st, e := os.Stat(path)
@@ -228,6 +237,7 @@ func (a *App) runArchiveOpen(ctx context.Context, view *archiveView, id int, job
 	if err == nil {
 		err = ctx.Err()
 	}
+	var waitOld func()
 	if err == nil {
 		a.archiveMu.Lock()
 		if a.archiveView != view || a.archiveTask != job {
@@ -240,12 +250,15 @@ func (a *App) runArchiveOpen(ctx context.Context, view *archiveView, id int, job
 			wb.SetDisplayName(filepath.Base(member.Name))
 			decorateArchiveWorkbook(wb, view, member)
 			wb.ArchiveOrigin = &workbook.ArchiveOrigin{Path: view.rootPath, Name: view.rootName, Member: member.Name, MemberID: id, Chain: append([]archiveHop(nil), view.chain...), Partial: member.Incomplete}
-			a.replaceWorkbook(wb)
+			_, waitOld = a.detachAndInstallWorkbook(wb, nil, false)
 			status := openedWorkbook(wb, wb.DisplayName, fileSize)
 			status.Archive = summarizeArchive(view)
 			result = status
 		}
 		a.archiveMu.Unlock()
+		if waitOld != nil {
+			waitOld()
+		}
 		if err == nil && nested != nil {
 			_ = view.file.Close()
 		}
@@ -362,10 +375,19 @@ func (a *App) reopenArchiveRecent(ctx context.Context, item recentEntry) (*workb
 		return nil, err
 	}
 	var wb *workbook.Workbook
+	var releasePin func()
 	if m.Incomplete {
+		a.cacheMu.RLock()
 		wb, err = workbook.OpenTextFragment(path)
+		if err == nil {
+			releasePin = a.pinWorkbooks(wb)
+		}
+		a.cacheMu.RUnlock()
 	} else {
-		wb, err = workbook.OpenWorkbook(path)
+		wb, releasePin, err = a.openPinnedWorkbook(path)
+	}
+	if releasePin != nil {
+		defer releasePin()
 	}
 	if err != nil {
 		return nil, i18n.Wrap("service.archives.failedReadCompressedPackageMember", err)
@@ -376,9 +398,12 @@ func (a *App) reopenArchiveRecent(ctx context.Context, item recentEntry) (*workb
 	a.archiveMu.Lock()
 	old, job := a.detachArchiveLocked()
 	a.archiveView = view
-	a.replaceWorkbook(wb)
+	_, waitOld := a.detachAndInstallWorkbook(wb, nil, false)
 	a.archiveMu.Unlock()
 	view = nil
+	if waitOld != nil {
+		waitOld()
+	}
 	finishClosedArchive(old, job)
 	return wb, nil
 }

@@ -162,8 +162,13 @@ export type AnalysisTransformOp =
   | 'upper'
   | 'lower'
   | 'year'
+  | 'quarter'
   | 'month'
   | 'yearmonth'
+  | 'week'
+  | 'day'
+  | 'weekday'
+  | 'hour'
   | 'number'
   | 'text'
   | 'abs'
@@ -173,6 +178,11 @@ export type AnalysisTransformOp =
   | 'suffix'
   | 'replace'
   | 'length'
+  | 'split'
+  | 'substr'
+  | 'coalesce'
+  | 'bucket'
+  | 'expr'
   | 'map_text'
   | 'date'
   | 'time'
@@ -187,15 +197,37 @@ export interface AnalysisTransform {
   mapping?: readonly TextMapping[];
 }
 
-export type AnalysisAggregateKind = 'count' | 'sum' | 'average' | 'min' | 'max' | 'distinct';
+export type AnalysisAggregateKind =
+  | 'count'
+  | 'sum'
+  | 'average'
+  | 'min'
+  | 'max'
+  | 'distinct'
+  | 'median'
+  | 'p25'
+  | 'p75'
+  | 'p90'
+  | 'p95'
+  | 'stddev'
+  | 'formula';
 
 export type ComparisonMode =
   | ''
   | 'percent_grand'
   | 'percent_row'
   | 'percent_column'
+  | 'percent_parent'
   | 'running_total'
-  | 'running_percent';
+  | 'running_percent'
+  | 'rank'
+  | 'rank_asc'
+  | 'dense_rank'
+  | 'diff_prev'
+  | 'pct_change_prev'
+  | 'yoy_diff'
+  | 'yoy_pct'
+  | 'moving_avg';
 
 export type ComparisonAxis = '' | 'rows' | 'columns';
 
@@ -203,8 +235,10 @@ export interface AnalysisMetric {
   field?: string;
   aggregate: AnalysisAggregateKind;
   name?: string;
+  formula?: string;
   comparison?: ComparisonMode;
   comparisonAxis?: ComparisonAxis;
+  comparisonWindow?: number;
 }
 
 export type AnalysisSortOrder = '' | 'value_desc' | 'value_asc' | 'label_asc' | 'label_desc';
@@ -220,8 +254,13 @@ export interface AnalysisQuery {
   aggregate: AnalysisAggregateKind;
   metrics?: AnalysisMetric[];
   filters?: AnalysisFilter[];
+  dashboardFilters?: AnalysisFilter[];
+  filterLogic?: '' | 'and' | 'or';
+  having?: AnalysisFilter[];
   transforms?: AnalysisTransform[];
   sort?: AnalysisSortOrder;
+  sortMetric?: number;
+  columnSort?: AnalysisSortOrder;
   top?: number;
   precision?: number;
   chart?: string;
@@ -239,6 +278,8 @@ export interface ComparedValue {
     | 'empty'
     | 'empty_denominator'
     | 'zero_denominator'
+    | 'no_previous'
+    | 'not_applicable'
     | 'missing'
     | 'only_right'
     | 'only_left'
@@ -364,11 +405,41 @@ export interface AnalysisSheetMeta {
   readonly sourceName?: string;
 }
 
+export interface DashboardRefLine {
+  mode: '' | 'mean' | 'median' | 'fixed';
+  value?: string;
+  label?: string;
+}
+
+export interface DashboardWidgetConfig {
+  reportId: string;
+  colSpan?: number;
+  viewMode?: '' | 'chart' | 'table' | 'kpi';
+  chartType?: string;
+  showLabels?: boolean;
+  referenceLine?: DashboardRefLine | null;
+}
+
+export interface DashboardSlicerConfig {
+  id: string;
+  label: string;
+  source?: string;
+  field: string;
+  mode?: '' | 'in' | 'range' | 'search';
+}
+
+export interface DashboardConfig {
+  widgets?: DashboardWidgetConfig[];
+  slicers?: DashboardSlicerConfig[];
+  linkage?: boolean;
+}
+
 /** @httpResponse AnalysisWorkspaceResponse */
 export interface AnalysisWorkspaceResponse {
   readonly sheets: readonly AnalysisSheetSummary[];
   readonly reports: readonly AnalysisReport[];
   readonly dashboardOrder: readonly string[] | null;
+  readonly dashboardConfig?: DashboardConfig | null;
   readonly sourceSheets: readonly AnalysisSheetMeta[];
   readonly workbook: string;
   readonly fingerprint: string;
@@ -531,6 +602,11 @@ export interface RecipeOrigin {
 }
 
 export interface RecipeGroup {
+  readonly filterLogic?: '' | 'and' | 'or';
+  readonly having?: readonly AnalysisFilter[];
+  readonly dashboardFilters?: readonly AnalysisFilter[];
+  readonly sortMetric?: number;
+  readonly columnSort?: AnalysisSortOrder;
   readonly rows: readonly string[];
   readonly columns: readonly string[];
   readonly value: string;

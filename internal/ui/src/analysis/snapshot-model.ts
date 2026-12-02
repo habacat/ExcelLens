@@ -78,7 +78,7 @@ function validateCell(c: unknown): void {
   if (c.comparison !== undefined && c.comparison !== null) {
     if (
       !isPlainRecord(c.comparison) ||
-      !['', 'empty', 'empty_denominator', 'zero_denominator'].includes(
+      !['', 'empty', 'empty_denominator', 'zero_denominator', 'no_previous', 'not_applicable'].includes(
         typeof c.comparison.status === 'string' ? c.comparison.status : '',
       ) ||
       typeof c.comparison.exact !== 'string' ||

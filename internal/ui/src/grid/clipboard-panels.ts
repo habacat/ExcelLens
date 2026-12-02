@@ -7,6 +7,7 @@ import type { ClipboardLimits } from '../contracts/formats.ts';
 import type { ClipboardPayload } from '../contracts/workbook.ts';
 import { errorMessage } from '../core/display-format.ts';
 import {
+  browserClipboard,
   requireButton,
   requireDialog,
   requireEl,
@@ -380,10 +381,11 @@ export class PasteSpecialController {
     const serial = this.serial;
     const intent = ++this.textIntent;
     try {
-      if (typeof navigator.clipboard.readText !== 'function') {
+      const clipboard = browserClipboard();
+      if (typeof clipboard?.readText !== 'function') {
         throw new Error(localize('ui.clipboardPanels.browserDoesNotSupportClipboard'));
       }
-      const text = await navigator.clipboard.readText();
+      const text = await clipboard.readText();
       if (serial !== this.serial || intent !== this.textIntent || !this.dialog.open) return;
       requireTextArea('pasteSpecialText').value = text;
       this.preview();

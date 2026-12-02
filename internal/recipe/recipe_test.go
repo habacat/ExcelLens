@@ -164,3 +164,26 @@ func TestRecordCountRecipeDoesNotManufactureAnUnusedFieldBinding(t *testing.T) {
 		t.Fatal("recipe name is not bounded by Unicode code points")
 	}
 }
+
+func TestBIRecipeRebindsOnlyFieldTokensAndRetainsConditions(t *testing.T) {
+	r, q := fixture()
+	q.FilterLogic = "or"
+	q.DashboardFilters = []analysis.Filter{{Field: "C1", Op: "eq", Value: "A"}}
+	q.Having = []analysis.Filter{{Field: "M1", Op: "gt", Value: "0"}}
+	q.SortMetric, q.ColumnSort = 1, "value_asc"
+	q.Transforms = append(q.Transforms, analysis.Transform{ID: "D_label", Name: "标签", Op: "expr", Arg: "CONCAT('[C1]', [C1])"})
+	q.Metrics[1] = analysis.Metric{Aggregate: "formula", Formula: "SUM([C2]) / COUNT([C1])"}
+	r.Version, r.Steps = VersionForQuery(q), StepsFromQuery(q, "xlsx")
+	got, _, err := r.Query("wb:new", 1, map[string]string{"C1": "C3", "C2": "C1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Metrics[1].Formula != "SUM([C1]) / COUNT([C3])" || got.Transforms[3].Arg != "CONCAT('[C1]', [C3])" ||
+		got.FilterLogic != "or" || !reflect.DeepEqual(got.Having, q.Having) || got.DashboardFilters[0].Field != "C3" || got.SortMetric != 1 || got.ColumnSort != "value_asc" {
+		t.Fatalf("replayed query differs: %+v", got)
+	}
+	r.Version = TextMappingVersion
+	if _, _, err := r.Query("wb:new", 1, map[string]string{"C1": "C3", "C2": "C1"}); err == nil {
+		t.Fatal("BI recipe silently downgraded")
+	}
+}

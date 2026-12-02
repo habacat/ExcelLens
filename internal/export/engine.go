@@ -16,7 +16,6 @@ import (
 	"io"
 	"iter"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -382,8 +381,49 @@ func safeTabularValue(c workbook.CellData, opts Options) string {
 	return value
 }
 func isNumeric(s string) bool {
-	_, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	return (err == nil || errors.Is(err, strconv.ErrRange)) && s != ""
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+	}
+	digits := 0
+	dot := false
+	for i < len(s) {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			i++
+			continue
+		}
+		if c == '.' && !dot {
+			dot = true
+			i++
+			continue
+		}
+		break
+	}
+	if digits == 0 {
+		return false
+	}
+	if i == len(s) {
+		return true
+	}
+	if s[i] != 'e' && s[i] != 'E' {
+		return false
+	}
+	i++
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	expDigits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		expDigits++
+		i++
+	}
+	return expDigits > 0 && i == len(s)
 }
 
 func writeSeparated(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s Selection, opts Options, report Tick) error {

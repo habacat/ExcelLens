@@ -46,14 +46,20 @@ func logicFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 			return BoolValue(false), nil
 		}
 		_, err := e.get(n.args[0].ref)
-		if e.ctx.Err() != nil {
-			return FormulaValue{}, e.ctx.Err()
+		if isNonExcelFault(e.ctx, err) {
+			if e.ctx.Err() != nil {
+				return FormulaValue{}, e.ctx.Err()
+			}
+			return FormulaValue{}, err
 		}
 		return BoolValue(err == nil), nil
 	case "ISNUMBER", "ISTEXT", "ISBLANK", "ISERROR", "ISLOGICAL", "ISNONTEXT", "TYPE":
 		value, err := e.eval(n.args[0])
-		if e.ctx.Err() != nil {
-			return FormulaValue{}, e.ctx.Err()
+		if isNonExcelFault(e.ctx, err) {
+			if e.ctx.Err() != nil {
+				return FormulaValue{}, e.ctx.Err()
+			}
+			return FormulaValue{}, err
 		}
 		if n.op == "ISERROR" {
 			return BoolValue(err != nil), nil
@@ -132,8 +138,11 @@ func logicFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 	case "IFNA", "ISNA", "ISERR", "ERROR.TYPE":
 		v, err := e.eval(n.args[0])
 		na := err != nil && strings.HasPrefix(err.Error(), "#N/A")
-		if e.ctx.Err() != nil {
-			return FormulaValue{}, e.ctx.Err()
+		if isNonExcelFault(e.ctx, err) {
+			if e.ctx.Err() != nil {
+				return FormulaValue{}, e.ctx.Err()
+			}
+			return FormulaValue{}, err
 		}
 		if n.op == "IFNA" {
 			if na {

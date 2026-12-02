@@ -20,6 +20,7 @@ import (
 	"excellens/internal/formats"
 
 	bolt "go.etcd.io/bbolt"
+	bbolterrors "go.etcd.io/bbolt/errors"
 )
 
 type Value struct {
@@ -110,9 +111,9 @@ func rowKey(row int) []byte  { return binary.BigEndian.AppendUint32(nil, uint32(
 
 func isDamagedBoltError(err error) bool {
 	return errors.Is(err, errIncomplete) ||
-		errors.Is(err, bolt.ErrInvalid) ||
-		errors.Is(err, bolt.ErrChecksum) ||
-		errors.Is(err, bolt.ErrVersionMismatch) ||
+		errors.Is(err, bbolterrors.ErrInvalid) ||
+		errors.Is(err, bbolterrors.ErrChecksum) ||
+		errors.Is(err, bbolterrors.ErrVersionMismatch) ||
 		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF)
 }

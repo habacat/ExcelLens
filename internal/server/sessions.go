@@ -326,16 +326,27 @@ func (a *App) routeSessions(defaultRoutes http.Handler) http.Handler {
 			writeMessage(w, http.StatusConflict, "service.sessions.allCacheClearedReturnHomepage")
 			return
 		}
-		id := r.Header.Get("X-ExcelLens-Session")
-		// <img> and download anchors cannot set custom headers. Those two
-		// endpoints require their existing unguessable media/download tickets.
-		ticket := id == "" && (r.URL.Path == "/api/image/content" || r.URL.Path == "/api/export/download" || r.URL.Path == "/api/search/export")
-		if ticket {
+		if r.URL.Path == "/api/edits/download" {
+			// Edit artifact downloads authenticate via HMAC ticket on the root app
+			// and never route through or allocate per-tab browser sessions.
+			defaultRoutes.ServeHTTP(w, r)
+			return
+		}
+		ticketRoute := isTicketDownloadRoute(r.URL.Path)
+		hasAppToken := tokensEqual(r.Header.Get("X-ExcelLens-Token"), a.token)
+		id := ""
+		if !ticketRoute || hasAppToken {
+			id = r.Header.Get("X-ExcelLens-Session")
+		}
+		// <img> and download anchors cannot set custom headers. Those endpoints
+		// require their existing unguessable media/download tickets and must
+		// never allocate new browser sessions.
+		if ticketRoute && id == "" {
 			id = r.URL.Query().Get("session")
 		}
 		page := r.Header.Get("X-ExcelLens-Page")
 		control := strings.HasPrefix(r.URL.Path, "/api/session/")
-		access := sessionAccess{page: page, existingOnly: ticket || page != ""}
+		access := sessionAccess{page: page, existingOnly: ticketRoute || page != ""}
 		if control {
 			if r.Method != http.MethodPost {
 				methodNotAllowed(w)

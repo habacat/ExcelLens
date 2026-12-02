@@ -139,7 +139,12 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 	// Small sheets retain the lower-overhead synchronous path.
 	linkStart := int64(-1)
 	layout := SourceLayout{DefaultRow: 20, DefaultCol: defaultColumnPixels(8, w.normalDigitWidth()), digitWidth: w.normalDigitWidth(), catalogue: new(worksheetCatalogueSeed)}
-	rows, anchors, dimension, maxRow, maxCol, scanErr := scanAndSpoolWorksheetHint(rc, tmp, int64(entry.UncompressedSize64), cancel, progress, w.Shared, &linkStart, &layout)
+	limitedRC := &limitFailReader{
+		r:         rc,
+		remaining: maxSheetXMLSize,
+		err:       fmt.Errorf("工作表解压后超过 %d GB 安全上限", maxSheetXMLSize>>30),
+	}
+	rows, anchors, dimension, maxRow, maxCol, scanErr := scanAndSpoolWorksheetHint(limitedRC, tmp, int64(entry.UncompressedSize64), cancel, progress, w.Shared, &linkStart, &layout)
 	if scanErr != nil {
 		_ = rc.Close()
 		_ = tmp.Close()
@@ -229,6 +234,29 @@ func scanAndSpoolWorksheetHint(rc io.Reader, dst io.Writer, size int64, cancel <
 		return nil, nil, "", 0, 0, fmt.Errorf("工作表解压与 CRC 校验失败：%w", copyErr)
 	}
 	return rows, anchors, dimension, maxRow, maxCol, nil
+}
+
+type limitFailReader struct {
+	r         io.Reader
+	remaining int64
+	err       error
+}
+
+func (l *limitFailReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, l.err
+		}
+		return 0, err
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
 }
 
 func replaceFile(src, dst string) error {

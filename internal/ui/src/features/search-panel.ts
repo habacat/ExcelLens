@@ -103,6 +103,7 @@ export class SearchPanel {
   private pageAbort: AbortController | null = null;
   private pages: SearchPagesState | null = null;
   private syntaxSeq = 0;
+  private fieldSeq = 0;
   private syntaxTimer: ReturnType<typeof setTimeout> | undefined;
   private renderedCount = 0;
   private renderedData: SearchRenderData | null = null;
@@ -161,6 +162,12 @@ export class SearchPanel {
     this.s.searchCache.clear();
     this.s.searchHitMap.clear();
     ++this.syntaxSeq;
+    ++this.fieldSeq;
+    const fieldsHost = byId('searchAdvancedFields');
+    if (fieldsHost) {
+      delete fieldsHost.dataset.sheet;
+      fieldsHost.replaceChildren();
+    }
     this.s.searchSession = null;
     this.s.searchActivity?.end();
     ++this.s.searchRequestID;
@@ -410,16 +417,18 @@ export class SearchPanel {
     const host = byId('searchAdvancedFields');
     if (!host) return;
     const sheet = this.s.sheet;
-    if (!sheet || host.dataset.sheet === sheet) return;
-    host.dataset.sheet = sheet;
+    const cacheKey = sheet ? `${this.s.workbookKey}:${this.s.sheetEpoch}:${sheet}` : '';
+    if (!sheet || host.dataset.sheet === cacheKey) return;
+    host.dataset.sheet = cacheKey;
     host.replaceChildren();
+    const seq = ++this.fieldSeq;
     try {
       const data = await this.api(
         `/api/analysis/fields?${new URLSearchParams({ source: `wb:${sheet}`, headerRow: '1' }).toString()}`,
         undefined,
         decodeAnalysisFieldsResponse,
       );
-      if (host.dataset.sheet !== sheet) return;
+      if (seq !== this.fieldSeq || host.dataset.sheet !== cacheKey) return;
       const fragment = document.createDocumentFragment();
       for (const f of data.fields.slice(0, 96)) {
         const btn = document.createElement('button');
@@ -431,7 +440,10 @@ export class SearchPanel {
       }
       host.append(fragment);
     } catch {
-      host.replaceChildren();
+      if (seq === this.fieldSeq && host.dataset.sheet === cacheKey) {
+        delete host.dataset.sheet;
+        host.replaceChildren();
+      }
     }
   }
 

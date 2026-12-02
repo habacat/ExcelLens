@@ -16,8 +16,17 @@ export const COMPARISON_MODES: readonly (readonly [ComparisonMode, string])[] = 
   ['percent_grand', localize('ui.comparisons.totalPercentageRange')] as const,
   ['percent_row', localize('ui.comparisons.totalOccupiedRows')] as const,
   ['percent_column', localize('ui.comparisons.columnTotal')] as const,
+  ['percent_parent', localize('ui.comparisons.percentParent')] as const,
   ['running_total', localize('ui.comparisons.cumulative')] as const,
   ['running_percent', localize('ui.comparisons.cumulativeProportion')] as const,
+  ['rank', localize('ui.comparisons.rank')] as const,
+  ['rank_asc', localize('ui.comparisons.rankAsc')] as const,
+  ['dense_rank', localize('ui.comparisons.denseRank')] as const,
+  ['diff_prev', localize('ui.comparisons.diffPrev')] as const,
+  ['pct_change_prev', localize('ui.comparisons.pctChangePrev')] as const,
+  ['yoy_diff', localize('ui.comparisons.yoyDiff')] as const,
+  ['yoy_pct', localize('ui.comparisons.yoyPct')] as const,
+  ['moving_avg', localize('ui.comparisons.movingAvg', { window: 3 })] as const,
 ]);
 
 const MODE_LABELS = new Map<string, string>(COMPARISON_MODES);
@@ -25,6 +34,8 @@ const STATE_LABELS = new Map<string, string>([
   ['empty', localize('ui.comparisons.noValidValues')],
   ['empty_denominator', localize('ui.comparisons.denominatorNoValidValue')],
   ['zero_denominator', localize('ui.comparisons.denominator')],
+  ['no_previous', localize('ui.comparisons.noPrevious')],
+  ['not_applicable', localize('ui.comparisons.notApplicable')],
 ]);
 
 export interface ComparisonCellLike {
@@ -39,6 +50,24 @@ export function isRunningComparison(
   return metric?.comparison === 'running_total' || metric?.comparison === 'running_percent';
 }
 
+export function isAxisComparison(
+  metric: Pick<AnalysisMetric, 'comparison'> | null | undefined,
+): boolean {
+  const mode = metric?.comparison;
+  return (
+    mode === 'running_total' ||
+    mode === 'running_percent' ||
+    mode === 'rank' ||
+    mode === 'rank_asc' ||
+    mode === 'dense_rank' ||
+    mode === 'diff_prev' ||
+    mode === 'pct_change_prev' ||
+    mode === 'yoy_diff' ||
+    mode === 'yoy_pct' ||
+    mode === 'moving_avg'
+  );
+}
+
 export function selectedComparisonCell(
   cell: AnalysisCell | ComparisonCellLike | null | undefined,
 ): ComparedValue | ComparisonCellLike {
@@ -46,13 +75,20 @@ export function selectedComparisonCell(
 }
 
 export function comparisonLabel(
-  metric: Pick<AnalysisMetric, 'comparison' | 'comparisonAxis'> | null | undefined,
+  metric: Pick<AnalysisMetric, 'comparison' | 'comparisonAxis' | 'comparisonWindow'> | null | undefined,
 ): string {
   if (!metric?.comparison) return '';
-  const base = MODE_LABELS.get(metric.comparison) ?? localize('ui.comparisons.unknownComparisonMethod');
-  return isRunningComparison(metric)
-    ? `${metric.comparisonAxis === 'columns' ? localize('ui.comparisons.alongColumns') : localize('ui.comparisons.moveAlong')}${base}`
-    : base;
+  const base =
+    metric.comparison === 'moving_avg'
+      ? localize('ui.comparisons.movingAvg', { window: metric.comparisonWindow || 3 })
+      : (MODE_LABELS.get(metric.comparison) ?? localize('ui.comparisons.unknownComparisonMethod'));
+  if (isRunningComparison(metric)) {
+    return `${metric.comparisonAxis === 'columns' ? localize('ui.comparisons.alongColumns') : localize('ui.comparisons.moveAlong')}${base}`;
+  }
+  if (isAxisComparison(metric) && metric.comparisonAxis === 'columns') {
+    return `${localize('ui.comparisons.alongColumns')}${base}`;
+  }
+  return base;
 }
 
 export function comparisonTitle(
@@ -104,7 +140,9 @@ export function comparisonScope(
     metrics.some(
       (metric) =>
         Boolean(metric.comparison) &&
-        ['average', 'distinct', 'min', 'max'].includes(metric.aggregate),
+        ['average', 'distinct', 'min', 'max', 'median', 'p25', 'p75', 'p90', 'p95', 'stddev', 'formula'].includes(
+          metric.aggregate,
+        ),
     )
   ) {
     notes.push(localize('ui.comparisons.averageDeduplicationExtremeValuesCompared'));
@@ -115,6 +153,7 @@ export function comparisonScope(
 export const AnalysisComparisons = Object.freeze({
   modes: COMPARISON_MODES,
   running: isRunningComparison,
+  axis: isAxisComparison,
   selected: selectedComparisonCell,
   label: comparisonLabel,
   title: comparisonTitle,

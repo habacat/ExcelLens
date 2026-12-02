@@ -6,15 +6,33 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
-var fingerprintGetFileInformation = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFileInformationByHandleEx")
+var fingerprintGetFileInformation = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetFileInformationByHandleEx")
+
+func winExtendedPath(path string) (*uint16, error) {
+	target := path
+	if len(target) >= 248 && !strings.HasPrefix(target, `\\?\`) {
+		if abs, err := filepath.Abs(target); err == nil {
+			if strings.HasPrefix(abs, `\\`) {
+				target = `\\?\UNC\` + abs[2:]
+			} else {
+				target = `\\?\` + abs
+			}
+		}
+	}
+	return syscall.UTF16PtrFromString(target)
+}
 
 func Open(path string) (*os.File, bool, error) {
-	name, err := syscall.UTF16PtrFromString(path)
+	name, err := winExtendedPath(path)
 	if err == nil {
 		// Denying write sharing makes the memo check coherent even when an
 		// application's write timestamps would otherwise be deferred until close.

@@ -97,6 +97,14 @@ func readXLSBPartWithReader(file *zip.File, limit uint64, wrap func(io.Reader) i
 	}
 	defer input.Close()
 	var source io.Reader = input
+	if limit != 0 {
+		capBytes := int64(min(limit, math.MaxInt64))
+		source = &limitFailReader{
+			r:         source,
+			remaining: capBytes,
+			err:       fmt.Errorf("BIFF12 部件 %q 超过读取容量", file.Name),
+		}
+	}
 	if wrap != nil {
 		source = wrap(source)
 	}

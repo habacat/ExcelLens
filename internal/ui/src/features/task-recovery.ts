@@ -285,8 +285,14 @@ export class TaskRecovery {
     list.scrollTop = scroll;
     this.controls();
     if (focus && activeAction) {
+      const esc = (v: string): string =>
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(v)
+          : v.replace(/["\\]/g, '\\$&');
       list
-        .querySelector<HTMLElement>(`[data-task-id="${focus}"] [data-action="${activeAction}"]`)
+        .querySelector<HTMLElement>(
+          `[data-task-id="${esc(focus)}"] [data-action="${esc(activeAction)}"]`,
+        )
         ?.focus({ preventScroll: true });
     }
   }

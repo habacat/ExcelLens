@@ -32,13 +32,38 @@ export const FONT_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   LiSu: '隶书',
 });
 
+export function sanitizeFontName(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i] ?? '';
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      ch === '"' ||
+      ch === "'" ||
+      ch === '\\' ||
+      ch === ';' ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '&'
+    ) {
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 export function fontStack(value: string | null | undefined): string {
   const name = (value ?? '').trim().slice(0, 96);
   if (!name) return '';
   const normalized = FONT_ALIASES[name] ?? name;
   const known = FONT_STACKS[normalized];
   if (known) return known;
-  return `"${name.replace(/["\\\n\r]/g, '')}", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`;
+  const safe = sanitizeFontName(name).trim();
+  if (!safe) return '"Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+  return `"${safe}", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`;
 }
 
 export function isKnownFont(font: string): boolean {

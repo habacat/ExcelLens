@@ -191,9 +191,6 @@ func (a *Archive) cacheStream(ctx context.Context, key string, src io.Reader, li
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
 	if err := os.Rename(tmp, target); err != nil {
 		return "", err
 	}
@@ -202,13 +199,34 @@ func (a *Archive) cacheStream(ctx context.Context, key string, src io.Reader, li
 		return "", err
 	}
 	receipt, _ := json.Marshal(cachedMember{Size: st.Size(), Modified: st.ModTime().UnixNano(), SHA256: hex.EncodeToString(h.Sum(nil))})
-	if err := os.WriteFile(target+".json", receipt, 0600); err != nil {
+	if err := writeAtomicFile(target+".json", receipt); err != nil {
 		return "", err
 	}
 	if progress != nil {
 		progress(count, count, "压缩包成员读取完成")
 	}
 	return target, nil
+}
+
+func writeAtomicFile(target string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(target), ".receipt-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
 }
 
 // Extract never opens unrelated ZIP/7z members. TAR members use indexed byte
@@ -261,7 +279,7 @@ func (a *Archive) extractMember(ctx context.Context, m Member, progress Progress
 	}
 	var src io.Reader
 	var closer io.Closer
-	if a.s != nil || a.Format == "RAR" {
+	if a.Format == "7Z" || a.Format == "RAR" {
 		select {
 		case decodeSlots <- struct{}{}:
 			defer func() { <-decodeSlots }()
@@ -275,7 +293,7 @@ func (a *Archive) extractMember(ctx context.Context, m Member, progress Progress
 		if err == nil {
 			src = closer.(io.Reader)
 		}
-	case a.s != nil:
+	case a.Format == "7Z":
 		if progress != nil {
 			progress(0, m.Size, "正在定位 7z 数据流（固实压缩包需顺序解码）")
 		}
@@ -349,11 +367,8 @@ func (a *Archive) attachSQLiteWAL(ctx context.Context, member Member, path strin
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if st, e := os.Stat(target); e == nil && st.Size() == matches[0].Size {
+	if st, e := os.Stat(target); e == nil && matches[0].Size >= 0 && st.Size() == matches[0].Size {
 		return nil
-	}
-	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	if err := os.Link(wal, target); err == nil {
 		return nil

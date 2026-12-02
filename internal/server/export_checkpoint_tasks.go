@@ -25,7 +25,11 @@ func (a *App) runNewCheckpointExport(req exportRequest, selections []excelExport
 		return
 	}
 	run := &taskCheckpointRun{store: store, lease: lease, release: a.pinWorkbooks(job.wb)}
-	defer run.close()
+	defer func() {
+		if err := run.close(); err != nil {
+			job.fail(err)
+		}
+	}()
 	job.mu.Lock()
 	job.TaskID, job.checkpoint, job.Stage = lease.Snapshot().ID, run, "stage.task.saveExportRange"
 	job.mu.Unlock()
@@ -64,7 +68,11 @@ func (a *App) queueCheckpointExport(w http.ResponseWriter, r *http.Request, wb *
 	job.mu.Unlock()
 	go func() {
 		defer close(job.done)
-		defer run.close()
+		defer func() {
+			if err := run.close(); err != nil {
+				job.fail(err)
+			}
+		}()
 		select {
 		case a.exportSem <- struct{}{}:
 			defer func() { <-a.exportSem }()

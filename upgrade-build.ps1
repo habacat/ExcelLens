@@ -1,7 +1,12 @@
 # One-step pinned toolchain setup + verified ExcelLens Windows release build.
 # Uses a temporary official Go distribution; does not uninstall Go used by other projects.
 [CmdletBinding()]
-param([string]$UpxExe = 'upx')
+param(
+    [string]$UpxExe = 'upx',
+    [string]$DeliveryRoot = '',
+    [switch]$StageOnly,
+    [switch]$TaggedRelease
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -17,19 +22,20 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Enviro
     throw 'This upgrade builder requires Windows 10/11 x64.'
 }
 
-$existing = Get-Command -Name 'go.exe' -CommandType Application -ErrorAction SilentlyContinue
-$GoExe = $null
-if ($null -ne $existing) {
-    $versionText = (& $existing.Source version | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and $versionText -match $VersionPattern -and $versionText -match 'windows/amd64') {
-        $GoExe = $existing.Source
-        Write-Host "Using installed $versionText"
-    }
-}
-
 $temporary = $null
 $originalPath = $env:Path
+$originalToolchain = [Environment]::GetEnvironmentVariable('GOTOOLCHAIN', 'Process')
+$env:GOTOOLCHAIN = 'local'
 try {
+    $existing = Get-Command -Name 'go.exe' -CommandType Application -ErrorAction SilentlyContinue
+    $GoExe = $null
+    if ($null -ne $existing) {
+        $versionText = (& $existing.Source version | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $versionText -match $VersionPattern -and $versionText -match 'windows/amd64') {
+            $GoExe = $existing.Source
+            Write-Host "Using installed $versionText"
+        }
+    }
     if (-not $GoExe) {
         $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ('ExcelLens-toolchain-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $temporary | Out-Null
@@ -73,10 +79,15 @@ try {
         throw "Invalid toolchain: $versionText"
     }
     Write-Host "Verified compiler: $versionText"
-    & (Join-Path $Root 'build.ps1') -GoExe $GoExe -UpxExe $UpxExe
+    $buildParams = @{ GoExe = $GoExe; UpxExe = $UpxExe }
+    if ($DeliveryRoot) { $buildParams['DeliveryRoot'] = $DeliveryRoot }
+    if ($StageOnly) { $buildParams['StageOnly'] = $true }
+    if ($TaggedRelease) { $buildParams['TaggedRelease'] = $true }
+    & (Join-Path $Root 'build.ps1') @buildParams
     if (-not $?) { throw 'ExcelLens release build did not complete.' }
 } finally {
     $env:Path = $originalPath
+    [Environment]::SetEnvironmentVariable('GOTOOLCHAIN', $originalToolchain, 'Process')
     if ($temporary -and (Test-Path -LiteralPath $temporary)) {
         $resolvedTemporary = [IO.Path]::GetFullPath($temporary)
         $expectedParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)

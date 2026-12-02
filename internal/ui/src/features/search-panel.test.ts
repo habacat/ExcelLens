@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { ApiClient } from '../contracts/common.ts';
 import { createInitialWorkbookState } from '../grid/state.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { makeNoopApi } from '../test-helpers/grid-fixture.ts';
@@ -123,5 +124,52 @@ test('search panel ignores Enter while IME composition is active', () => {
     assert.equal(runs.length, 1);
   } finally {
     restore();
+  }
+});
+
+test('search advanced field chips refresh when switching workbooks that share the same sheet name', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const state = createInitialWorkbookState(1_048_576, 16_384);
+    state.opened = true;
+    state.workbookKey = 'book-A';
+    state.sheet = 'Sheet1';
+    state.sheets = [{ name: 'Sheet1' }];
+    let call = 0;
+    const api: ApiClient = (async (_url: string, _opts?: unknown, decode?: unknown) => {
+      call++;
+      const payload = {
+        fields: [{ id: `C${call}`, name: call === 1 ? 'Alpha' : 'Beta', column: 1, numeric: false }],
+        preview: [],
+        totalRows: 10,
+        headerRow: 1,
+        truncatedFields: false,
+      };
+      return typeof decode === 'function' ? (decode as (v: unknown) => unknown)(payload) : payload;
+    }) as ApiClient;
+    const panel = new SearchPanel({
+      state,
+      api,
+      toast: () => undefined,
+      delay: async () => undefined,
+      copyText: () => true,
+      navigateToCell: async () => undefined,
+      runSearch: () => undefined,
+      cancelSearch: async () => undefined,
+    });
+    panel.bind();
+    await panel.populateFields();
+    const host = document.getElementById('searchAdvancedFields');
+    assert.ok(host);
+    assert.equal(host.textContent, 'Alpha');
+
+    panel.resetWorkbook();
+    state.workbookKey = 'book-B';
+    state.sheet = 'Sheet1';
+    await panel.populateFields();
+    assert.equal(host.textContent, 'Beta');
+    panel.resetWorkbook();
+  } finally {
+    dom.restore();
   }
 });

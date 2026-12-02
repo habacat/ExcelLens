@@ -19,7 +19,7 @@ import (
 // workbook's content fingerprint (CacheDir) and invalidated when it changes.
 // v5 uses the corrected built-in elapsed-time display.
 // Earlier completed searches are recomputed on demand from the original index.
-const searchCacheSchema = 5
+const searchCacheSchema = 6
 const maxCachedSearches = 32
 const maxSearchCacheBytes = 3 << 20
 

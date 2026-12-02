@@ -247,7 +247,15 @@ export class Printing {
     });
 
     document.addEventListener('keydown', (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'p' && this.s.opened) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'p' &&
+        this.s.opened &&
+        !document.querySelector('dialog:modal') &&
+        byId('analysisRoot')?.hidden !== false &&
+        !document.body.classList.contains('analysis-mode')
+      ) {
         event.preventDefault();
         void this.open();
       }

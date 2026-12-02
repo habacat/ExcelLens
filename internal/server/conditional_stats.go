@@ -237,6 +237,12 @@ func (a *App) handleConditionalStatsStart(w http.ResponseWriter, r *http.Request
 
 func (a *App) runConditionalStats(wb *workbook.Workbook, meta workbook.SheetMeta, idx *workbook.SheetIndex, job *ConditionalStatsJob) {
 	defer close(job.done)
+	// Follow the global cacheMu -> backgroundIndex order so a cacheMu.Lock()
+	// writer cannot form a 3-way deadlock with tasks holding cacheMu.RLock()
+	// while waiting on backgroundIndex.
+	a.cacheMu.RLock()
+	defer a.cacheMu.RUnlock()
+
 	releaseSlot, admissionErr := a.backgroundIndex(job.ctx)
 	if admissionErr != nil {
 		job.mu.Lock()
@@ -246,9 +252,6 @@ func (a *App) runConditionalStats(wb *workbook.Workbook, meta workbook.SheetMeta
 		return
 	}
 	defer releaseSlot()
-
-	a.cacheMu.RLock()
-	defer a.cacheMu.RUnlock()
 
 	runningStage := "stage.task.establishingConditionalStatisticalIndexes"
 	if job.Damaged {

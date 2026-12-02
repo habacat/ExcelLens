@@ -97,6 +97,7 @@ export interface AnalysisSheetsState {
   tab: string;
   fingerprint: string;
   book: string;
+  openSerial?: number;
   currentBook?: string;
   workspace: Pick<AnalysisWorkspaceResponse, 'sheets'> | null;
   loadedSheet: string | null;
@@ -835,20 +836,36 @@ export class AnalysisSheetsController {
     if (!state.loadedSheet) return;
     const id = state.loadedSheet;
     const book = state.fingerprint;
-    const data = await api(
-      `/api/analysis/sheet?${new URLSearchParams({ id, offset: '0', limit: '1' }).toString()}`,
-      undefined,
-      decodeAnalysisSheetPage,
-    );
+    const openSerial = state.openSerial;
+    let data: AnalysisSheetPage;
+    try {
+      data = await api(
+        `/api/analysis/sheet?${new URLSearchParams({ id, offset: '0', limit: '1' }).toString()}`,
+        undefined,
+        decodeAnalysisSheetPage,
+      );
+    } catch (e: unknown) {
+      if (book === state.fingerprint && openSerial === state.openSerial) {
+        toast(errorMessage(e), 'error');
+      }
+      return;
+    }
+    if (book !== state.fingerprint || openSerial !== state.openSerial || state.loadedSheet !== id) {
+      return;
+    }
     if (data.columns.length >= 80) {
       toast(localize('ui.sheets.editWorksheetMaximumColumns'), 'warning');
       return;
     }
     const name = await askText(localize('ui.sheets.addNewColumn'), localize('ui.sheets.field', { count: data.columns.length + 1 }));
-    if (!name) return;
+    if (!name || book !== state.fingerprint || openSerial !== state.openSerial || state.loadedSheet !== id) {
+      return;
+    }
     try {
       await this.queueWrite(async () => {
-        if (book !== state.fingerprint) throw new Error(localize('ui.common.workbookSwitched'));
+        if (book !== state.fingerprint || openSerial !== state.openSerial) {
+          throw new Error(localize('ui.common.workbookSwitched'));
+        }
         const result = await post('/api/analysis/sheet/columns', {
           id,
           workbookKey: book,
@@ -857,7 +874,7 @@ export class AnalysisSheetsController {
         }).then(decodeSheetRevisionResponse);
         state.sheetRevisions.set(id, result.revision);
       });
-      if (book === state.fingerprint) {
+      if (book === state.fingerprint && openSerial === state.openSerial) {
         await refreshWorkspace();
         await this.renderSheets();
       }
@@ -871,9 +888,12 @@ export class AnalysisSheetsController {
     if (!state.loadedSheet) return;
     const id = state.loadedSheet;
     const book = state.fingerprint;
+    const openSerial = state.openSerial;
     try {
       await this.queueWrite(async () => {
-        if (book !== state.fingerprint) throw new Error(localize('ui.common.workbookSwitched'));
+        if (book !== state.fingerprint || openSerial !== state.openSerial) {
+          throw new Error(localize('ui.common.workbookSwitched'));
+        }
         const result = await post('/api/analysis/sheet/rows', {
           id,
           workbookKey: book,
@@ -882,7 +902,7 @@ export class AnalysisSheetsController {
         }).then(decodeSheetRevisionResponse);
         state.sheetRevisions.set(id, result.revision);
       });
-      if (book === state.fingerprint) {
+      if (book === state.fingerprint && openSerial === state.openSerial) {
         await refreshWorkspace();
         await this.renderSheets();
       }
@@ -899,19 +919,27 @@ export class AnalysisSheetsController {
     }
     const sheet = state.workspace?.sheets.find((s) => s.id === state.loadedSheet);
     if (!sheet) return;
+    const book = state.fingerprint;
+    const openSerial = state.openSerial;
     const confirmation = await askText(localize('ui.sheets.confirmDeleteEditWorksheet'), '', localize('ui.sheets.enterConfirm', { name: sheet.name }));
     if (confirmation !== sheet.name) {
       if (confirmation !== null) toast(localize('ui.sheets.nameDoesNotMatchDeletion'), 'warning');
       return;
     }
+    if (book !== state.fingerprint || openSerial !== state.openSerial || state.loadedSheet !== sheet.id) {
+      return;
+    }
     try {
       await post('/api/analysis/delete', { kind: 'sheet', id: sheet.id });
+      if (book !== state.fingerprint || openSerial !== state.openSerial) return;
       state.loadedSheet = null;
       await refreshWorkspace();
       void setTab('sheets');
       toast(localize('ui.sheets.selectedWorksheetDeleted'), 'success');
     } catch (e: unknown) {
-      toast(errorMessage(e), 'error');
+      if (book === state.fingerprint && openSerial === state.openSerial) {
+        toast(errorMessage(e), 'error');
+      }
     }
   }
 

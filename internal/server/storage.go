@@ -156,11 +156,15 @@ func (a *App) restoreStorage(ctx context.Context, roots localstore.Roots, folder
 	if err := a.restoreBlockers(); err != nil {
 		return err
 	}
-	a.toolbar.mu.Lock()
-	defer a.toolbar.notify()
-	defer a.toolbar.mu.Unlock()
-	defer func() { a.toolbar.loaded = false }()
-	defer a.locale.invalidate()
+	// Do not hold toolbar.mu across RestoreWith disk I/O so tray menu clicks
+	// and /api/interface probes remain responsive during restore.
+	defer func() {
+		a.toolbar.mu.Lock()
+		a.toolbar.loaded = false
+		a.toolbar.mu.Unlock()
+		a.toolbar.notify()
+		a.locale.invalidate()
+	}()
 	err := roots.RestoreWith(ctx, folder, options)
 	if err != nil && roots.Pending() {
 		a.restoreState.set(err)

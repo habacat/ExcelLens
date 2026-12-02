@@ -354,7 +354,11 @@ export function createActivityService(
         : null;
     if (anchor) {
       if (typeof host.hidePopover === 'function' && host.matches(':popover-open')) {
-        host.hidePopover();
+        try {
+          host.hidePopover();
+        } catch {
+          // Ignore InvalidStateError if element is detached or already closed.
+        }
       }
       host.removeAttribute('popover');
       if (host.parentElement !== anchor) anchor.append(host);
@@ -364,7 +368,11 @@ export function createActivityService(
     host.setAttribute('popover', 'manual');
     if (host.parentElement !== parent) parent.append(host);
     if (typeof host.showPopover === 'function' && !host.matches(':popover-open')) {
-      host.showPopover();
+      try {
+        host.showPopover();
+      } catch {
+        // Ignore InvalidStateError if popover cannot open in current DOM state.
+      }
     }
   }
 
@@ -372,7 +380,11 @@ export function createActivityService(
     (status) => {
       if (!status) {
         if (typeof host.hidePopover === 'function' && host.matches(':popover-open')) {
-          host.hidePopover();
+          try {
+            host.hidePopover();
+          } catch {
+            // Ignore InvalidStateError if element is detached or already closed.
+          }
         }
         host.hidden = true;
         if (host.parentElement !== document.body) document.body.append(host);

@@ -258,7 +258,7 @@ func LoadTheme(f *zip.File, maxBytes int64) []string {
 }
 
 func TintHex(color string, tint float64) string {
-	if color == "" || tint == 0 {
+	if color == "" || tint == 0 || math.IsNaN(tint) || math.IsInf(tint, 0) {
 		return color
 	}
 	if tint < -1 {

@@ -149,6 +149,9 @@ func (d *Document) restoreHistory(r io.Reader, revision uint64) error {
 		d.rules[v.Area] = v
 	}
 	replay := func(tx transaction) error {
+		if tx.Action == "undo" || tx.Action == "redo" {
+			return checkpoint.ErrCorrupt
+		}
 		r, ok := h.Receipts[tx.Request]
 		if !ok || r.Digest != tx.Digest || r.Revision > revision || !d.validTransaction(tx) {
 			return checkpoint.ErrCorrupt
@@ -167,6 +170,9 @@ func (d *Document) restoreHistory(r io.Reader, revision uint64) error {
 		}
 	}
 	for range h.Redo {
+		if len(d.undo) == 0 {
+			return checkpoint.ErrCorrupt
+		}
 		i := len(d.undo) - 1
 		tx := d.undo[i]
 		d.undo = d.undo[:i]

@@ -269,8 +269,15 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 			}
 		} else if rhs.Kind == "text" {
 			if x.Kind == "blank" {
-				x = TextValue("")
-			} else if x.Kind != "text" {
+				if op == "=" {
+					return rhs.Text == "", ""
+				}
+				if op == "<>" {
+					return rhs.Text != "", ""
+				}
+				return false, ""
+			}
+			if x.Kind != "text" {
 				return op == "<>", ""
 			}
 		} else if rhs.Kind == "boolean" {

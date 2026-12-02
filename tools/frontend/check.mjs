@@ -18,7 +18,7 @@ for (const args of [
   ['tools/frontend/generate-http.mjs', '--check'],
   [tsc, '-p', 'tsconfig.json', '--noEmit'],
   [tsc, '-p', 'tsconfig.app.json', '--noEmit'],
-  [eslint, 'internal/ui/src', '--max-warnings=0'],
+  [eslint, 'internal/ui/src', 'tools/frontend', 'eslint.config.mjs', '--max-warnings=0'],
   ['tools/frontend/check-arch.mjs'],
   ['tools/frontend/build.mjs', '--check'],
   ['tools/frontend/run-tests.mjs'],

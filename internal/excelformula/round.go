@@ -1,8 +1,17 @@
 package excelformula
 
-import "math/big"
+import (
+	"math"
+	"math/big"
+)
 
 func Round(r *big.Rat, digits int64, mode string) *big.Rat {
+	const maxRoundDigits = 1000
+	if digits == math.MinInt64 || digits < -maxRoundDigits {
+		digits = -maxRoundDigits
+	} else if digits > maxRoundDigits {
+		digits = maxRoundDigits
+	}
 	scale := new(big.Rat)
 	if digits >= 0 {
 		scale.SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(digits), nil))

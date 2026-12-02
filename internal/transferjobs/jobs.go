@@ -122,10 +122,11 @@ func (s *Manager) Start(file, id, action string, run func(context.Context, local
 			current.State, current.Result = "done", result
 		}
 		s.save(file, s.jobs)
-		close(s.done)
+		done := s.done
 		s.cancel, s.done = nil, nil
-		finished()
 		s.mu.Unlock()
+		finished()
+		close(done)
 	}()
 	return job, nil
 }

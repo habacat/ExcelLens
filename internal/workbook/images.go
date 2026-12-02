@@ -241,6 +241,9 @@ func (w *Workbook) loadSheetImages(meta SheetMeta) ([]EmbeddedImage, error) {
 		return nil, err
 	}
 	defer zr.Close()
+	if len(zr.File) > maxArchiveEntries {
+		return nil, errors.New("工作簿归档条目数超过安全限制")
+	}
 	entries := make(map[string]*zip.File, len(zr.File))
 	for _, entry := range zr.File {
 		entries[path.Clean(strings.ReplaceAll(entry.Name, "\\", "/"))] = entry
@@ -423,6 +426,9 @@ func (w *Workbook) PictureRaw(meta SheetMeta, id int) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer zr.Close()
+	if len(zr.File) > maxArchiveEntries {
+		return nil, "", errors.New("工作簿归档条目数超过安全限制")
+	}
 	var entry *zip.File
 	for _, f := range zr.File {
 		if path.Clean(strings.ReplaceAll(f.Name, "\\", "/")) == images[id].Part {
@@ -463,6 +469,16 @@ func (w *Workbook) PictureBytes(meta SheetMeta, id int) ([]byte, string, error) 
 	return content, mime, nil
 }
 
+// Static presentation-only SVG elements. Explicitly excludes <style>, <script>,
+// <foreignObject>, <a>, <use>, <image>, <feImage>, and SMIL animation elements.
+var safeSVGElements = map[string]bool{
+	"svg": true, "g": true, "defs": true, "title": true, "desc": true, "metadata": true,
+	"path": true, "rect": true, "circle": true, "ellipse": true, "line": true,
+	"polyline": true, "polygon": true, "text": true, "tspan": true,
+	"linearGradient": true, "radialGradient": true, "stop": true,
+	"clipPath": true, "mask": true, "pattern": true, "symbol": true, "marker": true,
+}
+
 func detectSafeImageType(b []byte) string {
 	switch {
 	case bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")):
@@ -494,13 +510,17 @@ func detectSafeImageType(b []byte) string {
 				switch tag := token.(type) {
 				case xml.Directive:
 					return "" // XML DTD / entity declarations
+				case xml.ProcInst:
+					// Reject <?xml-stylesheet?> and any non-declaration processing instruction.
+					if seenRoot || !strings.EqualFold(tag.Target, "xml") {
+						return ""
+					}
 				case xml.StartElement:
 					if !seenRoot && tag.Name.Local != "svg" {
 						return ""
 					}
 					seenRoot = true
-					blocked := map[string]bool{"script": true, "foreignObject": true, "iframe": true, "object": true, "embed": true, "audio": true, "video": true, "feImage": true, "image": true, "use": true, "animate": true, "set": true}
-					if blocked[tag.Name.Local] {
+					if !safeSVGElements[tag.Name.Local] {
 						return ""
 					}
 					for _, attr := range tag.Attr {

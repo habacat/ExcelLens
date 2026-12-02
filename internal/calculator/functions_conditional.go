@@ -89,7 +89,8 @@ func compileCriterion(v FormulaValue) (criterion, error) {
 			matched := rhs.Kind == "text" && strings.EqualFold(formulaErrorCode(x.Text), rhs.Text)
 			return op == "=" && matched || op == "<>" && !matched
 		}
-		if rhs.Kind == "number" {
+		switch rhs.Kind {
+		case "number":
 			if x.Kind == "text" {
 				if number, err := formulaNumber(x); err == nil {
 					x = NumberValue(number)
@@ -97,13 +98,24 @@ func compileCriterion(v FormulaValue) (criterion, error) {
 					return op == "<>"
 				}
 			}
-			if x.Kind != "number" && x.Kind != "blank" {
+			if x.Kind != "number" {
 				return op == "<>"
 			}
-		} else if rhs.Kind == "text" && x.Kind == "blank" {
-			x = TextValue("")
+		case "text":
+			if x.Kind == "blank" {
+				if op == "=" {
+					return rhs.Text == ""
+				}
+				if op == "<>" {
+					return rhs.Text != ""
+				}
+				return false
+			}
+			if x.Kind != "text" {
+				return op == "<>"
+			}
 		}
-		if op != "=" && op != "<>" && x.Kind != rhs.Kind && x.Kind != "blank" {
+		if op != "=" && op != "<>" && x.Kind != rhs.Kind {
 			return false
 		}
 		cmp, err := compareFormulaValues(x, rhs)

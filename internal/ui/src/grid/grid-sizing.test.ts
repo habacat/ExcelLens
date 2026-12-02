@@ -83,3 +83,30 @@ test('blur and a sheet switch cancel a drag and lifting a different pointer cann
   assert.equal(guide.hidden, true);
   assert.equal(writes.mock.callCount(), 0);
 });
+
+test('alternating column and row resize clears orthogonal guide dimensions and inline styles on cleanup', (t) => {
+  const { sizing, dom } = setup();
+  t.after(() => dom.restore());
+  const colGrip = document.createElement('div');
+  const rowGrip = document.createElement('div');
+  const guide = document.getElementById('resizeGuide');
+  assert.ok(guide);
+  sizing.bindResizeGrip(colGrip, 'col', 1);
+  sizing.bindResizeGrip(rowGrip, 'row', 1);
+  const pointer = (type: string, id: number, x = 10, y = 10) =>
+    Object.assign(new Event(type), { pointerId: id, button: 0, clientX: x, clientY: y });
+
+  colGrip.dispatchEvent(pointer('pointerdown', 10, 40, 20));
+  assert.equal(guide.style.height, '100%');
+  assert.equal(guide.style.width, '');
+  document.dispatchEvent(pointer('pointercancel', 10));
+  assert.equal(guide.style.height, '');
+  assert.equal(guide.style.left, '');
+
+  rowGrip.dispatchEvent(pointer('pointerdown', 11, 40, 20));
+  assert.equal(guide.style.width, '100%');
+  assert.equal(guide.style.height, '');
+  document.dispatchEvent(pointer('pointercancel', 11));
+  assert.equal(guide.style.width, '');
+  assert.equal(guide.style.top, '');
+});

@@ -138,3 +138,31 @@ func TestSnapshotCapacitiesAndUnavailableComparisons(t *testing.T) {
 		t.Fatal("cancelled comparison continued")
 	}
 }
+
+func TestSnapshotFormulaInputsAndMovingWindowsMustMatch(t *testing.T) {
+	base := snapshotFixture(t, [][]string{{"A", "B", "2026", "12"}})
+	base.Query.Transforms = []Transform{{ID: "D_net", Name: "净额", Op: "expr", Arg: "[C4] * 2"}}
+	base.Metric = Metric{Aggregate: "formula", Formula: "SUM([D_net])", Comparison: "moving_avg"}
+	base.Query.Metrics = []Metric{base.Metric}
+	for _, change := range []func(*ComparisonSnapshot){
+		func(s *ComparisonSnapshot) { s.Metric.Formula = "MAX([D_net])" },
+		func(s *ComparisonSnapshot) { s.Metric.ComparisonWindow = 4 },
+		func(s *ComparisonSnapshot) { s.Fields[3].Name = "不同金额" },
+		func(s *ComparisonSnapshot) { s.Query.Transforms[0].Arg = "[C4] + 2" },
+		func(s *ComparisonSnapshot) { s.Query.Sort = "label_desc" },
+	} {
+		data, _ := json.Marshal(base)
+		var other ComparisonSnapshot
+		if err := json.Unmarshal(data, &other); err != nil {
+			t.Fatal(err)
+		}
+		change(&other)
+		other.Query.Metrics[0] = other.Metric
+		if err := ValidateComparisonSnapshot(other); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CompareSnapshots(base, other); err == nil {
+			t.Fatal("different BI measures accepted")
+		}
+	}
+}

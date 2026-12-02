@@ -62,6 +62,7 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 	cells := make([]externalCell, 0, 64)
 	maxCol := 0
 	pendingString := false
+	pendingRow, pendingCol := -1, -1
 	flush := func(target int) error {
 		for current < target {
 			if err := writer.cells(cells, maxCol); err != nil {
@@ -133,14 +134,23 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 			progress(sheet.reader.pos, sheet.reader.end, fmt.Sprintf("正在读取 XLS 第 %d 行", writer.rows))
 		}
 		if pendingString {
-			if id == 0x0207 {
-				if s, _, e := xlsInlineUnicode(data, false); e == nil && len(cells) > 0 {
-					cells[len(cells)-1].Raw = s
-					cells[len(cells)-1].Type = 's'
-					cells[len(cells)-1].CacheMissing = false
+			switch id {
+			case 0x04BC, 0x0221, 0x0236: // SHRFMLA, ARRAY, TABLE may sit between FORMULA and STRING
+			case 0x0207: // STRING
+				if s, _, e := xlsInlineUnicode(data, false); e == nil && pendingRow == current && pendingCol >= 0 {
+					idx := sort.Search(len(cells), func(i int) bool { return cells[i].Col >= pendingCol+1 })
+					if idx < len(cells) && cells[idx].Col == pendingCol+1 {
+						cells[idx].Raw = s
+						cells[idx].Type = 's'
+						cells[idx].CacheMissing = false
+					}
 				}
+				pendingString = false
+				pendingRow, pendingCol = -1, -1
+			default:
+				pendingString = false
+				pendingRow, pendingCol = -1, -1
 			}
-			pendingString = false
 		}
 		if len(data) < 6 {
 			continue
@@ -246,6 +256,7 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 					missing = true
 					typ = 's'
 					pendingString = true
+					pendingRow, pendingCol = row, col
 				case 1:
 					typ = 'b'
 					if cache[2] != 0 {

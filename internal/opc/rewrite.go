@@ -85,7 +85,7 @@ func RewriteWithAdditions(ctx context.Context, dst io.Writer, source *zip.Reader
 				return Receipt{}, err
 			}
 		} else {
-			header.CRC32, header.CompressedSize, header.UncompressedSize = 0, 0, 0
+			header.CRC32 = 0
 			header.CompressedSize64, header.UncompressedSize64 = 0, 0
 			out, err := archive.CreateHeader(&header)
 			if err != nil {
@@ -147,15 +147,19 @@ func (r Receipt) Verify(ctx context.Context, archive *zip.Reader) error {
 		if err != nil {
 			return err
 		}
+		const maxVerifyPartBytes int64 = 8 << 30
 		hash := sha256.New()
-		var dst io.Writer = io.Discard
+		dst := io.Discard
 		if r.Changed[part.Name] {
 			dst = hash
 		}
-		_, err = io.Copy(dst, cancelReader{ctx, stream})
+		written, err := io.Copy(dst, io.LimitReader(cancelReader{ctx, stream}, maxVerifyPartBytes+1))
 		stream.Close()
 		if err != nil {
 			return err
+		}
+		if written > maxVerifyPartBytes {
+			return fmt.Errorf("输出部件解压体积超过安全上限：%s", part.Name)
 		}
 		if !r.Changed[part.Name] {
 			raw, err := part.OpenRaw()

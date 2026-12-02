@@ -31,7 +31,7 @@ async function run() {
       write: false,
       format: 'iife',
       platform: 'browser',
-      target: ['es2022', 'chrome112', 'edge112', 'firefox115', 'safari16.4'],
+      target: ['es2023', 'chrome112', 'edge112', 'firefox115', 'safari16.4'],
       charset: 'utf8',
       minify: true,
       legalComments: 'none',

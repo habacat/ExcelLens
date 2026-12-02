@@ -1,5 +1,5 @@
 # ExcelLens Windows x64 release builder with pinned, vendored pure-Go dependencies.
-# Run with: powershell -NoProfile -ExecutionPolicy Bypass -File .\upgrade-build.ps1
+# Run with: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 (or .\upgrade-build.ps1)
 [CmdletBinding()]
 param(
     [string]$GoExe = 'go',
@@ -10,7 +10,13 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = [System.IO.Path]::GetFullPath((Split-Path -Parent $MyInvocation.MyCommand.Path)).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+$originalLocation = Get-Location
+$previousEnv = @{}
+foreach ($key in @('GOTOOLCHAIN', 'GOPROXY', 'GOSUMDB', 'CGO_ENABLED', 'GOFLAGS', 'GOOS', 'GOARCH', 'GOWORK')) {
+    $previousEnv[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+}
+try {
 Set-Location -LiteralPath $Root
 
 $versionSource = Get-Content -LiteralPath (Join-Path $Root 'internal/buildinfo/version.go') -Raw
@@ -27,7 +33,7 @@ if ($DeliveryRoot) {
     if (!$destination.PSIsContainer -or ($destination.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'DeliveryRoot must be a local ExcelLens checkout directory.'
     }
-    $PackageRoot = $destination.FullName
+    $PackageRoot = [System.IO.Path]::GetFullPath($destination.FullName).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
     $destinationModule = Get-Content -Raw -LiteralPath (Join-Path $PackageRoot 'go.mod')
     $destinationVersion = Get-Content -Raw -LiteralPath (Join-Path $PackageRoot 'internal/buildinfo/version.go')
     if ($destinationModule -notmatch '(?m)^module excellens\s*$' -or
@@ -40,7 +46,7 @@ $StageDir = Join-Path $PackageRoot ('release.stage.' + [guid]::NewGuid().ToStrin
 $BackupDir = Join-Path $PackageRoot ('release.previous.' + [guid]::NewGuid().ToString('N'))
 # Bound every directory later moved or recursively removed to this workspace.
 foreach ($releasePath in @($ReleaseDir, $StageDir, $BackupDir)) {
-    if ((Split-Path -Parent ([System.IO.Path]::GetFullPath($releasePath))) -ne $PackageRoot) {
+    if ((Split-Path -Parent ([System.IO.Path]::GetFullPath($releasePath))).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) -ne $PackageRoot) {
         throw "Release path escaped the project directory: $releasePath"
     }
     if ((Test-Path -LiteralPath $releasePath) -and ((Get-Item -LiteralPath $releasePath).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -60,7 +66,11 @@ if ($TaggedRelease) {
     $headCommit = (& git rev-parse --verify HEAD | Out-String).Trim()
     Assert-Succeeded 'Resolve build checkout'
     if ($headCommit -ne $taggedCommit) { throw "Build checkout must match $releaseTag." }
-    $pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    if ($env:QA_PYTHON) {
+        $pythonExe = (Get-Command $env:QA_PYTHON -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } else {
+        $pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    }
 }
 
 # Never silently use an older compiler or pull code dependencies over the network.
@@ -69,6 +79,7 @@ $env:GOPROXY = 'off'
 $env:GOSUMDB = 'off'
 $env:CGO_ENABLED = '0'
 $env:GOFLAGS = '-mod=vendor'
+$env:GOWORK = 'off'
 [Environment]::SetEnvironmentVariable('GOOS', $null, 'Process')
 [Environment]::SetEnvironmentVariable('GOARCH', $null, 'Process')
 
@@ -167,7 +178,7 @@ try {
         Write-Host 'Running the release performance matrix...'
         $benchArgs = @(('--go=' + $GoExe), ('--out=' + (Join-Path $ValidationDir 'private/release-performance.json')))
         $baseline = Join-Path $ValidationDir 'performance-baseline.json'
-        if (!(Test-Path -LiteralPath $baseline -PathType Leaf)) { $benchArgs += '--save-baseline=' + $baseline }
+        if (-not $StageOnly -and !(Test-Path -LiteralPath $baseline -PathType Leaf)) { $benchArgs += '--save-baseline=' + $baseline }
         & node (Join-Path $Root 'tools/bench/release.cjs') @benchArgs
         Assert-Succeeded 'Release performance measurements and source fidelity'
     }
@@ -220,15 +231,22 @@ try {
     Write-Host '[8/8] Finalizing the verified package...'
     if ($TaggedRelease) {
         $measurements = Join-Path $ValidationDir 'private/release-performance.json'
-        & $pythonExe (Join-Path $Root 'tools/qa/verify_release.py') $Version --finalize --ref $taggedCommit --dir $StageDir --performance-report $measurements
+        $verifyArgs = @($Version, '--finalize', '--ref', $taggedCommit, '--dir', $StageDir, '--performance-report', $measurements)
+        if ($StageOnly) {
+            $verifyArgs += @('--receipt-out', (Join-Path $ValidationDir 'private/candidate-release-package.json'))
+        }
+        & $pythonExe (Join-Path $Root 'tools/qa/verify_release.py') @verifyArgs
         Assert-Succeeded 'Verify tagged source, Windows archive and checksums before delivery'
     }
     # Do not replace an executable that is still running.
     $running = @(Get-Process -Name 'ExcelLens' -ErrorAction SilentlyContinue).Count -gt 0
     if ($StageOnly -or $running) {
-        $artifactRoot = Join-Path $PackageRoot 'artifacts'
+        $artifactRoot = [System.IO.Path]::GetFullPath((Join-Path $PackageRoot 'artifacts')).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        if ((Test-Path -LiteralPath $artifactRoot) -and ((Get-Item -LiteralPath $artifactRoot).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Artifact root is a reparse point: $artifactRoot"
+        }
         $artifactDir = Join-Path $artifactRoot ($Version + '-verified-' + [guid]::NewGuid().ToString('N'))
-        if ((Split-Path -Parent ([IO.Path]::GetFullPath($artifactDir))) -ne $artifactRoot) { throw 'Artifact path escaped the project.' }
+        if ((Split-Path -Parent ([IO.Path]::GetFullPath($artifactDir))).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) -ne $artifactRoot) { throw 'Artifact path escaped the project.' }
         New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
         Move-Item -LiteralPath $StageDir -Destination $artifactDir
         $StageDir = ''
@@ -262,4 +280,10 @@ try {
     if ($StageDir -and (Test-Path -LiteralPath $StageDir)) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force
     }
+}
+} finally {
+    foreach ($key in $previousEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $previousEnv[$key], 'Process')
+    }
+    Set-Location -LiteralPath $originalLocation
 }

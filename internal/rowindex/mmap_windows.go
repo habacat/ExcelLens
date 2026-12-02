@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -15,6 +16,7 @@ func MapFile(f *os.File, size int64) ([]byte, error) {
 		return nil, errors.New("行索引超过当前平台地址空间")
 	}
 	handle, err := syscall.CreateFileMapping(syscall.Handle(f.Fd()), nil, syscall.PAGE_READONLY, 0, 0, nil)
+	runtime.KeepAlive(f)
 	if err != nil {
 		return nil, err
 	}

@@ -176,6 +176,36 @@ test('late directory results cannot overwrite a newer search', async () => {
   }
 });
 
+test('canceling before /api/archive/open returns cancels the late job and never opens the workbook', async () => {
+  let resolveStart: ((value: unknown) => void) | undefined;
+  const startPending = new Promise((resolve) => {
+    resolveStart = resolve;
+  });
+  const cancelledJobs: string[] = [];
+  const h = setupArchives(async (url, options) => {
+    if (url === '/api/archive/open') return startPending;
+    if (options?.method === 'POST' && url.startsWith('/api/archive/job?id=')) {
+      cancelledJobs.push(url);
+      return { status: 'cancelled' };
+    }
+    return { items: [{ id: 0, name: 'late.csv', size: 1 }], total: 1 };
+  });
+  try {
+    h.instance.use({ id: 'arch1', name: 'arch1.zip', total: 1 });
+    await h.instance.load();
+    h.instance.selected = 0;
+    const opening = h.instance.openSelected();
+    await h.instance.cancel();
+    assert.equal(h.instance.busy, false);
+    resolveStart?.({ jobId: 'late-job-42' });
+    await opening;
+    assert.equal(h.opened.length, 0);
+    assert.deepEqual(cancelledJobs, ['/api/archive/job?id=late-job-42']);
+  } finally {
+    h.restore();
+  }
+});
+
 test('incomplete TXT needs a deliberate choice for clicks and keyboard, and resets on another member', async () => {
   let opens = 0;
   let lastBody: { allowPartial?: boolean } | undefined;

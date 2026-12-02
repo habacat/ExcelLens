@@ -60,7 +60,7 @@ func (a *App) handleAnalysisQueryStart(w http.ResponseWriter, r *http.Request) {
 	if q.HeaderRow == 0 && !strings.HasPrefix(q.Source, "append:") {
 		q.HeaderRow = 1
 	}
-	if len(q.Source) == 0 || len(q.Rows) > 3 || len(q.Filters) > 8 || len(q.Transforms) > 8 {
+	if len(q.Source) == 0 || !q.WithinLimits() {
 		writeMessage(w, 400, "service.analysisQueryJob.analysisConditionsExceedLimits")
 		return
 	}
@@ -279,7 +279,11 @@ func (a *App) runAnalysisQuery(job *analysisTask, q analysis.Query) {
 		job.SourceRows, _ = src.lease.retain()
 		job.mu.Unlock()
 	}
-	if err = analysis.Validate(q, src.fields); err != nil {
+	q.DashboardFilters, err = analysis.BindDashboardFilters(q.DashboardFilters, src.fields, q.Transforms)
+	if err == nil {
+		err = analysis.Validate(q, src.fields)
+	}
+	if err != nil {
 		a.finishAnalysis(job, analysis.Result{}, err)
 		return
 	}
@@ -292,6 +296,7 @@ func (a *App) runAnalysisQuery(job *analysisTask, q analysis.Query) {
 	job.Stage = "stage.task.aggregatingRowRowExactDecimal"
 	job.Total = int64(src.total)
 	job.SourceStamp = stamp
+	job.Query = q
 	needed := make(map[string]bool)
 	for _, id := range analysis.RequiredFields(q) {
 		needed[id] = true

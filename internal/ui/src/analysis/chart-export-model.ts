@@ -16,9 +16,10 @@ import {
   type ChartDescription,
   type ChartMode,
   type ChartResultLike,
+  type ChartRenderOptions,
   type ChartTheme,
 } from './charts.ts';
-import { projectMetric } from './results.ts';
+import { projectChartResult } from './results.ts';
 
 export type ChartExportType = 'png' | 'svg';
 export type ChartExportBackground = 'captured' | 'white';
@@ -47,7 +48,17 @@ export interface SelectionQuickChartResult {
   readonly difference?: SelectionQuickChartSeries | null;
 }
 
-export interface ChartExportBaseInput {
+export interface ChartViewSettings {
+  readonly drillPath?: readonly string[];
+  readonly metricNames?: readonly string[];
+}
+
+type ExportRenderOptions = Omit<ChartRenderOptions, 'hiddenSeries' | 'onLegendToggle'> & {
+  readonly hiddenSeries?: readonly number[];
+};
+
+export interface ChartExportBaseInput extends ChartViewSettings {
+  readonly renderOptions?: ExportRenderOptions;
   readonly origin: unknown;
   readonly query?: unknown;
   readonly fields?: unknown;
@@ -78,7 +89,8 @@ export interface ChartExportSelectionQuickInput extends ChartExportBaseInput {
 
 export type ChartExportInput = ChartExportAnalysisInput | ChartExportSelectionQuickInput;
 
-export interface ChartExportChartMeta {
+export interface ChartExportChartMeta extends ChartViewSettings {
+  readonly renderOptions?: ExportRenderOptions;
   readonly mode: ChartMode;
   readonly metricIndex: number;
   readonly seriesKey: string;
@@ -245,7 +257,7 @@ export function resolveChartExportPlot(
     | Pick<ChartExportSelectionQuickPayload, 'kind' | 'result' | 'chart'>,
 ): ChartResultLike {
   if (payload.kind === 'analysis') {
-    return projectMetric(payload.result, payload.chart.metricIndex);
+    return projectChartResult(payload.result, payload.chart.mode, payload.chart.metricIndex, payload.chart.metricNames, payload.chart.drillPath);
   }
   const key = payload.chart.seriesKey;
   const series =
@@ -270,6 +282,9 @@ export function captureChartExportPayload(
     chart: {
       mode: input.mode,
       metricIndex: input.metricIndex ?? 0,
+      drillPath: input.drillPath ?? [],
+      metricNames: input.metricNames ?? [],
+      renderOptions: input.renderOptions ?? {},
       seriesKey: input.seriesKey || '',
       title: input.title,
       source: input.source,

@@ -51,7 +51,27 @@ func BuildPivotTable(q Query, result Result, fields []Field) PivotTable {
 		if m.Name != "" {
 			return m.Name + suffix
 		}
-		aggregate := map[string]string{"sum": "求和", "count": "计数", "average": "平均", "min": "最小", "max": "最大", "distinct": "去重数"}[m.Aggregate]
+		if m.Aggregate == "formula" {
+			label := strings.TrimSpace(m.Formula)
+			if label == "" {
+				label = "计算指标"
+			}
+			return label + suffix
+		}
+		aggregate := map[string]string{
+			"sum":      "求和",
+			"count":    "计数",
+			"average":  "平均",
+			"min":      "最小",
+			"max":      "最大",
+			"distinct": "去重数",
+			"median":   "中位数",
+			"p25":      "P25",
+			"p75":      "P75",
+			"p90":      "P90",
+			"p95":      "P95",
+			"stddev":   "标准差",
+		}[m.Aggregate]
 		if m.Aggregate == "count" && m.Field == "" {
 			return "记录数" + suffix
 		}

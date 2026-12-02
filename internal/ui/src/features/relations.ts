@@ -24,6 +24,7 @@ import {
   requireEl,
   requireInput,
   requireSelect,
+  safeSameOriginUrl,
 } from '../core/dom.ts';
 import { FieldPicker } from '../core/field-picker.ts';
 import { SourceTasks, type SourceTaskContext } from '../core/source-tasks.ts';
@@ -1233,7 +1234,7 @@ export class Relations {
           await this.navigate(target.sheet, `${labelColumn(col)}${row}`);
         }
       } else if (popup) {
-        popup.location.assign(target.url);
+        popup.location.assign(safeSameOriginUrl(target.url));
         handled = true;
       } else {
         this.toast(localize('ui.relations.allowPopUpWindowAppear'), 'warning');

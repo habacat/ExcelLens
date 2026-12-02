@@ -152,10 +152,11 @@ func parseCompound(r io.ReaderAt, size int64, match func(string) bool) (*cfbRead
 	if c.size < c.sector {
 		return bad(errors.New("CFB 文件不足一个扇区"))
 	}
-	capacity := uint32((c.size - c.sector) / c.sector)
-	if capacity > 1<<25 {
+	sectors := (c.size - c.sector) / c.sector
+	if sectors < 0 || sectors > 1<<25 {
 		return bad(errors.New("CFB 扇区数超过安全上限"))
 	}
+	capacity := uint32(sectors)
 	fatCount := binary.LittleEndian.Uint32(hdr[44:48])
 	dirFirst := binary.LittleEndian.Uint32(hdr[48:52])
 	miniCutoff := binary.LittleEndian.Uint32(hdr[56:60])
@@ -163,7 +164,9 @@ func parseCompound(r io.ReaderAt, size int64, match func(string) bool) (*cfbRead
 	miniCount := binary.LittleEndian.Uint32(hdr[64:68])
 	difFirst := binary.LittleEndian.Uint32(hdr[68:72])
 	difCount := binary.LittleEndian.Uint32(hdr[72:76])
-	if fatCount > capacity || difCount > capacity || miniCount > capacity {
+	entriesPerSector := uint32(c.sector / 4)
+	maxFAT := (capacity + entriesPerSector - 1) / entriesPerSector
+	if fatCount > maxFAT || difCount > capacity || miniCount > capacity {
 		return bad(errors.New("CFB 分配表数量无效"))
 	}
 	readSector := func(id uint32) ([]byte, error) {
@@ -175,10 +178,21 @@ func parseCompound(r io.ReaderAt, size int64, match func(string) bool) (*cfbRead
 		return b, e
 	}
 	fatIDs := make([]uint32, 0, fatCount)
+	seenFAT := make(map[uint32]struct{}, fatCount)
+	addFAT := func(sid uint32) error {
+		if _, dup := seenFAT[sid]; dup {
+			return errors.New("CFB FAT 扇区索引重复")
+		}
+		seenFAT[sid] = struct{}{}
+		fatIDs = append(fatIDs, sid)
+		return nil
+	}
 	for i := 76; i < 512 && len(fatIDs) < int(fatCount); i += 4 {
 		sid := binary.LittleEndian.Uint32(hdr[i : i+4])
 		if sid != cfbFree {
-			fatIDs = append(fatIDs, sid)
+			if err := addFAT(sid); err != nil {
+				return bad(err)
+			}
 		}
 	}
 	next := difFirst
@@ -198,7 +212,9 @@ func parseCompound(r io.ReaderAt, size int64, match func(string) bool) (*cfbRead
 		for j := 0; j+4 < len(b) && len(fatIDs) < int(fatCount); j += 4 {
 			sid := binary.LittleEndian.Uint32(b[j : j+4])
 			if sid != cfbFree {
-				fatIDs = append(fatIDs, sid)
+				if err := addFAT(sid); err != nil {
+					return bad(err)
+				}
 			}
 		}
 		next = binary.LittleEndian.Uint32(b[len(b)-4:])

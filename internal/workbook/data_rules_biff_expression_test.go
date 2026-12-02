@@ -101,7 +101,7 @@ func TestBIFFFormulaCorrectedCacheIgnoresPreviousBIFFNamespace(t *testing.T) {
 		t.Fatal(row, err)
 	}
 	for _, path := range []string{idx.XMLPath, idx.IndexPath} {
-		previous := strings.Replace(path, fmt.Sprintf("-biff%d", biffRowReaderVersion), "-biff2", 1)
+		previous := strings.Replace(path, fmt.Sprintf("-biff%d", biffRowReaderVersion), "-biff3", 1)
 		if previous == path {
 			t.Fatal("new reader still uses old BIFF namespace")
 		}

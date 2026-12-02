@@ -49,7 +49,7 @@ func FormatDecimalDisplay(raw, format string, id int) (string, bool) {
 	if IsDateFormat(section) || ambiguousFixedLiterals(section) {
 		return "", false
 	}
-	clean, currency, parens := cleanNumberFormat(section)
+	clean, first, last, parens := cleanNumberFormat(section)
 	if strings.EqualFold(strings.TrimSpace(clean), "General") && !strings.ContainsAny(section, `"\_*`) {
 		// A color directive does not turn the General keyword into literal
 		// text. Quoted/escaped "General" must remain a literal instead.
@@ -58,15 +58,6 @@ func FormatDecimalDisplay(raw, format string, id int) (string, bool) {
 	if n.Digits == "0" && len(sections) >= 3 {
 		if dash, ok := formatZeroSectionDash(section); ok {
 			return dash, true
-		}
-	}
-	first, last := -1, -1
-	for i := range clean {
-		if strings.ContainsRune("0#?", rune(clean[i])) {
-			if first == -1 {
-				first = i
-			}
-			last = i
 		}
 	}
 	if first == -1 {
@@ -102,7 +93,7 @@ func FormatDecimalDisplay(raw, format string, id int) (string, bool) {
 		return "", false
 	}
 	// Keep literal placement, including a percent sign before the mask.
-	text = currency + prefix + text + suffix
+	text = prefix + text + suffix
 	if n.Negative {
 		if parens {
 			if !strings.HasPrefix(text, "(") {

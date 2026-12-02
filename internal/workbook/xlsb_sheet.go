@@ -90,6 +90,9 @@ func (m *xlsbSheetData) capture(kind uint16, data []byte) error {
 			m.Layout.DefaultCol = col
 		}
 	case brtColInfo:
+		if len(m.Layout.ColStates) >= 100000 || len(m.Columns) >= 100000 {
+			return errors.New("XLSB 列样式范围数量超限")
+		}
 		first, last := int(f.u32())+1, int(f.u32())+1
 		width, style, flags := f.u32(), f.u32(), f.u16()
 		if first <= 0 || last < first || last > formats.ExcelColumns || width > math.MaxUint16 || style > formats.XLSXStyleRecords {
@@ -251,7 +254,7 @@ func (w *Workbook) walkXLSBRows(meta SheetMeta, previewRows, previewCols int, ca
 		return emit(row+1, style, cells)
 	}
 	var begin, inData, dataDone, end bool
-	err = readXLSBPartWithReader(src, 0, wrap, func(kind uint16, data []byte) error {
+	err = readXLSBPartWithReader(src, uint64(maxSheetXMLSize), wrap, func(kind uint16, data []byte) error {
 		select {
 		case <-cancel:
 			return context.Canceled
@@ -516,7 +519,7 @@ func (w *Workbook) xlsbSheetMeta(ctx context.Context, sheet SheetMeta) (*xlsbShe
 	defer pkg.Close()
 	meta := newXLSBSheetData(w.normalDigitWidth())
 	var ended bool
-	err = readXLSBPart(parts[sheet.Path], 0, func(kind uint16, data []byte) error {
+	err = readXLSBPart(parts[sheet.Path], uint64(maxSheetXMLSize), func(kind uint16, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

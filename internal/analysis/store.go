@@ -36,10 +36,11 @@ type Report struct {
 	Updated string `json:"updated"`
 }
 type Workspace struct {
-	Version        int      `json:"version"`
-	Sheets         []Sheet  `json:"sheets"`
-	Reports        []Report `json:"reports"`
-	DashboardOrder []string `json:"dashboardOrder,omitempty"`
+	Version         int              `json:"version"`
+	Sheets          []Sheet          `json:"sheets"`
+	Reports         []Report         `json:"reports"`
+	DashboardOrder  []string         `json:"dashboardOrder,omitempty"`
+	DashboardConfig *DashboardConfig `json:"dashboardConfig,omitempty"`
 }
 
 func EmptyWorkspace() Workspace { return Workspace{Version: 1, Sheets: []Sheet{}, Reports: []Report{}} }
@@ -85,12 +86,17 @@ func LoadWorkspace(path string) (Workspace, error) {
 	return w, nil
 }
 func SaveWorkspace(path string, w Workspace) error {
-	if w.Version < 1 || w.Version > 6 || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
+	if w.Version < 1 || w.Version > 7 || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return errors.New("分析工作区内容无效")
 	}
+	knownReports := make(map[string]bool, len(w.Reports))
 	for _, report := range w.Reports {
+		knownReports[report.ID] = true
 		if err := ValidateSource(report.Query); err != nil {
 			return err
+		}
+		if QueryUsesV7(report.Query) {
+			w.Version = max(w.Version, 7)
 		}
 		if report.Query.Composition != nil {
 			w.Version = max(w.Version, 6)
@@ -121,6 +127,12 @@ func SaveWorkspace(path string, w Workspace) error {
 			}
 			w.Version = max(w.Version, 2) // Never downgrade a workspace with tree reports.
 		}
+	}
+	if w.DashboardConfig != nil {
+		if err := ValidateDashboardConfig(w.DashboardConfig, knownReports); err != nil {
+			return err
+		}
+		w.Version = max(w.Version, 7)
 	}
 	for _, s := range w.Sheets {
 		if len(s.Columns) > MaxSheetCols || len(s.Rows) > MaxSheetRows {

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"excellens/internal/excelformula"
 )
 
 func registerTextFunctions(add functionRegistrar) {
@@ -196,20 +198,49 @@ func textFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 			}
 			matchEnd = mode == 1
 		}
-		hay, needle := text, delimiter
-		if ignore {
-			hay = strings.ToUpper(hay)
-			needle = strings.ToUpper(needle)
-		}
-		positions := []int{}
+		type matchSpan struct{ start, end int }
+		positions := []matchSpan{}
 		if delimiter != "" {
-			for from := 0; from <= len(hay); {
-				at := strings.Index(hay[from:], needle)
-				if at < 0 {
-					break
+			if !ignore {
+				for from := 0; from <= len(text); {
+					at := strings.Index(text[from:], delimiter)
+					if at < 0 {
+						break
+					}
+					positions = append(positions, matchSpan{from + at, from + at + len(delimiter)})
+					from += at + len(delimiter)
 				}
-				positions = append(positions, from+at)
-				from += at + len(needle)
+			} else {
+				// Fold per rune while tracking exact UTF-8 byte offsets in the
+				// original text, avoiding out-of-bounds slices when case folding
+				// changes UTF-8 byte length (e.g. 'ɐ' U+0250 -> 'Ɐ' U+2C6F).
+				hayFolded := make([]rune, 0, len(text))
+				byteOffsets := make([]int, 0, len(text)+1)
+				for idx, r := range text {
+					hayFolded = append(hayFolded, excelformula.FoldRune(r))
+					byteOffsets = append(byteOffsets, idx)
+				}
+				byteOffsets = append(byteOffsets, len(text))
+				needleFolded := make([]rune, 0, len(delimiter))
+				for _, r := range delimiter {
+					needleFolded = append(needleFolded, excelformula.FoldRune(r))
+				}
+				nLen := len(needleFolded)
+				for i := 0; i+nLen <= len(hayFolded); {
+					matched := true
+					for j := 0; j < nLen; j++ {
+						if hayFolded[i+j] != needleFolded[j] {
+							matched = false
+							break
+						}
+					}
+					if matched {
+						positions = append(positions, matchSpan{byteOffsets[i], byteOffsets[i+nLen]})
+						i += nLen
+					} else {
+						i++
+					}
+				}
 			}
 		}
 		index := int(instance - 1)
@@ -234,11 +265,11 @@ func textFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 			}
 			return FormulaValue{}, errors.New("#N/A 未找到分隔符")
 		}
-		at := positions[index]
+		span := positions[index]
 		if n.op == "TEXTBEFORE" {
-			return TextValue(text[:at]), nil
+			return TextValue(text[:span.start]), nil
 		}
-		return TextValue(text[at+len(delimiter):]), nil
+		return TextValue(text[span.end:]), nil
 	}
 	return FormulaValue{}, errors.New("#NAME? 未注册文本函数")
 }

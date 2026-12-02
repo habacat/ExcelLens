@@ -304,12 +304,19 @@ func (a *App) runDatabaseImport(ctx context.Context, job *databaseImportJob, req
 		return err
 	}
 	a.archiveMu.Lock()
-	if a.archiveView != expectedArchive || !a.installWorkbook(wb, expected, true) {
+	ok, waitOld := false, (func())(nil)
+	if a.archiveView == expectedArchive {
+		ok, waitOld = a.detachAndInstallWorkbook(wb, expected, true)
+	}
+	if !ok {
 		a.archiveMu.Unlock()
 		return i18n.Error("service.database.snapshotSavedDatabaseSnapshotCurrent")
 	}
 	view, archiveJob := a.detachArchiveLocked()
 	a.archiveMu.Unlock()
+	if waitOld != nil {
+		waitOld()
+	}
 	finishClosedArchive(view, archiveJob)
 	a.recordRecent(wb)
 	job.mu.Lock()

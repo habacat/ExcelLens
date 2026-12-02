@@ -130,7 +130,7 @@ func (a *App) handleSearchResults(w http.ResponseWriter, r *http.Request) {
 	ticket := j.Ticket
 	j.mu.RUnlock()
 	download := r.URL.Path == "/api/search/export"
-	if download && (ticket == "" || ticket != q.Get("ticket")) {
+	if download && !tokensEqual(q.Get("ticket"), ticket) {
 		http.Error(w, "Forbidden", 403)
 		return
 	}

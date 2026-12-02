@@ -82,7 +82,11 @@ func (a *App) handleAnalysisWorkspace(w http.ResponseWriter, r *http.Request) {
 	for _, s := range data.Sheets {
 		sheets = append(sheets, map[string]any{"id": s.ID, "name": s.Name, "columns": s.Columns, "rows": len(s.Rows), "updated": s.Updated, "revision": s.Revision})
 	}
-	writeJSON(w, map[string]any{"sheets": sheets, "reports": data.Reports, "dashboardOrder": data.DashboardOrder, "sourceSheets": wb.Sheets, "workbook": wb.DisplayName, "fingerprint": wb.Fingerprint})
+	resp := map[string]any{"sheets": sheets, "reports": data.Reports, "dashboardOrder": data.DashboardOrder, "sourceSheets": wb.Sheets, "workbook": wb.DisplayName, "fingerprint": wb.Fingerprint}
+	if data.DashboardConfig != nil {
+		resp["dashboardConfig"] = data.DashboardConfig
+	}
+	writeJSON(w, resp)
 }
 func (a *App) handleAnalysisSheet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -393,6 +397,15 @@ func (a *App) handleAnalysisDelete(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					v.DashboardOrder = filtered
+					if v.DashboardConfig != nil && len(v.DashboardConfig.Widgets) > 0 {
+						kept := v.DashboardConfig.Widgets[:0]
+						for _, wd := range v.DashboardConfig.Widgets {
+							if wd.ReportID != req.ID {
+								kept = append(kept, wd)
+							}
+						}
+						v.DashboardConfig.Widgets = kept
+					}
 					return nil
 				}
 			}
@@ -439,6 +452,51 @@ func (a *App) handleAnalysisDashboardOrder(w http.ResponseWriter, r *http.Reques
 			seen[id] = true
 		}
 		ws.DashboardOrder = append([]string{}, req.IDs...)
+		return nil
+	})
+	if err != nil {
+		writeFailure(w, 400, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"saved": true})
+}
+
+func (a *App) handleAnalysisDashboardConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
+	wb := requireAnalysisWorkbook(a, w)
+	if wb == nil {
+		return
+	}
+	if key := r.Header.Get("X-ExcelLens-Workbook"); key != "" && key != wb.Fingerprint {
+		writeMessage(w, 409, "service.analysisQueryJob.workbookSwitchedReselectAnalysisData")
+		return
+	}
+	var req struct {
+		Config *analysis.DashboardConfig `json:"config"`
+	}
+	if err := decodeAnalysis(r, &req); err != nil {
+		writeMessage(w, 400, "service.analysisWorkspace.invalidParameterFormat")
+		return
+	}
+	err := a.editAnalysis(wb, func(ws *analysis.Workspace) error {
+		known := make(map[string]bool, len(ws.Reports))
+		for _, rp := range ws.Reports {
+			known[rp.ID] = true
+		}
+		if req.Config != nil {
+			if err := analysis.ValidateDashboardConfig(req.Config, known); err != nil {
+				return err
+			}
+			cfgCopy := *req.Config
+			cfgCopy.Widgets = append([]analysis.DashboardWidget(nil), req.Config.Widgets...)
+			cfgCopy.Slicers = append([]analysis.DashboardSlicer(nil), req.Config.Slicers...)
+			ws.DashboardConfig = &cfgCopy
+		} else {
+			ws.DashboardConfig = nil
+		}
 		return nil
 	})
 	if err != nil {
@@ -499,6 +557,7 @@ func (a *App) registerAnalysisRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/analysis/materialize", a.handleAnalysisMaterialize)
 	mux.HandleFunc("/api/analysis/detail/materialize", a.handleAnalysisMaterializeDetail)
 	mux.HandleFunc("/api/analysis/dashboard/order", a.handleAnalysisDashboardOrder)
+	mux.HandleFunc("/api/analysis/dashboard/config", a.handleAnalysisDashboardConfig)
 	mux.HandleFunc("/api/analysis/export", a.handleAnalysisExport)
 	mux.HandleFunc("/api/settings/analysis-display", a.handleAnalysisDisplay)
 }

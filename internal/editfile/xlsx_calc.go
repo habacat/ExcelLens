@@ -126,7 +126,8 @@ func calcPropertiesPatches(ctx context.Context, data []byte) ([]xmlPatch, error)
 			if data[pos-1] == '/' {
 				pos--
 			}
-			patches = append(changed, xmlPatch{from: pos, to: pos, data: settings.String()})
+			patches = append(patches, changed...)
+			patches = append(patches, xmlPatch{from: pos, to: pos, data: settings.String()})
 		case xml.EndElement:
 			if e.parent() == "" && token.Name.Local == "workbook" && !found {
 				patches = append(patches, xmlPatch{from: e.from, to: e.from, data: `<calcPr xmlns="` + mainNS + `"` + settings.String() + `/>`})

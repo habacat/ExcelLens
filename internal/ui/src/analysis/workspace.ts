@@ -8,10 +8,12 @@ import { QueryEditor, parseAggregateKind } from './query-editor.ts';
 import type {
   AnalysisField,
   AnalysisFieldsResponse,
+  AnalysisMetric,
   AnalysisQueryStatusResponse,
   AnalysisReport,
   AnalysisResult,
   AnalysisSortOrder,
+  AnalysisTransform,
   CompositionDefinition,
   CompositionTaskResult,
   DrillRow,
@@ -37,6 +39,7 @@ import {
   requireEl,
   requireInput,
   requireSelect,
+  safeSameOriginUrl,
 } from '../core/dom.ts';
 import { requireFileFormats } from '../core/formats.ts';
 import { interfaceLocale, t, t as localize } from '../core/i18n.ts';
@@ -54,6 +57,7 @@ import {
   type MutableAnalysisWorkspace,
 } from './dashboard.ts';
 import { AnalysisDrafts, type AnalysisDraftRecord } from './drafts.ts';
+import { FormulaBuilderModal, type FormulaBuilderMode } from './formula-builder.ts';
 import { AnalysisIssues } from './issues.ts';
 import {
   AnalysisPivotView,
@@ -130,6 +134,7 @@ export interface AnalysisWorkspaceOptions {
   readonly exportIssues?: (jobId: string, protectCSV: boolean) => void;
   readonly exportClusters?: (jobId: string, protectCSV: boolean) => void;
   readonly onNavigate?: (sheet: string, ref: string) => void | Promise<void>;
+  readonly onOpen?: () => void;
   readonly workbookReady?: Promise<void>;
   readonly askText?: (title: string, initial?: string, hint?: string) => Promise<string | null>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
@@ -278,6 +283,7 @@ export class AnalysisWorkspace {
   private readonly activityOverride?: ActivityService;
   private readonly formats: FileFormatsRegistry;
   private readonly onNavigate?: (sheet: string, ref: string) => void | Promise<void>;
+  private readonly onOpen?: () => void;
   private readonly askTextOverride?: (
     title: string,
     initial?: string,
@@ -305,8 +311,10 @@ export class AnalysisWorkspace {
   public readonly composition: CompositionPanel;
   public readonly snapshots: SnapshotsController;
   public readonly recovery: RecoveryJournal<AnalysisDraftRecord>;
+  private readonly formulaBuilder = new FormulaBuilderModal();
 
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  private autoRunTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(root: HTMLElement, options: AnalysisWorkspaceOptions) {
     this.root = root;
@@ -319,6 +327,7 @@ export class AnalysisWorkspace {
     this.activityOverride = options.activity;
     this.formats = options.formats ?? requireFileFormats();
     this.onNavigate = options.onNavigate;
+    this.onOpen = options.onOpen;
     this.askTextOverride = options.askText;
     this.downloadBlobFn = options.downloadBlob ?? downloadBlob;
     this.onToastOverride = options.onToast;
@@ -384,7 +393,16 @@ export class AnalysisWorkspace {
     const askTextFn = (title: string, initial = '', hint = localize('ui.workspace.enterName')): Promise<string | null> =>
       this.askText(title, initial, hint);
 
-    this.queryEditor = new QueryEditor(this.state, (text, tone) => this.toast(text, tone), field => this.loadFieldProfile(field));
+    this.queryEditor = new QueryEditor(
+      this.state,
+      (text, tone) => this.toast(text, tone),
+      (field) => this.loadFieldProfile(field),
+      {
+        onMutate: () => this.onQueryMutated(),
+        onOpenFormula: (mode, opts) => this.openFormulaBuilder(mode, opts),
+        loadFrequentValues: (fieldId) => this.loadFrequentValues(fieldId),
+      },
+    );
     this.drafts = new AnalysisDrafts();
     this.compositionTasks = new SourceTasks({
       api: this.api,
@@ -582,7 +600,7 @@ export class AnalysisWorkspace {
         if (!guard()) throw new Error(localize('ui.workspace.analysisSourceChangedRecheck'));
         const q = this.state.query;
         if (!q) return;
-        if (q.transforms.length >= 8) {
+        if (q.transforms.length >= 12) {
           throw new Error(localize('ui.workspace.upCalculatedColumnsRemoveSome'));
         }
         q.transforms.push(cloneJson(step));
@@ -657,6 +675,13 @@ export class AnalysisWorkspace {
       navigateSheet: (id, row, col) => this.navigateSheet(id, row, col),
       navigateWorkbook: (sheet, ref) => this.navigateWorkbook(sheet, ref),
       close: () => this.close(),
+      onSortChange: (sort, sortMetric) => {
+        if (!this.state.query) return;
+        this.state.query.sort = sort;
+        if (sortMetric !== undefined) this.state.query.sortMetric = sortMetric;
+        this.queryEditor.renderBuilder();
+        void this.run();
+      },
     });
 
     this.dashboardController = new AnalysisDashboardController({
@@ -674,7 +699,7 @@ export class AnalysisWorkspace {
       renderResult: (result, q) => this.pivotView.renderResult(result, q),
       drill: (keys, colKey, offset, columnSelected) =>
         this.pivotView.drill(keys, colKey, offset, columnSelected),
-      openResultImage: (snapshot, canvas, expectedResult, mode, index, title, current) =>
+      openResultImage: (snapshot, canvas, expectedResult, mode, index, title, current, view) =>
         this.pivotView.openResultImage(
           snapshot,
           canvas,
@@ -683,6 +708,7 @@ export class AnalysisWorkspace {
           index,
           title,
           current,
+          view,
         ),
       allFields: () => this.queryEditor.allFields(),
       setTab: (tab) => this.setTab(tab),
@@ -766,14 +792,125 @@ export class AnalysisWorkspace {
       aggregate: 'count',
       metrics: [],
       filters: [],
+      filterLogic: '',
+      having: [],
       transforms: [],
       sort: 'value_desc',
+      sortMetric: 0,
+      columnSort: '',
       top: 30,
       precision: 2,
       chart: 'bar',
       chartMetric: 0,
       layout: '',
     };
+  }
+
+  private markQueryDirty(dirty: boolean): void {
+    const badge = byId('analysisDirtyBadge');
+    if (badge) badge.hidden = !dirty || !this.state.activeResult;
+    const runBtn = queryButton('analysisRun');
+    if (runBtn) runBtn.classList.toggle('is-dirty', dirty && Boolean(this.state.activeResult));
+  }
+
+  private onQueryMutated(): void {
+    this.markQueryDirty(true);
+    const auto = byId('analysisAutoRun');
+    if (!(auto instanceof HTMLInputElement) || !auto.checked) return;
+    if (!this.state.opened || !this.state.fieldsReady || this.state.fieldsLoading) return;
+    if (this.autoRunTimer !== undefined) clearTimeout(this.autoRunTimer);
+    this.autoRunTimer = setTimeout(() => {
+      this.autoRunTimer = undefined;
+      if (!this.state.opened || this.state.tab !== 'pivot' || !this.state.query) return;
+      const q = this.state.query;
+      const measures = effectiveMetrics(q);
+      const validMeasures = measures.every(
+        (m) =>
+          m.aggregate === 'count' ||
+          (m.aggregate === 'formula' ? Boolean(m.formula?.trim()) : Boolean(m.field)),
+      );
+      const hasContent =
+        q.rows.length > 0 ||
+        q.columns.length > 0 ||
+        measures.some((m) => m.aggregate !== 'count' || Boolean(m.field));
+      if (validMeasures && hasContent) {
+        void this.run();
+      }
+    }, 360);
+  }
+
+  private openFormulaBuilder(
+    mode: FormulaBuilderMode,
+    options: { readonly editTransform?: AnalysisTransform; readonly editMetric?: AnalysisMetric } = {},
+  ): void {
+    const q = this.state.query;
+    if (!q) return;
+    this.formulaBuilder.open({
+      mode,
+      fields: this.queryEditor.allFields(),
+      editTransform: options.editTransform,
+      editMetric: options.editMetric,
+      onApplyTransform: (transform, isEdit) => {
+        if (isEdit && options.editTransform) {
+          options.editTransform.name = transform.name;
+          options.editTransform.source = transform.source;
+          options.editTransform.op = transform.op;
+          options.editTransform.arg = transform.arg;
+        } else {
+          if (q.transforms.length >= 12) {
+            this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
+            return;
+          }
+          q.transforms.push(transform);
+        }
+        this.queryEditor.renderFields();
+        this.queryEditor.renderBuilder();
+        this.onQueryMutated();
+      },
+      onApplyMetric: (metric, isEdit) => {
+        if (isEdit && options.editMetric) {
+          options.editMetric.name = metric.name;
+          options.editMetric.formula = metric.formula;
+          options.editMetric.aggregate = 'formula';
+          options.editMetric.field = '';
+        } else {
+          if (!q.metrics.length && q.value) {
+            q.metrics.push({ field: q.value, aggregate: q.aggregate, name: '' });
+          }
+          if (q.metrics.length >= 6) {
+            this.toast(localize('ui.queryEditor.upIndicatorsPerAnalysis'), 'warning');
+            return;
+          }
+          q.metrics.push(metric);
+        }
+        const first = q.metrics[0];
+        if (first) {
+          q.value = first.aggregate === 'formula' ? '' : first.field || '';
+          q.aggregate = first.aggregate;
+        }
+        this.queryEditor.renderBuilder();
+        this.onQueryMutated();
+      },
+    });
+  }
+
+  private async loadFrequentValues(
+    fieldId: string,
+  ): Promise<readonly { readonly value: string; readonly count: number }[]> {
+    if (!this.state.opened || !this.state.fieldsReady || !fieldId || fieldId.startsWith('D_')) {
+      return [];
+    }
+    const info = await this.api(
+      `/api/analysis/profile?${new URLSearchParams({
+        source: this.state.source,
+        headerRow: String(this.state.headerRow),
+        field: fieldId,
+        ...(this.sourceRows.binding?.id ? { sourceId: this.sourceRows.binding.id } : {}),
+      }).toString()}`,
+      undefined,
+      decodeAnalysisProfileResponse,
+    );
+    return info.frequent;
   }
 
   private appendCompositionSources(select: HTMLSelectElement): void {
@@ -923,6 +1060,7 @@ export class AnalysisWorkspace {
         return;
       }
       if (ticket !== this.state.openSerial) return;
+      this.onOpen?.();
       this.state.opened = true;
       this.root.hidden = false;
       document.body.classList.add('analysis-mode');
@@ -949,6 +1087,7 @@ export class AnalysisWorkspace {
         this.state.jobID = '';
         this.state.jobSeq++;
         this.pivotView.clearResultDisplay();
+        this.dashboardController.resetRuntimeState();
       }
       this.state.fingerprint = this.state.workspace.fingerprint || '';
       this.state.book = status.book || '';
@@ -1011,6 +1150,12 @@ export class AnalysisWorkspace {
       clearTimeout(this.toastTimer);
       this.toastTimer = undefined;
     }
+    if (this.autoRunTimer !== undefined) {
+      clearTimeout(this.autoRunTimer);
+      this.autoRunTimer = undefined;
+    }
+    this.root.classList.remove('is-presenting');
+    this.dashboardController.resetRuntimeState();
     this.state.dashboardObserver?.disconnect();
     this.state.dashboardObserver = null;
     this.state.openActivity?.end();
@@ -1545,6 +1690,10 @@ export class AnalysisWorkspace {
   }
 
   private async run(): Promise<void> {
+    if (this.autoRunTimer !== undefined) {
+      clearTimeout(this.autoRunTimer);
+      this.autoRunTimer = undefined;
+    }
     ++this.state.reportOpenSerial;
     if (!this.state.fieldsReady || this.state.fieldsLoading || !this.state.fields.length) {
       this.toast(localize('ui.workspace.successfullyReadFieldsSelectedRange'), 'warning');
@@ -1556,8 +1705,12 @@ export class AnalysisWorkspace {
       return;
     }
     const measures = effectiveMetrics(q);
-    if (measures.some((m) => m.aggregate !== 'count' && !m.field)) {
+    if (measures.some((m) => m.aggregate !== 'count' && m.aggregate !== 'formula' && !m.field)) {
       this.toast(localize('ui.workspace.valueIndicatorsMustBeSelected'), 'warning');
+      return;
+    }
+    if (measures.some((m) => m.aggregate === 'formula' && !m.formula?.trim())) {
+      this.toast(localize('ui.formulaBuilder.exprRequired'), 'warning');
       return;
     }
     if (
@@ -1593,6 +1746,7 @@ export class AnalysisWorkspace {
     }));
     revalidateChartExport();
     this.pivotView.bindTreeResult();
+    this.markQueryDirty(false);
     return true;
   }
 
@@ -1725,7 +1879,7 @@ export class AnalysisWorkspace {
           this.navigateWorkbook(target.sheet, `${labelColumn(target.col)}${target.row}`);
         }
       } else if (popup) {
-        popup.location.assign(target.url);
+        popup.location.assign(safeSameOriginUrl(target.url));
         handled = true;
       } else {
         this.toast(localize('ui.workspace.allowOpenSourceWindowTry'), 'warning');
@@ -2074,6 +2228,7 @@ export class AnalysisWorkspace {
     requireSelect('analysisLayout').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.layout = requireSelect('analysisLayout').value === 'tree' ? 'tree' : '';
+        this.onQueryMutated();
       }
     });
     requireSelect('analysisAggregate').addEventListener('change', () => {
@@ -2082,21 +2237,126 @@ export class AnalysisWorkspace {
       q.aggregate = parseAggregateKind(requireSelect('analysisAggregate').value);
       const first = q.metrics[0];
       if (first) first.aggregate = q.aggregate;
+      this.onQueryMutated();
     });
     requireSelect('analysisSort').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.sort = parseSortOrder(requireSelect('analysisSort').value);
+        this.onQueryMutated();
       }
     });
+    const colSortSelect = byId('analysisColumnSort');
+    if (colSortSelect instanceof HTMLSelectElement) {
+      colSortSelect.addEventListener('change', () => {
+        if (this.state.query) {
+          this.state.query.columnSort = parseSortOrder(colSortSelect.value);
+          this.onQueryMutated();
+        }
+      });
+    }
+    const fltLogicSelect = byId('analysisFilterLogic');
+    if (fltLogicSelect instanceof HTMLSelectElement) {
+      fltLogicSelect.addEventListener('change', () => {
+        if (this.state.query) {
+          this.state.query.filterLogic = fltLogicSelect.value === 'or' ? 'or' : '';
+          this.onQueryMutated();
+        }
+      });
+    }
     requireInput('analysisTop').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.top = Number(requireInput('analysisTop').value);
+        this.onQueryMutated();
       }
     });
     requireInput('analysisPrecision').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.precision = Number(requireInput('analysisPrecision').value);
+        this.onQueryMutated();
       }
+    });
+
+    // Studio UI chrome controls
+    const wsMenu = byId('analysisWorkspaceMenu');
+    if (wsMenu instanceof HTMLDetailsElement) {
+      wsMenu.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          wsMenu.open = false;
+        });
+      });
+    }
+    queryButton('analysisToggleSidebar')?.addEventListener('click', () => {
+      this.root.querySelector('.analysis-layout')?.classList.toggle('is-sidebar-collapsed');
+      setTimeout(() => resizeCharts(), 50);
+    });
+    queryButton('analysisFormulaRowBtn')?.addEventListener('click', () => {
+      this.openFormulaBuilder('expr');
+    });
+    queryButton('analysisFormulaMetricBtn')?.addEventListener('click', () => {
+      this.openFormulaBuilder('metric');
+    });
+    queryButton('analysisAddHaving')?.addEventListener('click', () => {
+      this.queryEditor.addHavingRule();
+    });
+    const viewModeGroup = byId('analysisViewMode');
+    viewModeGroup?.addEventListener('click', (e: MouseEvent) => {
+      const btn =
+        e.target instanceof Element
+          ? e.target.closest<HTMLButtonElement>('button[data-view-mode]')
+          : null;
+      const mode = btn?.dataset.viewMode;
+      if (mode !== 'split' && mode !== 'chart' && mode !== 'table') return;
+      viewModeGroup.querySelectorAll<HTMLButtonElement>('button[data-view-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.viewMode === mode);
+      });
+      const chartCard = byId('analysisChartCard');
+      const tableCard = byId('analysisTableCard');
+      if (chartCard) chartCard.hidden = mode === 'table';
+      if (tableCard) tableCard.hidden = mode === 'chart';
+      const panel = this.root.querySelector<HTMLElement>('[data-analysis-panel="pivot"]');
+      if (panel) panel.dataset.viewMode = mode;
+      if (mode !== 'table') setTimeout(() => resizeCharts(), 40);
+    });
+    const chartLabelsToggle = byId('analysisChartLabelsToggle');
+    if (chartLabelsToggle instanceof HTMLInputElement) {
+      chartLabelsToggle.addEventListener('change', () => this.pivotView.renderChart());
+    }
+    const refModeSel = byId('analysisChartRefMode');
+    const refValInput = byId('analysisChartRefValue');
+    if (refModeSel instanceof HTMLSelectElement) {
+      refModeSel.addEventListener('change', () => {
+        if (refValInput instanceof HTMLInputElement) {
+          refValInput.hidden = refModeSel.value !== 'fixed';
+        }
+        this.pivotView.renderChart();
+      });
+    }
+    if (refValInput instanceof HTMLInputElement) {
+      refValInput.addEventListener('change', () => this.pivotView.renderChart());
+    }
+    const pivotSearch = byId('analysisPivotSearch');
+    if (pivotSearch instanceof HTMLInputElement) {
+      pivotSearch.addEventListener('input', () => {
+        this.pivotView.pivotSearch = pivotSearch.value;
+        this.pivotView.renderPivot();
+      });
+    }
+    const pivotStyleGroup = byId('analysisPivotStyle');
+    pivotStyleGroup?.addEventListener('click', (e: MouseEvent) => {
+      const btn =
+        e.target instanceof Element
+          ? e.target.closest<HTMLButtonElement>('button[data-pivot-style]')
+          : null;
+      const st = btn?.dataset.pivotStyle;
+      if (st !== 'none' && st !== 'bars' && st !== 'heat' && st !== 'sign') return;
+      this.pivotView.pivotStyle = st;
+      pivotStyleGroup
+        .querySelectorAll<HTMLButtonElement>('button[data-pivot-style]')
+        .forEach((b) => b.classList.toggle('is-active', b.dataset.pivotStyle === st));
+      this.pivotView.renderPivot();
+    });
+    queryButton('analysisPivotCopy')?.addEventListener('click', () => {
+      void this.pivotView.copyPivotTable();
     });
 
     requireButton('analysisChartImage').addEventListener('click', () =>
@@ -2142,7 +2402,7 @@ export class AnalysisWorkspace {
       const firstField = this.state.fields[0];
       const q = this.state.query;
       if (!firstField || !q) return;
-      if (q.transforms.length >= 8) {
+      if (q.transforms.length >= 12) {
         this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
         return;
       }
@@ -2155,12 +2415,13 @@ export class AnalysisWorkspace {
       });
       this.queryEditor.renderFields();
       this.queryEditor.renderBuilder();
+      this.onQueryMutated();
     });
     requireButton('analysisAddTransform').addEventListener('click', () => {
       const firstField = this.state.fields[0];
       const q = this.state.query;
       if (!firstField || !q) return;
-      if (q.transforms.length >= 8) {
+      if (q.transforms.length >= 12) {
         this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
         return;
       }
@@ -2173,6 +2434,7 @@ export class AnalysisWorkspace {
       });
       this.queryEditor.renderFields();
       this.queryEditor.renderBuilder();
+      this.onQueryMutated();
     });
 
     requireButton('analysisRun').addEventListener('click', () => {
@@ -2213,6 +2475,7 @@ export class AnalysisWorkspace {
       this.state.reportCache.clear();
       this.dashboardController.renderDashboard();
     });
+    this.dashboardController.bindToolbar();
     const templateSearch = requireInput('analysisTemplateSearch');
     templateSearch.addEventListener('input', () => {
       this.state.templateText = templateSearch.value;
@@ -2255,6 +2518,11 @@ export class AnalysisWorkspace {
           e.stopPropagation();
           return;
         }
+        if (this.dashboardController.isPresenting()) {
+          this.dashboardController.togglePresent(false);
+          e.stopPropagation();
+          return;
+        }
         this.close();
         e.stopPropagation();
       }
@@ -2271,6 +2539,9 @@ export class AnalysisWorkspace {
       if (this.state.opened && this.state.activeResult && this.state.activeResultQuery) {
         this.pivotView.renderMetrics(this.state.activeResult, this.state.activeResultQuery);
         this.pivotView.renderPivot(this.state.pivotLimit || 150);
+      }
+      if (this.state.opened && this.state.tab === 'dashboard') {
+        this.dashboardController.refreshDisplayedCards();
       }
     });
   }

@@ -76,17 +76,16 @@ func (r *RowOrder) Close() error {
 	if r.data.refs.Add(-1) != 0 {
 		return nil
 	}
+	var err error
 	if len(r.data.mapping) != 0 {
-		if err := UnmapFile(r.data.mapping); err != nil {
-			return err
-		}
+		err = UnmapFile(r.data.mapping)
 		r.data.mapping = nil
 	}
 	if r.data.file != nil {
-		return r.data.file.Discard()
+		err = errors.Join(err, r.data.file.Discard())
 	}
 	r.data.rows, r.data.inverse = nil, nil
-	return nil
+	return err
 }
 
 func (r *RowOrder) Len() int {

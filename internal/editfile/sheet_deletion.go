@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 
 	"excellens/internal/opc"
 	"excellens/internal/workbook"
@@ -15,8 +16,17 @@ import (
 // Excel stores a deleted sheet reference as #REF! in a cell formula.
 func (p *xlsxPackage) writeSheetDeletion(ctx context.Context, dst io.Writer, updates map[string][]byte, views map[string][]xmlPatch) (opc.Receipt, error) {
 	var out opc.Receipt
+	dir := ""
+	switch w := dst.(type) {
+	case *boundedCopy:
+		if w.file != nil {
+			dir = filepath.Dir(w.file.Name())
+		}
+	case *os.File:
+		dir = filepath.Dir(w.Name())
+	}
 	write := func(w io.Writer) (opc.Receipt, error) { return p.writePatchedValueStructure(ctx, w, updates, views) }
-	err := withWrittenStructure(ctx, "", write, func(next *xlsxPackage, file *workbook.EditSourceFile) error {
+	err := withWrittenStructure(ctx, dir, write, func(next *xlsxPackage, file *workbook.EditSourceFile) error {
 		book, err := next.readPart(ctx, workbookPart)
 		if err != nil {
 			return err

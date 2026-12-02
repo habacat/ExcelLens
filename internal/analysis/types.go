@@ -6,6 +6,7 @@ package analysis
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"excellens/internal/sourceview"
@@ -52,30 +53,37 @@ type Transform struct {
 // Metric describes an independent measure; metrics are aggregated in the same
 // source scan. Empty Metrics preserves compatibility with 1.2.0 reports.
 type Metric struct {
-	Field          string `json:"field,omitempty"`
-	Aggregate      string `json:"aggregate"`
-	Name           string `json:"name,omitempty"`
-	Comparison     string `json:"comparison,omitempty"`
-	ComparisonAxis string `json:"comparisonAxis,omitempty"`
+	Field            string `json:"field,omitempty"`
+	Aggregate        string `json:"aggregate"`
+	Name             string `json:"name,omitempty"`
+	Formula          string `json:"formula,omitempty"`
+	Comparison       string `json:"comparison,omitempty"`
+	ComparisonAxis   string `json:"comparisonAxis,omitempty"`
+	ComparisonWindow int    `json:"comparisonWindow,omitempty"`
 }
 type Query struct {
-	Source      string             `json:"source"`
-	SourceScope *sourceview.Scope  `json:"sourceScope,omitempty"`
-	Composition *sourceview.Append `json:"composition,omitempty"`
-	HeaderRow   int                `json:"headerRow,omitempty"`
-	Rows        []string           `json:"rows"`
-	Columns     []string           `json:"columns,omitempty"`
-	Value       string             `json:"value,omitempty"`
-	Aggregate   string             `json:"aggregate"`
-	Metrics     []Metric           `json:"metrics,omitempty"`
-	Filters     []Filter           `json:"filters,omitempty"`
-	Transforms  []Transform        `json:"transforms,omitempty"`
-	Sort        string             `json:"sort,omitempty"`
-	Top         int                `json:"top,omitempty"`
-	Precision   int                `json:"precision,omitempty"`
-	Chart       string             `json:"chart,omitempty"`
-	ChartMetric int                `json:"chartMetric,omitempty"`
-	Layout      string             `json:"layout,omitempty"`
+	Source           string             `json:"source"`
+	SourceScope      *sourceview.Scope  `json:"sourceScope,omitempty"`
+	Composition      *sourceview.Append `json:"composition,omitempty"`
+	HeaderRow        int                `json:"headerRow,omitempty"`
+	Rows             []string           `json:"rows"`
+	Columns          []string           `json:"columns,omitempty"`
+	Value            string             `json:"value,omitempty"`
+	Aggregate        string             `json:"aggregate"`
+	Metrics          []Metric           `json:"metrics,omitempty"`
+	Filters          []Filter           `json:"filters,omitempty"`
+	DashboardFilters []Filter           `json:"dashboardFilters,omitempty"`
+	FilterLogic      string             `json:"filterLogic,omitempty"`
+	Having           []Filter           `json:"having,omitempty"`
+	Transforms       []Transform        `json:"transforms,omitempty"`
+	Sort             string             `json:"sort,omitempty"`
+	SortMetric       int                `json:"sortMetric,omitempty"`
+	ColumnSort       string             `json:"columnSort,omitempty"`
+	Top              int                `json:"top,omitempty"`
+	Precision        int                `json:"precision,omitempty"`
+	Chart            string             `json:"chart,omitempty"`
+	ChartMetric      int                `json:"chartMetric,omitempty"`
+	Layout           string             `json:"layout,omitempty"`
 }
 type Cell struct {
 	Display    string         `json:"display"`
@@ -143,6 +151,13 @@ func ValidateSource(q Query) error {
 	return nil
 }
 
+// WithinLimits is shared by job admission, workspace restore and full query validation.
+func (q Query) WithinLimits() bool {
+	return len(q.Rows) <= 3 && len(q.Columns) <= 1 && len(q.Filters) <= 8 &&
+		len(q.DashboardFilters) <= MaxDashboardSlicers+1 && len(q.Having) <= 6 &&
+		len(q.Transforms) <= 12 && len(q.Metrics) <= 6
+}
+
 func Validate(q Query, fields []Field) error {
 	if err := validateLayout(q); err != nil {
 		return err
@@ -156,25 +171,21 @@ func Validate(q Query, fields []Field) error {
 	if len(q.Source) > 512 || q.Source == "" {
 		return fmt.Errorf("数据源无效")
 	}
-	if len(q.Rows) > 3 || len(q.Columns) > 1 || len(q.Filters) > 8 || len(q.Transforms) > 8 || len(q.Metrics) > 6 {
+	if !q.WithinLimits() {
 		return fmt.Errorf("维度、条件或计算列超出限制")
 	}
 	if q.Top < 0 || q.Top > 1000 || q.Precision < 0 || q.Precision > 10 {
 		return fmt.Errorf("显示参数无效")
 	}
-	measures := queryMetrics(q)
-	for _, metric := range measures {
-		switch metric.Aggregate {
-		case "count", "sum", "average", "min", "max", "distinct":
-		default:
-			return fmt.Errorf("聚合方式不支持：%s", metric.Aggregate)
-		}
-		if metric.Aggregate != "count" && metric.Field == "" {
-			return fmt.Errorf("请选择数值字段")
-		}
-		if len(metric.Name) > 80 {
-			return fmt.Errorf("指标名称过长")
-		}
+	switch q.FilterLogic {
+	case "", "and", "or":
+	default:
+		return fmt.Errorf("筛选组合逻辑无效")
+	}
+	switch q.ColumnSort {
+	case "", "label_asc", "label_desc", "value_desc", "value_asc":
+	default:
+		return fmt.Errorf("列排序方式无效")
 	}
 	fieldSet := make(map[string]bool, len(fields)+len(q.Transforms))
 	for _, f := range fields {
@@ -184,20 +195,45 @@ func Validate(q Query, fields []Field) error {
 		if err := ValidateTextMapping(t); err != nil {
 			return err
 		}
-		if t.ID == "" || !strings.HasPrefix(t.ID, "D_") || len(t.ID) > 72 || fieldSet[t.ID] || len(t.Name) > 80 || len(t.Arg) > 200 {
+		maxArg := 200
+		if t.Op == "expr" || t.Op == "bucket" {
+			maxArg = MaxExprBytes
+		}
+		if t.ID == "" || !strings.HasPrefix(t.ID, "D_") || len(t.ID) > 72 || fieldSet[t.ID] || len(t.Name) > 80 || len(t.Arg) > maxArg {
 			return fmt.Errorf("计算列名称或标识无效")
 		}
-		if !fieldSet[t.Source] {
-			return fmt.Errorf("计算列引用了不存在的字段：%s", t.Source)
-		}
-		switch t.Op {
-		case "trim", "upper", "lower", "year", "month", "yearmonth", "number", "text", "abs", "multiply", "divide", "prefix", "suffix", "replace", "length", "map_text":
-		case "date", "time", "datetime":
-			if !valueconv.ValidInput(t.Arg) {
-				return fmt.Errorf("日期或时间输入格式无效：%s", t.Arg)
+		if t.Op == "expr" {
+			if t.Source != "" && !fieldSet[t.Source] {
+				return fmt.Errorf("计算列引用了不存在的字段：%s", t.Source)
 			}
-		default:
-			return fmt.Errorf("不支持计算步骤：%s", t.Op)
+			if _, err := CompileRowExpr(t.Arg, fieldSet); err != nil {
+				return err
+			}
+		} else {
+			if !fieldSet[t.Source] {
+				return fmt.Errorf("计算列引用了不存在的字段：%s", t.Source)
+			}
+			switch t.Op {
+			case "trim", "upper", "lower", "year", "quarter", "month", "yearmonth", "week", "day", "weekday", "hour", "number", "text", "abs", "multiply", "divide", "prefix", "suffix", "replace", "length", "coalesce", "map_text":
+			case "split":
+				if _, _, err := parseSplitArg(t.Arg); err != nil {
+					return err
+				}
+			case "substr":
+				if _, _, _, err := parseSubstrArg(t.Arg); err != nil {
+					return err
+				}
+			case "bucket":
+				if _, err := parseBucketRules(t.Arg); err != nil {
+					return err
+				}
+			case "date", "time", "datetime":
+				if !valueconv.ValidInput(t.Arg) {
+					return fmt.Errorf("日期或时间输入格式无效：%s", t.Arg)
+				}
+			default:
+				return fmt.Errorf("不支持计算步骤：%s", t.Op)
+			}
 		}
 		fieldSet[t.ID] = true
 	}
@@ -206,6 +242,33 @@ func Validate(q Query, fields []Field) error {
 			return fmt.Errorf("字段 %s 不存在", s)
 		}
 		return nil
+	}
+	measures := queryMetrics(q)
+	if q.SortMetric < 0 || q.SortMetric >= len(measures) {
+		return fmt.Errorf("排序指标索引无效")
+	}
+	for _, metric := range measures {
+		switch metric.Aggregate {
+		case "count", "sum", "average", "min", "max", "distinct", "median", "p25", "p75", "p90", "p95", "stddev":
+			if metric.Formula != "" {
+				return fmt.Errorf("只有计算指标可以设置公式")
+			}
+			if metric.Aggregate != "count" && metric.Field == "" {
+				return fmt.Errorf("请选择数值字段")
+			}
+			if err := check(metric.Field); err != nil {
+				return err
+			}
+		case "formula":
+			if _, err := CompileAggregateExpr(metric.Formula, fieldSet); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("聚合方式不支持：%s", metric.Aggregate)
+		}
+		if len(metric.Name) > 80 {
+			return fmt.Errorf("指标名称过长")
+		}
 	}
 	for _, f := range q.Rows {
 		if err := check(f); err != nil {
@@ -220,12 +283,7 @@ func Validate(q Query, fields []Field) error {
 	if err := check(q.Value); err != nil {
 		return err
 	}
-	for _, metric := range q.Metrics {
-		if err := check(metric.Field); err != nil {
-			return err
-		}
-	}
-	for _, f := range q.Filters {
+	for _, f := range slices.Concat(q.Filters, q.DashboardFilters) {
 		if err := check(f.Field); err != nil {
 			return err
 		}
@@ -238,12 +296,59 @@ func Validate(q Query, fields []Field) error {
 			return fmt.Errorf("筛选条件不支持：%s", f.Op)
 		}
 	}
+	for _, f := range q.Having {
+		if _, ok := parseHavingMetricIndex(f.Field, len(measures)); !ok {
+			return fmt.Errorf("聚合筛选引用的指标无效：%s", f.Field)
+		}
+		if len(f.Value) > 500 {
+			return fmt.Errorf("筛选值过长")
+		}
+		switch f.Op {
+		case "eq", "neq", "blank", "notblank", "gt", "gte", "lt", "lte", "between":
+		default:
+			return fmt.Errorf("聚合筛选条件不支持：%s", f.Op)
+		}
+	}
+	if len(q.Having) > 0 {
+		if _, err := compileHaving(q.Having, len(measures)); err != nil {
+			return err
+		}
+	}
 	switch q.Sort {
 	case "", "value_desc", "value_asc", "label_asc", "label_desc":
 	default:
 		return fmt.Errorf("排序方式无效")
 	}
 	return nil
+}
+
+// QueryUsesV7 identifies analytics features introduced in workspace format v7
+// so older versions never silently ignore extended aggregates, formulas,
+// advanced quick calculations, transforms, HAVING, or multi-metric sorting.
+func QueryUsesV7(q Query) bool {
+	if q.FilterLogic != "" || len(q.DashboardFilters) > 0 || len(q.Having) > 0 || q.SortMetric != 0 || q.ColumnSort != "" || len(q.Transforms) > 8 {
+		return true
+	}
+	for _, m := range queryMetrics(q) {
+		switch m.Aggregate {
+		case "median", "p25", "p75", "p90", "p95", "stddev", "formula":
+			return true
+		}
+		if m.Formula != "" || m.ComparisonWindow != 0 {
+			return true
+		}
+		switch m.Comparison {
+		case "percent_parent", "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg":
+			return true
+		}
+	}
+	for _, t := range q.Transforms {
+		switch t.Op {
+		case "quarter", "week", "day", "weekday", "hour", "split", "substr", "coalesce", "bucket", "expr":
+			return true
+		}
+	}
+	return false
 }
 
 func queryMetrics(q Query) []Metric {

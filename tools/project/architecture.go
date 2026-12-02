@@ -59,7 +59,7 @@ var allowedInternalImports = map[string][]string{
 }
 
 var allowedCommandImports = map[string][]string{
-	"excellens": {"localstore", "buildinfo", "i18n", "instance", "server", "shellmenu", "tray", "workbook"},
+	"excellens": {"localstore", "buildinfo", "instance", "server", "shellmenu", "tray", "workbook"},
 	"perfprobe": {"workbook"},
 }
 
@@ -95,7 +95,7 @@ func checkPackageImports(name string, data []byte) error {
 			if !internal || !slices.Contains(allowed, target) {
 				return fmt.Errorf("%s crosses package boundary %s/%s -> %s", name, root, owner, projectPath)
 			}
-		} else if root == "internal" && owner == "opc" {
+		} else if root == "internal" && (owner == "opc" || owner == "taskmanager" || owner == "savedconfig") {
 			pkg, err := build.Default.Import(value, "", build.FindOnly|build.IgnoreVendor)
 			if err != nil || !pkg.Goroot {
 				return fmt.Errorf("%s imports %s outside the Go standard library", name, value)

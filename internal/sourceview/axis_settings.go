@@ -3,6 +3,7 @@
 package sourceview
 
 import (
+	"cmp"
 	"errors"
 	"excellens/internal/formats"
 	"slices"
@@ -41,13 +42,13 @@ type AxisOutlineOverride struct {
 }
 
 func CompareOutlineKeys(a, b AxisOutlineKey) int {
-	if a.Min != b.Min {
-		return a.Min - b.Min
+	if c := cmp.Compare(a.Min, b.Min); c != 0 {
+		return c
 	}
-	if a.Max != b.Max {
-		return b.Max - a.Max
+	if c := cmp.Compare(b.Max, a.Max); c != 0 {
+		return c
 	}
-	return int(a.Level) - int(b.Level)
+	return cmp.Compare(a.Level, b.Level)
 }
 
 // Normalized validates and copies settings without reading source metadata.

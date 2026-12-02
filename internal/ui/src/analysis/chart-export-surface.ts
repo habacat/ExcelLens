@@ -460,6 +460,7 @@ export function paintChartExportDocument(
     c.mode,
     theme,
     c.numberSettings,
+    { ...c.renderOptions, hiddenSeries: new Set(c.renderOptions?.hiddenSeries) },
   );
   ctx.restore();
   if (drawn.status !== 'ok') throw new Error(localize('ui.chartExportSurface.valueExceedsPrintableRangeNo'));

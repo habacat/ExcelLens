@@ -21,7 +21,10 @@ const (
 	MaxDistinct  = 300000
 )
 
-type queryMemory struct{ used int64 }
+type queryMemory struct {
+	used    int64
+	samples int
+}
 
 func (m *queryMemory) reserve(size int64) error {
 	if size < 0 || size > (256<<20)-m.used {
@@ -54,14 +57,24 @@ func required(q Query) []string {
 		add(id)
 	}
 	add(q.Value)
-	for _, m := range q.Metrics {
-		add(m.Field)
+	for _, metric := range q.Metrics {
+		add(metric.Field)
+		if metric.Aggregate == "formula" && metric.Formula != "" {
+			for _, ref := range ExtractExprFieldRefs(metric.Formula) {
+				add(ref)
+			}
+		}
 	}
-	for _, f := range q.Filters {
+	for _, f := range slices.Concat(q.Filters, q.DashboardFilters) {
 		add(f.Field)
 	}
 	for _, t := range q.Transforms {
 		add(t.Source)
+		if t.Op == "expr" && t.Arg != "" {
+			for _, ref := range ExtractExprFieldRefs(t.Arg) {
+				add(ref)
+			}
+		}
 	}
 	out := make([]string, 0, len(m))
 	for id := range m {
@@ -75,53 +88,7 @@ func required(q Query) []string {
 // filter and aggregation pipeline. Derived IDs are deliberately not source IDs.
 func RequiredFields(q Query) []string { return required(q) }
 
-func matches(vals map[string]Value, filters []Filter) bool {
-	for _, f := range filters {
-		v := vals[f.Field]
-		a := v.Text
-		b := f.Value
-		var ok bool
-		switch f.Op {
-		case "eq":
-			ok = a == b
-		case "neq":
-			ok = a != b
-		case "blank":
-			ok = a == ""
-		case "notblank":
-			ok = a != ""
-		case "contains":
-			ok = strings.Contains(strings.ToLower(a), strings.ToLower(b))
-		case "notcontains":
-			ok = !strings.Contains(strings.ToLower(a), strings.ToLower(b))
-		case "startswith":
-			ok = strings.HasPrefix(strings.ToLower(a), strings.ToLower(b))
-		case "endswith":
-			ok = strings.HasSuffix(strings.ToLower(a), strings.ToLower(b))
-		case "gt", "gte", "lt", "lte":
-			ad, ao := Decimal(a)
-			bd, bo := Decimal(b)
-			if ao && bo {
-				cmp := ad.Cmp(bd)
-				switch f.Op {
-				case "gt":
-					ok = cmp > 0
-				case "gte":
-					ok = cmp >= 0
-				case "lt":
-					ok = cmp < 0
-				case "lte":
-					ok = cmp <= 0
-				}
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-func withTransforms(rec Record, steps []Transform) map[string]Value {
+func withCompiledTransforms(rec Record, steps []compiledTransform) map[string]Value {
 	v := rec.Values
 	if len(steps) > 0 {
 		copied := make(map[string]Value, len(v)+len(steps))
@@ -129,7 +96,7 @@ func withTransforms(rec Record, steps []Transform) map[string]Value {
 			copied[k] = val
 		}
 		v = copied
-		ApplyTransforms(v, steps)
+		applyCompiledTransforms(v, steps)
 	}
 	return v
 }
@@ -172,10 +139,15 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	if len(q.Metrics) > 0 {
 		result.Metrics = append([]Metric(nil), metrics...)
 	}
-	prepared, err := compileFilters(q.Filters)
+	prepared, err := compileQueryFilters(q)
 	if err != nil {
 		return result, err
 	}
+	having, err := compileHaving(q.Having, count)
+	if err != nil {
+		return result, err
+	}
+	compiledSteps := compileTransforms(q.Transforms)
 	groups := make(map[string]*metricGroup)
 	grand := make([]accumulator, stateCount)
 	colTotals := make(map[string][]accumulator)
@@ -197,11 +169,11 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 				lastReport = time.Now()
 			}
 		}
-		values := withTransforms(rec, q.Transforms)
+		values := withCompiledTransforms(rec, compiledSteps)
 		if !matchTreePath(values, q.Rows, path) {
 			return nil
 		}
-		included := matchCompiled(values, prepared)
+		included := prepared.matches(values)
 		if included {
 			plan.prepare(values, inputs)
 		}
@@ -290,41 +262,109 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	// Combine counts and exact numeric states before rendering or applying Top.
 	// Distinct sets have already been admitted during the source scan.
 	needs := make([]metricNeeds, stateCount)
+	fullNeeds := make([]metricNeeds, stateCount)
 	for i, field := range plan.fields {
 		needs[i] = field.needs
 		needs[i].distinct = false
+		fullNeeds[i] = field.needs
 	}
-	for _, g := range groups {
-		for column, bucket := range g.buckets {
-			if err := mergeMetrics(ctx, g.total, bucket, needs, &distinctUsed, memory); err != nil {
-				return result, err
+	if len(having) > 0 {
+		for key, g := range groups {
+			for _, bucket := range g.buckets {
+				if err := mergeMetrics(ctx, g.total, bucket, needs, &distinctUsed, memory); err != nil {
+					return result, err
+				}
 			}
-			if err := mergeMetrics(ctx, colTotals[column], bucket, needs, &distinctUsed, memory); err != nil {
+			totals := make([]Cell, count)
+			for i, m := range metrics {
+				totals[i] = plan.evalMetric(i, m, g.total, q.Precision)
+			}
+			if !matchHaving(totals, having) {
+				delete(groups, key)
+			}
+		}
+		// Recompute column totals and grand total strictly over surviving groups.
+		colTotals = make(map[string][]accumulator)
+		grand = make([]accumulator, stateCount)
+		recountDistinct := 0
+		for _, g := range groups {
+			for column, bucket := range g.buckets {
+				ct := colTotals[column]
+				if ct == nil {
+					ct = make([]accumulator, stateCount)
+					colTotals[column] = ct
+				}
+				if err := mergeMetrics(ctx, ct, bucket, fullNeeds, &recountDistinct, memory); err != nil {
+					return result, err
+				}
+			}
+			if err := mergeMetrics(ctx, grand, g.total, fullNeeds, &recountDistinct, memory); err != nil {
 				return result, err
 			}
 		}
-		if err := mergeMetrics(ctx, grand, g.total, needs, &distinctUsed, memory); err != nil {
-			return result, err
+	} else {
+		for _, g := range groups {
+			for column, bucket := range g.buckets {
+				if err := mergeMetrics(ctx, g.total, bucket, needs, &distinctUsed, memory); err != nil {
+					return result, err
+				}
+				if err := mergeMetrics(ctx, colTotals[column], bucket, needs, &distinctUsed, memory); err != nil {
+					return result, err
+				}
+			}
+			if err := mergeMetrics(ctx, grand, g.total, needs, &distinctUsed, memory); err != nil {
+				return result, err
+			}
 		}
 	}
 	result.ColumnKeys = make([]string, 0, len(colTotals))
 	for key := range colTotals {
 		result.ColumnKeys = append(result.ColumnKeys, key)
 	}
-	sort.Strings(result.ColumnKeys)
+	sortMetricIdx := q.SortMetric
+	if sortMetricIdx < 0 || sortMetricIdx >= count {
+		sortMetricIdx = 0
+	}
+	switch q.ColumnSort {
+	case "label_desc":
+		sort.SliceStable(result.ColumnKeys, func(i, j int) bool { return result.ColumnKeys[i] > result.ColumnKeys[j] })
+	case "value_desc", "value_asc":
+		colOrder := make(map[string]*big.Rat, len(result.ColumnKeys))
+		for _, col := range result.ColumnKeys {
+			cell := plan.evalMetric(sortMetricIdx, metrics[sortMetricIdx], colTotals[col], q.Precision)
+			v, _ := new(big.Rat).SetString(cell.Exact)
+			colOrder[col] = v
+		}
+		sort.SliceStable(result.ColumnKeys, func(i, j int) bool {
+			a, b := result.ColumnKeys[i], result.ColumnKeys[j]
+			x, y := colOrder[a], colOrder[b]
+			if (x == nil) != (y == nil) {
+				return x != nil
+			}
+			if x != nil && y != nil && x.Cmp(y) != 0 {
+				if q.ColumnSort == "value_asc" {
+					return x.Cmp(y) < 0
+				}
+				return x.Cmp(y) > 0
+			}
+			return a < b
+		})
+	default:
+		sort.Strings(result.ColumnKeys)
+	}
 	result.Rows = make([]ResultRow, 0, len(groups))
 	for _, g := range groups {
 		rr := ResultRow{Keys: g.keys, Count: g.count, Values: make([]Cell, len(result.ColumnKeys)),
 			MetricValues: make([][]Cell, len(result.ColumnKeys)), MetricTotals: make([]Cell, count)}
 		for i, m := range metrics {
-			rr.MetricTotals[i] = g.total[plan.slots[i]].result(m.Aggregate, q.Precision)
+			rr.MetricTotals[i] = plan.evalMetric(i, m, g.total, q.Precision)
 		}
 		rr.Total = rr.MetricTotals[0]
 		for j, col := range result.ColumnKeys {
 			rr.MetricValues[j] = make([]Cell, count)
 			if a, ok := g.buckets[col]; ok {
 				for i, m := range metrics {
-					rr.MetricValues[j][i] = a[plan.slots[i]].result(m.Aggregate, q.Precision)
+					rr.MetricValues[j][i] = plan.evalMetric(i, m, a, q.Precision)
 				}
 			}
 			rr.Values[j] = rr.MetricValues[j][0]
@@ -333,7 +373,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	}
 	result.MetricGrand = make([]Cell, count)
 	for i, m := range metrics {
-		result.MetricGrand[i] = grand[plan.slots[i]].result(m.Aggregate, q.Precision)
+		result.MetricGrand[i] = plan.evalMetric(i, m, grand, q.Precision)
 	}
 	result.Grand = result.MetricGrand[0]
 	result.Totals = make([]Cell, len(result.ColumnKeys))
@@ -342,7 +382,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		result.MetricColumnTotals[j] = make([]Cell, count)
 		if a, ok := colTotals[col]; ok {
 			for i, m := range metrics {
-				result.MetricColumnTotals[j][i] = a[plan.slots[i]].result(m.Aggregate, q.Precision)
+				result.MetricColumnTotals[j][i] = plan.evalMetric(i, m, a, q.Precision)
 			}
 		}
 		result.Totals[j] = result.MetricColumnTotals[j][0]
@@ -351,7 +391,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	// display string or float64 (audit amounts can exceed 2^53).
 	order := make(map[string]*big.Rat, len(result.Rows))
 	for _, row := range result.Rows {
-		v, _ := new(big.Rat).SetString(row.Total.Exact)
+		v, _ := new(big.Rat).SetString(row.MetricTotals[sortMetricIdx].Exact)
 		order[groupKey(row.Keys)] = v
 	}
 	sort.SliceStable(result.Rows, func(i, j int) bool {
@@ -428,10 +468,11 @@ func DrillScope(ctx context.Context, q Query, fields []Field, keys []string, col
 	// Validating only the displayed prefix rejects valid drill-through on
 	// wide investment ledgers. Load every required predicate column while
 	// transferring at most 40 detail columns to the browser.
-	prepared, err := compileFilters(q.Filters)
+	prepared, err := compileQueryFilters(q)
 	if err != nil {
 		return res, err
 	}
+	compiledSteps := compileTransforms(q.Transforms)
 	res.Fields = fields[:min(40, len(fields))]
 	need := required(q)
 	for _, f := range res.Fields {
@@ -445,8 +486,8 @@ func DrillScope(ctx context.Context, q Query, fields []Field, keys []string, col
 		if res.Scanned%256 == 0 && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		vals := withTransforms(rec, q.Transforms)
-		if !matchCompiled(vals, prepared) {
+		vals := withCompiledTransforms(rec, compiledSteps)
+		if !prepared.matches(vals) {
 			return nil
 		}
 		for i, id := range q.Rows[:len(keys)] {
@@ -520,15 +561,19 @@ func CollectDetailsScope(ctx context.Context, q Query, fields []Field, keys []st
 	if limit < 1 || limit > 10000 {
 		return nil, nil, false, errors.New("明细提取行数超出限制")
 	}
-	prepared, err := compileFilters(q.Filters)
+	prepared, err := compileQueryFilters(q)
 	if err != nil {
 		return nil, nil, false, err
 	}
+	compiledSteps := compileTransforms(q.Transforms)
 	// Reserve one column for the immutable original row number and up to
-	// eight additional transform fields. This respects the edit-sheet width.
+	// twelve additional transform fields. This respects the edit-sheet width.
 	provenance := detailOriginColumns(q)
 	maxOriginal := min(len(fields), MaxSheetCols-len(provenance)-len(q.Transforms))
 	maxOriginal = min(maxOriginal, 80-len(required(q)))
+	if maxOriginal < 0 {
+		maxOriginal = 0
+	}
 	if maxOriginal > 60 {
 		maxOriginal = 60
 	}
@@ -548,8 +593,8 @@ func CollectDetailsScope(ctx context.Context, q Query, fields []Field, keys []st
 	rows := make([][]string, 0, min(limit, 256))
 	truncated := false
 	err = scan(ctx, need, func(rec Record) error {
-		vals := withTransforms(rec, q.Transforms)
-		if !matchCompiled(vals, prepared) {
+		vals := withCompiledTransforms(rec, compiledSteps)
+		if !prepared.matches(vals) {
 			return nil
 		}
 		if keys != nil {

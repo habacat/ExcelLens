@@ -6,7 +6,7 @@ import { t as localize } from '../core/i18n.ts';
 import type { CellPoint, CellRef, MergeRange, SelectionArea } from '../contracts/common.ts';
 import type { CellData, CellHyperlink } from '../contracts/workbook.ts';
 import { errorMessage, isComposing } from '../core/display-format.ts';
-import { requireButton, requireDialog, requireEl, requireInput } from '../core/dom.ts';
+import { byId, requireButton, requireDialog, requireEl, requireInput } from '../core/dom.ts';
 import type { ApiClient } from '../core/transport.ts';
 import type { AutoFilterDropdown } from './autofilter.ts';
 import type { ColumnController } from './columns.ts';
@@ -613,6 +613,12 @@ export class GridInteractions {
     } = this.d;
     if (isComposing(event)) return;
     if (panels.editCopy?.grid.active && !document.querySelector('dialog:modal')) return;
+    if (
+      byId('analysisRoot')?.hidden === false ||
+      document.body.classList.contains('analysis-mode')
+    ) {
+      return;
+    }
     const key = event.key.toLowerCase();
     const ctrl = event.ctrlKey || event.metaKey;
     const alt = event.altKey;
@@ -851,7 +857,10 @@ export class GridInteractions {
       take(() => moveSelection(delta[0], delta[1], shift));
       return;
     }
-    if (!ctrl && !alt && (event.key === 'Tab' || event.key === 'Enter')) {
+    const interactiveGridControl =
+      active instanceof Element &&
+      Boolean(active.closest('button,a[href],.formula-token,[role="button"]'));
+    if (!ctrl && !alt && (event.key === 'Tab' || event.key === 'Enter') && !interactiveGridControl) {
       const sign = shift ? -1 : 1;
       take(() => (event.key === 'Tab' ? moveSelection(0, sign) : moveSelection(sign, 0)));
       return;
@@ -873,9 +882,13 @@ export class GridInteractions {
           toast(localize('ui.gridInteractions.afterFilteringDragSelectExtended'), 'warning');
           return;
         }
-        if (!S.sheet) return;
-        await navigateToCell(S.sheet, `${colName(targetCol)}${targetRow}`);
-        if (anchor) extendRange(anchor, targetRow, targetCol);
+        const expectedSheet = S.sheet;
+        const expectedEpoch = S.sheetEpoch;
+        if (!expectedSheet) return;
+        await navigateToCell(expectedSheet, `${colName(targetCol)}${targetRow}`);
+        if (anchor && S.sheet === expectedSheet && S.sheetEpoch === expectedEpoch) {
+          extendRange(anchor, targetRow, targetCol);
+        }
       });
       return;
     }

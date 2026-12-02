@@ -20,6 +20,12 @@ import (
 	"strings"
 )
 
+const htmlReaderVersion = 5
+
+func htmlMetadataPath(dir string) string {
+	return filepath.Join(dir, fmt.Sprintf("html-metadata-v%d.json", htmlReaderVersion))
+}
+
 func openXLSWorkbook(filePath string) (*Workbook, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -58,13 +64,13 @@ func openHTMLXLSWorkbook(filePath, encoding string) (*Workbook, error) {
 		return nil, err
 	}
 	wb.source.fingerprintDomain = "xls-html-v3-document"
-	cachePath := filepath.Join(wb.CacheDir, "html-metadata-v4.json")
+	cachePath := htmlMetadataPath(wb.CacheDir)
 	if cache, e := os.Open(cachePath); e == nil {
 		raw, readErr := io.ReadAll(io.LimitReader(cache, (8<<20)+1))
 		_ = cache.Close()
 		var cached htmlWorkbookMetadata
 		if readErr == nil && len(raw) < 8<<20 && json.Unmarshal(raw, &cached) == nil &&
-			cached.Version == 4 && cached.Fingerprint == wb.Fingerprint && cached.Checksum != "" &&
+			cached.Version == htmlReaderVersion && cached.Fingerprint == wb.Fingerprint && cached.Checksum != "" &&
 			len(cached.Names) > 0 && len(cached.Names) <= 4096 && cached.Styles.valid() && cached.Checksum == cached.checksum() {
 			return finishHTMLWorkbook(wb, encoding, cached.Names, &cached.Styles), nil
 		}
@@ -83,7 +89,7 @@ func openHTMLXLSWorkbook(filePath, encoding string) (*Workbook, error) {
 		return nil, errors.New("HTML 格式 XLS 中没有可读取的表格")
 	}
 	styles.seal()
-	metadata := htmlWorkbookMetadata{Version: 4, Fingerprint: wb.Fingerprint, Names: names, Styles: *styles}
+	metadata := htmlWorkbookMetadata{Version: htmlReaderVersion, Fingerprint: wb.Fingerprint, Names: names, Styles: *styles}
 	metadata.Checksum = metadata.checksum()
 	if raw, e := json.Marshal(metadata); e == nil && len(raw) < 8<<20 {
 		tmp, e := os.CreateTemp(wb.CacheDir, ".html-meta-*")
@@ -338,26 +344,53 @@ func (h *htmlTableReader) next() (htmlTableToken, error) {
 // Raw HTML script/style content can contain unescaped < and >. Skip it as
 // bytes rather than interpreting it as tags; nothing is executed or loaded.
 func (h *htmlTableReader) skipRaw(name string) error {
+	_, err := h.readRaw(name, 0, false)
+	return err
+}
+
+func (h *htmlTableReader) readRaw(name string, limit int, keep bool) (string, error) {
 	end := "/" + name
+	var b strings.Builder
 	for {
 		part, err := h.r.ReadSlice('<')
 		if err == bufio.ErrBufferFull {
+			if keep {
+				if b.Len()+len(part) > limit {
+					return "", errors.New("HTML 标记超过解析安全上限")
+				}
+				b.Write(part)
+			}
 			continue
 		}
 		if err != nil {
 			if err == io.EOF {
 				err = io.ErrUnexpectedEOF
 			}
-			return err
+			return "", err
 		}
 		if len(part) == 0 {
 			continue
 		}
 		peek, _ := h.r.Peek(len(end) + 1)
 		if len(peek) > len(end) && strings.EqualFold(string(peek[:len(end)]), end) && (peek[len(end)] == '>' || htmlSpace(peek[len(end)])) {
+			if keep {
+				content := part[:len(part)-1]
+				if b.Len()+len(content) > limit {
+					return "", errors.New("HTML 标记超过解析安全上限")
+				}
+				b.Write(content)
+			}
 			_, _ = h.r.Discard(len(end))
-			_, err = h.until(">", 1<<20)
-			return err
+			if _, err = h.until(">", 1<<20); err != nil {
+				return "", err
+			}
+			return b.String(), nil
+		}
+		if keep {
+			if b.Len()+len(part) > limit {
+				return "", errors.New("HTML 标记超过解析安全上限")
+			}
+			b.Write(part)
 		}
 	}
 }

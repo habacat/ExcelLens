@@ -22,10 +22,10 @@ type biffWorksheetReader struct {
 	cancel  <-chan struct{}
 }
 
-// Older BIFF row caches can end at an embedded chart EOF. Changing only this
+// Pre-v4 caches can omit the STRING result following a shared formula. Changing only this
 // adapter's path namespace forces an ordinary rebuild without altering XLIDX009
 // or other formats' caches. Legacy derived files remain available for cleanup.
-const biffRowReaderVersion = 3
+const biffRowReaderVersion = 4
 
 func (w *Workbook) biffSheet(meta SheetMeta) (*xlsSheet, error) {
 	if w.source != nil {

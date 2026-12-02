@@ -6,7 +6,7 @@ package tray
 
 import (
 	"context"
-
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
@@ -122,10 +122,23 @@ var (
 )
 
 type trayState struct {
-	hwnd    uintptr
-	icon    uintptr
-	data    notifyIconData
-	options Options
+	hwnd         uintptr
+	icon         uintptr
+	data         notifyIconData
+	options      Options
+	menuOpen     bool
+	pendingClose bool
+}
+
+// trayWindowClass namespaces the hidden IPC window per user config profile,
+// matching instance.Acquire() so two users sharing a session never collide.
+func trayWindowClass() string {
+	home, err := os.UserConfigDir()
+	if err != nil || home == "" {
+		return "ExcelLensHiddenTrayWindow"
+	}
+	digest := sha256.Sum256([]byte(strings.ToLower(home)))
+	return fmt.Sprintf("ExcelLensHiddenTrayWindow.%x", digest[:12])
 }
 
 type windowClass struct {
@@ -195,7 +208,14 @@ type openFileName struct {
 	FlagsEx         uint32
 }
 
-func utf16ptr(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+func utf16ptr(s string) *uint16 {
+	s = strings.ReplaceAll(s, "\x00", "")
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		p, _ = syscall.UTF16PtrFromString("")
+	}
+	return p
+}
 func messageBox(hwnd uintptr, title, body string, flags uintptr) uintptr {
 	result, _, _ := pMessageBox.Call(hwnd, uintptr(unsafe.Pointer(utf16ptr(body))), uintptr(unsafe.Pointer(utf16ptr(title))), flags)
 	return result
@@ -251,8 +271,8 @@ func chooseWorkbook(locale i18n.Locale) (string, error) {
 }
 
 func copyToClipboard(hwnd uintptr, value string) error {
-	data := syscall.StringToUTF16(value)
-	if len(data) < 2 {
+	data, err := syscall.UTF16FromString(strings.ReplaceAll(value, "\x00", ""))
+	if err != nil || len(data) < 2 {
 		return i18n.Error("diagnostic.tray.trayWindows.accessAddressEmpty")
 	}
 	ok, _, err := pOpenClipboard.Call(hwnd)
@@ -343,9 +363,19 @@ func appendTrayCommands(menu uintptr, options Options) bool {
 }
 
 func showMenu(hwnd uintptr) {
-	if activeTray == nil {
+	if activeTray == nil || activeTray.menuOpen {
 		return
 	}
+	activeTray.menuOpen = true
+	defer func() {
+		if activeTray != nil {
+			activeTray.menuOpen = false
+			if activeTray.pendingClose {
+				activeTray.pendingClose = false
+				pDestroyWindow.Call(hwnd)
+			}
+		}
+	}()
 	var cursor point
 	if ok, _, _ := pGetCursorPos.Call(uintptr(unsafe.Pointer(&cursor))); ok == 0 {
 		return
@@ -462,6 +492,10 @@ func trayWindowProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		}
 		return 0
 	case wmClose:
+		if activeTray != nil && activeTray.menuOpen {
+			activeTray.pendingClose = true
+			return 0
+		}
 		pDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
@@ -484,7 +518,7 @@ func Run(ctx context.Context, options Options) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	instance, _, _ := pGetModuleHandle.Call(0)
-	className := utf16ptr("ExcelLensHiddenTrayWindow")
+	className := utf16ptr(trayWindowClass())
 	class := windowClass{Size: uint32(unsafe.Sizeof(windowClass{})), Style: csDblClks, WndProc: syscall.NewCallback(trayWindowProc), Instance: instance, ClassName: className}
 	if result, _, err := pRegisterClassEx.Call(uintptr(unsafe.Pointer(&class))); result == 0 {
 		return fmt.Errorf("register tray window: %w", err)
@@ -499,17 +533,19 @@ func Run(ctx context.Context, options Options) error {
 		return err
 	}
 	iconPath := iconFile.Name()
-	defer os.Remove(iconPath)
 	if _, err = iconFile.Write(branding.IconICO()); err != nil {
 		iconFile.Close()
+		_ = os.Remove(iconPath)
 		pDestroyWindow.Call(hwnd)
 		return err
 	}
 	if err = iconFile.Close(); err != nil {
+		_ = os.Remove(iconPath)
 		pDestroyWindow.Call(hwnd)
 		return err
 	}
 	icon, _, err := pLoadImage.Call(0, uintptr(unsafe.Pointer(utf16ptr(iconPath))), imageIcon, 0, 0, lrLoadFromFile|lrDefaultSize)
+	_ = os.Remove(iconPath)
 	if icon == 0 {
 		pDestroyWindow.Call(hwnd)
 		return fmt.Errorf("load tray icon: %w", err)
@@ -517,7 +553,8 @@ func Run(ctx context.Context, options Options) error {
 	defer pDestroyIcon.Call(icon)
 	state := &trayState{hwnd: hwnd, icon: icon, options: options}
 	state.data = notifyIconData{Size: uint32(unsafe.Sizeof(notifyIconData{})), Hwnd: hwnd, ID: 1, Flags: nifMessage | nifIcon | nifTip, CallbackMessage: wmAppTray, Icon: icon}
-	copy(state.data.Tip[:], syscall.StringToUTF16("ExcelLens"))
+	tip, _ := syscall.UTF16FromString("ExcelLens")
+	copy(state.data.Tip[:], tip)
 	if ok, _, err := pShellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&state.data))); ok == 0 {
 		pDestroyWindow.Call(hwnd)
 		return fmt.Errorf("add notification icon: %w", err)

@@ -137,7 +137,11 @@ export class AutoFilterDropdown {
           e.preventDefault();
           this.hide();
         }
-        if (e.key === 'Enter' && this.panel.contains(document.activeElement)) {
+        if (
+          e.key === 'Enter' &&
+          this.panel.contains(document.activeElement) &&
+          !(document.activeElement instanceof HTMLButtonElement)
+        ) {
           e.preventDefault();
           void this.apply();
         }

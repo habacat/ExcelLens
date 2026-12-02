@@ -4,6 +4,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FormatNumeric is the single entry point for ALL numeric cell display values,
@@ -135,7 +137,7 @@ func FormatCustomNumber(v float64, format string, date1904 bool) string {
 	if IsDateFormat(section) {
 		return FormatCustomDate(v, section, date1904)
 	}
-	clean, currency, parens := cleanNumberFormat(section)
+	clean, first, last, parens := cleanNumberFormat(section)
 	if clean == "" {
 		return ""
 	}
@@ -147,17 +149,8 @@ func FormatCustomNumber(v float64, format string, date1904 bool) string {
 		if dash, ok := formatZeroSectionDash(section); ok {
 			return dash
 		}
-		if !strings.ContainsAny(clean, "0#?") {
+		if first < 0 {
 			return clean
-		}
-	}
-	first, last := -1, -1
-	for i := 0; i < len(clean); i++ {
-		if clean[i] == '0' || clean[i] == '#' || clean[i] == '?' {
-			if first < 0 {
-				first = i
-			}
-			last = i
 		}
 	}
 	if first < 0 {
@@ -189,9 +182,6 @@ func FormatCustomNumber(v float64, format string, date1904 bool) string {
 	}
 	if percent {
 		number += "%"
-	}
-	if currency != "" {
-		prefix = currency + prefix
 	}
 	number = prefix + number + suffix
 	if negative {
@@ -312,26 +302,29 @@ func SplitFormatSections(format string) []string {
 	return parts
 }
 
-func cleanNumberFormat(section string) (clean, currency string, parens bool) {
+func cleanNumberFormat(section string) (clean string, firstMask, lastMask int, parens bool) {
 	var b strings.Builder
-	quoted, escaped := false, false
-	for i := 0; i < len(section); i++ {
+	firstMask, lastMask = -1, -1
+	quoted := false
+	for i := 0; i < len(section); {
 		c := section[i]
-		if escaped {
-			b.WriteByte(c)
-			escaped = false
-			continue
-		}
-		if c == '\\' {
-			escaped = true
-			continue
-		}
 		if c == '"' {
 			quoted = !quoted
+			i++
 			continue
 		}
 		if quoted {
 			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '\\' {
+			i++
+			if i < len(section) {
+				_, size := utf8.DecodeRuneInString(section[i:])
+				b.WriteString(section[i : i+size])
+				i += size
+			}
 			continue
 		}
 		if c == '[' {
@@ -343,23 +336,43 @@ func cleanNumberFormat(section string) (clean, currency string, parens bool) {
 					if dash := strings.IndexByte(code, '-'); dash >= 0 {
 						code = code[:dash]
 					}
-					currency = code
+					b.WriteString(code)
 				}
-				i += end + 1
+				i += end + 2
 				continue
 			}
 		}
 		if c == '_' || c == '*' {
 			i++
+			if i < len(section) {
+				_, size := utf8.DecodeRuneInString(section[i:])
+				i += size
+			}
 			continue
 		}
 		if c == '(' {
 			parens = true
 		}
+		if c == '0' || c == '#' || c == '?' {
+			if firstMask < 0 {
+				firstMask = b.Len()
+			}
+			lastMask = b.Len()
+		}
 		b.WriteByte(c)
+		i++
 	}
-	clean = b.String()
-	return strings.TrimSpace(clean), currency, parens
+	raw := b.String()
+	leadTrim := len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	clean = strings.TrimSpace(raw)
+	if firstMask >= 0 {
+		firstMask -= leadTrim
+		lastMask -= leadTrim
+		if firstMask < 0 || lastMask >= len(clean) {
+			firstMask, lastMask = -1, -1
+		}
+	}
+	return clean, firstMask, lastMask, parens
 }
 
 func decimalPlaces(format string) int {

@@ -3,6 +3,8 @@ package main
 
 import (
 	"bytes"
+	"encoding"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"excellens/internal/server"
 	"excellens/internal/workbook"
@@ -32,7 +35,30 @@ type schema struct {
 	definitions map[string]string
 }
 
+var (
+	timeType          = reflect.TypeFor[time.Time]()
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+func implementsCustomMarshaler(t reflect.Type) bool {
+	if t.Implements(jsonMarshalerType) || t.Implements(textMarshalerType) {
+		return true
+	}
+	if t.Kind() != reflect.Pointer {
+		ptr := reflect.PointerTo(t)
+		return ptr.Implements(jsonMarshalerType) || ptr.Implements(textMarshalerType)
+	}
+	return false
+}
+
 func (s *schema) expression(t reflect.Type) string {
+	if t == timeType {
+		return "string"
+	}
+	if t.Kind() != reflect.Pointer && implementsCustomMarshaler(t) {
+		panic("unsupported custom JSON/Text marshaler: " + t.String())
+	}
 	switch t.Kind() {
 	case reflect.String:
 		return "string"
@@ -43,6 +69,9 @@ func (s *schema) expression(t reflect.Type) string {
 	case reflect.Pointer:
 		return s.expression(t.Elem()) + " | null"
 	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return "string | null"
+		}
 		elem := s.expression(t.Elem())
 		if strings.Contains(elem, " | ") {
 			elem = "(" + elem + ")"
@@ -68,11 +97,12 @@ func (s *schema) expression(t reflect.Type) string {
 			if !f.IsExported() {
 				continue
 			}
-			tag := strings.Split(f.Tag.Get("json"), ",")
-			key := tag[0]
-			if key == "-" {
+			rawTag := f.Tag.Get("json")
+			if rawTag == "-" {
 				continue
 			}
+			tag := strings.Split(rawTag, ",")
+			key := tag[0]
 			if f.Anonymous && key == "" {
 				if f.Type.Kind() != reflect.Struct {
 					panic("unsupported embedded field: " + f.Name)

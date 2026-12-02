@@ -1,7 +1,7 @@
 /**
  * Grid context menus, cell hover tooltip, zoom, fullscreen, and modal dialog helpers.
  */
-import { t as localize } from '../core/i18n.ts';
+import { t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { CellRef } from '../contracts/common.ts';
 import type { CellData, CellHyperlink } from '../contracts/workbook.ts';
 import { errorMessage } from '../core/display-format.ts';
@@ -244,7 +244,11 @@ export class GridControls {
   updateFullscreenButton(): void {
     const { icon, scheduleViewport } = this.d;
     const full = Boolean(document.fullscreenElement);
-    requireButton('fullscreenBtn').innerHTML = icon('fullscreen') + (full ? localize('ui.gridContextMenu.exitFullScreen') : localize('ui.gridContextMenu.fullScreen'));
+    requireButton('fullscreenBtn').innerHTML =
+      icon('fullscreen') +
+      (full
+        ? localizeHTML('ui.gridContextMenu.exitFullScreen')
+        : localizeHTML('ui.gridContextMenu.fullScreen'));
     setTimeout(() => scheduleViewport(true), 80);
   }
 

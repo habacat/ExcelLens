@@ -28,6 +28,7 @@ import {
   requireEl,
   requireInput,
   requireSelect,
+  safeSameOriginUrl,
 } from '../core/dom.ts';
 import type { WorkbookState } from '../grid/state.ts';
 import {
@@ -1496,7 +1497,7 @@ export class Reconcile {
           await this.navigate(target.sheet, `${this.colName(column)}${row}`);
         }
       } else if (popup) {
-        popup.location.assign(target.url);
+        popup.location.assign(safeSameOriginUrl(target.url));
         popupHandled = true;
       } else {
         this.toast(localize('ui.reconcile.browserPreventedNewWindowsAllow'), 'warning');

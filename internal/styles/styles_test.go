@@ -108,3 +108,39 @@ func FuzzDecimalFixedDisplayRoundsOriginalDecimal(f *testing.F) {
 		}
 	})
 }
+
+func TestAuditDateAndCurrencyFormattingRegressions(t *testing.T) {
+	if got := FormatCustomDate(45930, `YYYY-MM-DD`, false); got != "2025-09-30" {
+		t.Errorf("YYYY-MM-DD = %q, want 2025-09-30", got)
+	}
+	if got := FormatCustomDate(45930, `yyyy年m月d日`, false); got != "2025年9月30日" {
+		t.Errorf("yyyy年m月d日 = %q, want 2025年9月30日", got)
+	}
+	if got := FormatCustomDate(45930.25, `h:mm A/P`, false); got != "6:00 A" {
+		t.Errorf("AM A/P = %q, want 6:00 A", got)
+	}
+	if got := FormatCustomDate(45930.75, `h:mm A/P`, false); got != "6:00 P" {
+		t.Errorf("PM A/P = %q, want 6:00 P", got)
+	}
+	if got := FormatCustomDate(45930.5, `h:mm AM/PM "UTC"`, false); got != "12:00 PM UTC" {
+		t.Errorf("mid-string AM/PM = %q, want 12:00 PM UTC", got)
+	}
+	if got := FormatCustomNumber(-123.45, `[$¥-804]#,##0.00;([$¥-804]#,##0.00)`, false); got != "(¥123.45)" {
+		t.Errorf("negative parenthesized currency = %q, want (¥123.45)", got)
+	}
+	if got := FormatCustomNumber(-123.45, `[$¥-804]#,##0.00;-[$¥-804]#,##0.00`, false); got != "-¥123.45" {
+		t.Errorf("negative signed currency = %q, want -¥123.45", got)
+	}
+	if got, ok := FormatDecimalDisplay("-123.45", `[$¥-804]#,##0.00;([$¥-804]#,##0.00)`, 164); !ok || got != "(¥123.45)" {
+		t.Errorf("decimal negative parenthesized currency = %q ok=%v, want (¥123.45)", got, ok)
+	}
+	if got := FormatCustomNumber(12.34, `0.00 "Item #1"`, false); got != "12.34 Item #1" {
+		t.Errorf("quoted placeholder literal = %q, want 12.34 Item #1", got)
+	}
+	if got := TintHex("#112233", math.NaN()); got != "#112233" {
+		t.Errorf("TintHex(NaN) = %q, want #112233", got)
+	}
+	if got := TintHex("#112233", math.Inf(1)); got != "#112233" {
+		t.Errorf("TintHex(+Inf) = %q, want #112233", got)
+	}
+}

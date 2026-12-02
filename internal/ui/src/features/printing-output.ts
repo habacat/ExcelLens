@@ -3,6 +3,7 @@
  */
 import { interfaceLocale, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { PrintingLimits } from '../contracts/formats.ts';
+import { escapeHtml } from '../core/display-format.ts';
 import type { RenderedPrintPage } from './printing-model.ts';
 
 export function parsePageRange(text: string, total: number, limit: number): number[] {
@@ -91,11 +92,6 @@ export class PrintOutput {
 
   file(): Blob {
     if (!this.parts.length) throw new Error(localize('ui.printingOutput.thereNoPrintablePagesSelected'));
-    const safe = (text: string): string => {
-      const el = document.createElement('span');
-      el.textContent = text;
-      return el.innerHTML;
-    };
     const pages = [...this.sizes]
       .map(([size, name]) => `@page ${name}{size:${size};margin:0}`)
       .join('\n');
@@ -104,11 +100,11 @@ export class PrintOutput {
       '\n*{box-sizing:border-box}html,body{margin:0;padding:0}body{background:#eee}.print-paper{position:relative;left:auto;top:auto;margin:12px auto;break-after:page;break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}.print-paper:last-child{break-after:auto}.notes{font:14px sans-serif;padding:12px;color:#222}.print-paper [data-missing-cache]{color:#765200}@media print{body{background:white}.notes{display:none}.print-paper{margin:0;box-shadow:none}}';
     const notes = [...this.notes, localize('ui.printingOutput.fontProvidedSystemThatOpens')];
     const head =
-      '<!doctype html><html lang="' + safe(interfaceLocale()) + '"><meta charset="utf-8">' +
+      '<!doctype html><html lang="' + escapeHtml(interfaceLocale()) + '"><meta charset="utf-8">' +
       `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` +
-      `<title>${safe(this.title)}</title><style>${css}</style><body><section class="notes">` +
-      `<strong>${safe(this.title)}</strong><p>${localizeHTML('ui.printingOutput.pagePrintableOrPdfFormat', { count: this.parts.length })}</p>` +
-      `${notes.map((n) => `<p>${safe(n)}</p>`).join('')}</section>`;
+      `<title>${escapeHtml(this.title)}</title><style>${css}</style><body><section class="notes">` +
+      `<strong>${escapeHtml(this.title)}</strong><p>${localizeHTML('ui.printingOutput.pagePrintableOrPdfFormat', { count: this.parts.length })}</p>` +
+      `${notes.map((n) => `<p>${escapeHtml(n)}</p>`).join('')}</section>`;
     const blob = new Blob([head, ...this.parts, '</body></html>'], {
       type: 'text/html;charset=utf-8',
     });

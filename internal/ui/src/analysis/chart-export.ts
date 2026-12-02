@@ -203,21 +203,19 @@ export class ChartExportController {
       if (drawing?.result !== input.expectedResult || drawing.mode !== input.mode) {
         throw new Error(localize('ui.chartExport.chartNotUpdatedYetTry'));
       }
-      const captureInput =
-        input.kind === 'analysis'
-          ? {
-              ...input,
-              theme: drawing.theme,
-              numberSettings: drawing.numberSettings,
-              applicationVersion: readAppVersion(),
-            }
-          : {
-              ...input,
-              theme: drawing.theme,
-              numberSettings: drawing.numberSettings,
-              applicationVersion: readAppVersion(),
-            };
-      const payload = captureChartExportPayload(captureInput, this.limits);
+      const opts = drawing.options;
+      const payload = captureChartExportPayload({
+        ...input,
+        theme: drawing.theme,
+        numberSettings: drawing.numberSettings,
+        applicationVersion: readAppVersion(),
+        renderOptions: {
+          ...(opts?.showLabels ? { showLabels: true } : {}),
+          ...(opts?.referenceLine ? { referenceLine: opts.referenceLine } : {}),
+          ...(opts?.hiddenSeries ? { hiddenSeries: [...opts.hiddenSeries] } : {}),
+          ...(opts?.highlightKey ? { highlightKey: opts.highlightKey } : {}),
+        },
+      }, this.limits);
       if (!input.current()) throw makeAbortError();
       this.clear();
       this.bound = { payload, current: input.current };

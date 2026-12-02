@@ -799,6 +799,7 @@ function bootstrap(): void {
       getFrozenPanes().schedule(true);
     },
     selectCellByAddress: (ref, visualIndex) => nav.selectCellByAddress(ref, visualIndex),
+    applySelectionClasses: () => pipeline.applySelectionClasses(),
     hideCellMenu: () => getGridControls().hideCellMenu(),
     closeColumnsMenu: () => {
       if (byId('columnsMenu')?.hidden === false) menus?.close();
@@ -1642,6 +1643,12 @@ function bootstrap(): void {
     },
     onNavigate: (sheet, ref) => {
       nav.navigateToCell(sheet, ref).catch((err: unknown) => toast(errorMessage(err), 'error'));
+    },
+    onOpen: () => {
+      getGridControls().hideCellMenu();
+      autoFilterUI.hide();
+      readingMode.close();
+      highlightMode.close();
     },
     workbookReady: new Promise<void>((resolve) => {
       queueMicrotask(() => {

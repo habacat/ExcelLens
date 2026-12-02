@@ -63,6 +63,17 @@ func (a *App) replaceWorkbook(wb *workbook.Workbook) {
 // installWorkbook can atomically reject a stale source-opening intent before
 // cancelling jobs or replacing any current view. Ordinary opens use no guard.
 func (a *App) installWorkbook(wb, expected *workbook.Workbook, guarded bool) bool {
+	ok, wait := a.detachAndInstallWorkbook(wb, expected, guarded)
+	if ok && wait != nil {
+		wait()
+	}
+	return ok
+}
+
+// detachAndInstallWorkbook atomically installs wb and returns a wait callback
+// that callers MUST invoke after releasing archiveMu and any outer locks, so
+// joining workers that need cacheMu.RLock cannot deadlock with cache maintenance.
+func (a *App) detachAndInstallWorkbook(wb, expected *workbook.Workbook, guarded bool) (bool, func()) {
 	// Analysis registration checks the current workbook under analysisMu.
 	// Take the locks in that same order and release both before any wait.
 	a.analysisMu.Lock()
@@ -70,7 +81,7 @@ func (a *App) installWorkbook(wb, expected *workbook.Workbook, guarded bool) boo
 	if guarded && (a.wb != expected || a.maintenance) {
 		a.mu.Unlock()
 		a.analysisMu.Unlock()
-		return false
+		return false, nil
 	}
 	waitAnalysis := a.detachAnalysisTasksLocked()
 	waitReconcile := a.detachReconciliations()
@@ -95,16 +106,18 @@ func (a *App) installWorkbook(wb, expected *workbook.Workbook, guarded bool) boo
 	a.exports = make(exportController)
 	a.mu.Unlock()
 	a.analysisMu.Unlock()
-	waitCatalogueTasks(oldCatalogues)
-	waitMetadataTasks(oldDataRules)
-	waitMetadataTasks(oldPrints)
-	waitMetadataTasks(oldClusters)
-	waitCompositionTasks(oldCompositions, oldCompositionResources)
-	waitRelationTasks(oldRelations, oldRelationResources)
-	waitReconcile()
-	waitRecipes()
-	waitAnalysis()
-	oldQueries.waitAndRelease()
-	waitExportJobs(oldExports)
-	return true
+	wait := func() {
+		waitCatalogueTasks(oldCatalogues)
+		waitMetadataTasks(oldDataRules)
+		waitMetadataTasks(oldPrints)
+		waitMetadataTasks(oldClusters)
+		waitCompositionTasks(oldCompositions, oldCompositionResources)
+		waitRelationTasks(oldRelations, oldRelationResources)
+		waitReconcile()
+		waitRecipes()
+		waitAnalysis()
+		oldQueries.waitAndRelease()
+		waitExportJobs(oldExports)
+	}
+	return true, wait
 }

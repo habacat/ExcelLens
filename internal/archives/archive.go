@@ -56,7 +56,6 @@ type Archive struct {
 	f                           *os.File
 	stat                        os.FileInfo
 	z                           *zip.Reader
-	s                           *sevenzip.ReadCloser
 	tarFile                     *os.File
 	cacheMu                     sync.Mutex
 	cacheDir                    string
@@ -74,9 +73,6 @@ func IsPath(name string) bool { return SupportedExtension(filepath.Ext(name)) }
 func (a *Archive) Close() error {
 	a.closeOnce.Do(func() {
 		var errs []error
-		if a.s != nil {
-			errs = append(errs, a.s.Close())
-		}
 		if a.tarFile != nil && a.tarFile != a.f {
 			errs = append(errs, a.tarFile.Close())
 		}
@@ -144,14 +140,17 @@ func Open(ctx context.Context, path, displayName string) (*Archive, error) {
 		}
 	case ".7z":
 		a.Format = "7Z"
-		a.s, err = sevenzip.OpenReader(path)
-		if err != nil {
-			return bad(err)
+		reader, szErr := sevenzip.NewReader(contextReaderAt{ctx, a.f}, a.stat.Size())
+		if szErr != nil {
+			return bad(szErr)
 		}
-		if len(a.s.File) > MaxEntries {
+		if len(reader.File) > MaxEntries {
 			return bad(errors.New("压缩包成员数量超过 200,000"))
 		}
-		for i, entry := range a.s.File {
+		for i, entry := range reader.File {
+			if err := ctx.Err(); err != nil {
+				return bad(err)
+			}
 			a.add(entry.Name, int64(min(entry.UncompressedSize, uint64(MaxMemberBytes)+1)), 0, i, 0, entry.CRC32, entry.FileInfo().Mode().IsRegular())
 		}
 	case ".rar":
@@ -266,7 +265,7 @@ func (a *Archive) listTar(ctx context.Context) error {
 		if i >= MaxEntries {
 			return errors.New("压缩包成员数量超过 200,000")
 		}
-		regular := header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA
+		regular := header.Typeflag == tar.TypeReg
 		// Sparse logical sizes are not contiguous byte ranges. Never expose
 		// those bytes as ordinary files or diagnose them from logical size.
 		for key := range header.PAXRecords {
@@ -308,7 +307,7 @@ func (a *Archive) compressedReader() (io.Reader, func() error, string, string, e
 	case ".bz2", ".tbz", ".tbz2":
 		return bzip2.NewReader(section), nop, "BZ2", "", nil
 	case ".xz", ".txz":
-		r, err := xz.NewReader(section)
+		r, err := (xz.ReaderConfig{DictCap: maxArchiveDictBytes}).NewReader(section)
 		return r, nop, "XZ", "", err
 	}
 	return nil, nop, "", "", errors.New("不支持的压缩格式")

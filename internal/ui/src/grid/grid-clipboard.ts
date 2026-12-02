@@ -12,6 +12,7 @@ import type {
 } from '../contracts/workbook.ts';
 import { beginActivity } from '../core/activity.ts';
 import { errorMessage } from '../core/display-format.ts';
+import { browserClipboard } from '../core/dom.ts';
 import type { FileFormats } from '../core/formats.ts';
 import type { ApiClient } from '../core/transport.ts';
 import {
@@ -183,9 +184,10 @@ export class GridClipboard {
     cut = false,
   ): Promise<boolean> {
     const { toast } = this.d;
-    if (typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
+    const clipboard = browserClipboard();
+    if (typeof clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined') {
       try {
-        await navigator.clipboard.write([
+        await clipboard.write([
           new ClipboardItem({
             'text/plain': new Blob([content.text], { type: 'text/plain' }),
             'text/html': new Blob([content.html], { type: 'text/html' }),

@@ -224,7 +224,7 @@ export function initToolbarSettings(
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({ ribbon: !bar.ribbon }),
         });
-        const raw: unknown = await response.json();
+        const raw: unknown = await response.json().catch(() => null);
         const settings = isInterfaceSettings(raw) ? raw : {};
         if (!response.ok) {
           throw new Error(settings.error || localize('ui.toolbarSettings.unableSaveToolbarLayout'));

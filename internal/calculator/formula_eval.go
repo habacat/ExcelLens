@@ -82,8 +82,11 @@ func (e *formulaEval) eval(n *formulaNode) (FormulaValue, error) {
 		for i, arg := range n.args {
 			v, err := e.eval(arg)
 			if err != nil {
-				if e.ctx.Err() != nil {
-					return FormulaValue{}, e.ctx.Err()
+				if isNonExcelFault(e.ctx, err) {
+					if e.ctx.Err() != nil {
+						return FormulaValue{}, e.ctx.Err()
+					}
+					return FormulaValue{}, err
 				}
 				v = errorValue(err)
 			}

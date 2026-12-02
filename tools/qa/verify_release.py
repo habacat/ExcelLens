@@ -65,6 +65,7 @@ def digest(path):
 
 
 def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
@@ -164,7 +165,7 @@ def verify_windows(archive, version, tree=None, *, candidate=False):
             "checks": ["ZIP CRC", "every file equals the release directory", "EXE SHA-256 and PE header", "version"]}
 
 
-def finalize(directory, version, ref, performance_report=None):
+def finalize(directory, version, ref, performance_report=None, receipt_out=None):
     tree = source_tree(ref)
     windows = directory / ("ExcelLens_" + version + "_Windows_x64_Full.zip")
     win = verify_windows(windows, version, tree)
@@ -194,7 +195,8 @@ def finalize(directory, version, ref, performance_report=None):
         sums.write_bytes("".join(value + "  " + name + "\n" for name, value in hashes.items()).encode("ascii"))
         for item in [*products, sums]:
             os.replace(str(item), str(directory / item.name))
-    write_json(ROOT / "validation" / version / "release-package.json", win)
+    receipt = receipt_out if receipt_out is not None else ROOT / "validation" / version / "release-package.json"
+    write_json(receipt, win)
     return {"result":"PASS", "version":version, "windows":win, "source":src, "checksums":sums.name}
 
 
@@ -208,6 +210,7 @@ def main():
     modes.add_argument("--finalize", action="store_true", help="Create and verify the tagged source ZIP and release checksums")
     parser.add_argument("--ref", help="Git tag or commit to verify")
     parser.add_argument("--performance-report", type=Path, help="Include the completed release matrix when finalizing")
+    parser.add_argument("--receipt-out", type=Path, help="Override path for writing the Windows verification receipt")
     args = parser.parse_args()
     version, directory = args.version, args.dir.resolve()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
@@ -215,14 +218,17 @@ def main():
     if args.performance_report and not args.finalize:
         parser.error("--performance-report requires --finalize")
     if args.finalize:
-        result = finalize(directory, version, args.ref or "v" + version, args.performance_report)
+        result = finalize(directory, version, args.ref or "v" + version, args.performance_report, args.receipt_out)
     elif args.source:
         result = verify_source(directory / ("ExcelLens_" + version + "_Source_Full.zip"), version, source_tree(args.ref or "HEAD"))
         write_json(directory / "source-package.json", result)
     else:
         tree = source_tree(args.ref) if args.ref else None
         result = verify_windows(directory / ("ExcelLens_" + version + "_Windows_x64_Full.zip"), version, tree, candidate=args.candidate)
-        receipt = directory / "candidate-package.json" if args.candidate else ROOT / "validation" / version / "release-package.json"
+        if args.receipt_out is not None:
+            receipt = args.receipt_out
+        else:
+            receipt = directory / "candidate-package.json" if args.candidate else ROOT / "validation" / version / "release-package.json"
         write_json(receipt, result)
     print(json.dumps(result, ensure_ascii=False))
 

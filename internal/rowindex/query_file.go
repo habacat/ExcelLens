@@ -170,7 +170,7 @@ func (q *QueryQuota) CleanStale(ctx context.Context, dir string) error {
 			if q.files[queryFileKey(path)] != nil {
 				continue
 			}
-			if pid, owned := queryFileOwner(entry.Name()); owned && queryProcessAlive(pid) {
+			if pid, owned := queryFileOwner(entry.Name()); owned && pid != os.Getpid() && queryProcessAlive(pid) {
 				continue
 			}
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

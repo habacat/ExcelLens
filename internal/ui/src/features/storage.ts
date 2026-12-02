@@ -403,6 +403,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
       }
       if (action === 'list-stages') {
         const { stages } = await post('/api/storage', { action, directory }).then(decodeStorageStagesResponse);
+        if (ticket !== serial || !isDialogOpen()) return;
         const holder = requireEl('storageStageList');
         holder.replaceChildren();
         for (const stage of stages) {
@@ -414,6 +415,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
             remove.className = 'mini-button';
             remove.textContent = localize('ui.common.cleanUp');
             remove.onclick = async (): Promise<void> => {
+              if (isBusy() || !isDialogOpen()) return;
               if (
                 !(await confirmOverlay({
                   title: localize('ui.storage.cleanUpIncompleteBackups'),
@@ -424,12 +426,18 @@ export function initStorageDialog(options: StorageDialogOptions): void {
               ) {
                 return;
               }
+              if (isBusy() || !isDialogOpen()) return;
+              const cleanTicket = ++serial;
+              working(true);
               try {
                 await post('/api/storage', { action: 'clean-stage', directory, stage: stage.name });
+                if (cleanTicket !== serial || !isDialogOpen()) return;
                 row.remove();
                 show(localize('ui.storage.completedBackupsCleared'));
               } catch (error: unknown) {
-                show(errorMessage(error), true);
+                if (cleanTicket === serial) show(errorMessage(error), true);
+              } finally {
+                if (cleanTicket === serial) working(false);
               }
             };
             row.append(remove);
@@ -474,6 +482,7 @@ export function initStorageDialog(options: StorageDialogOptions): void {
       show(item.message ?? '');
       working(false);
     } catch (error: unknown) {
+      if (ticket !== serial) return;
       show(errorMessage(error), true);
       working(false);
     }

@@ -4,7 +4,8 @@
 /artifacts/
 /fortest/
 /validation/*/private/
-/tools/qa/__pycache__/
+**/__pycache__/
+*.pyc
 /node_modules/
 *.test
 *.prof

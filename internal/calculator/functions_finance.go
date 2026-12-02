@@ -77,6 +77,9 @@ func extraFinanceFunction(e *formulaEval, node *formulaNode) (FormulaValue, erro
 			return FormulaValue{}, err
 		}
 		a[i], _ = x.Float64()
+		if math.IsNaN(a[i]) || math.IsInf(a[i], 0) {
+			return FormulaValue{}, errors.New("#NUM! 数值超出有效范围")
+		}
 	}
 	switch node.op {
 	case "EFFECT", "NOMINAL":
@@ -104,7 +107,11 @@ func extraFinanceFunction(e *formulaEval, node *formulaNode) (FormulaValue, erro
 		if denominator == 0 {
 			return FormulaValue{}, errors.New("#DIV/0! 分母不能为0")
 		}
-		digits := math.Pow10(int(math.Ceil(math.Log10(denominator))))
+		exp := int(math.Ceil(math.Log10(denominator)))
+		digits := math.Pow10(exp)
+		if math.IsInf(digits, 0) || math.IsNaN(digits) || digits == 0 {
+			return FormulaValue{}, errors.New("#NUM! 分母超出有效范围")
+		}
 		whole, fraction := math.Modf(a[0])
 		if node.op == "DOLLARDE" {
 			return floatingResult(e, whole+fraction*digits/denominator)

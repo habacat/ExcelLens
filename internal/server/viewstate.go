@@ -34,7 +34,7 @@ func validateFreeze(f freezeSettings) bool {
 
 func readViews(path string) (savedViews, error) {
 	v := savedViews{Version: 1, Sheets: make(map[string]freezeSettings)}
-	b, err := os.ReadFile(path)
+	b, tooLarge, err := readFileBounded(path, 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return v, nil
 	}
@@ -42,7 +42,7 @@ func readViews(path string) (savedViews, error) {
 		return v, err
 	}
 	var stored savedViews
-	if len(b) > 1<<20 || json.Unmarshal(b, &stored) != nil || stored.Version != 1 || stored.Sheets == nil {
+	if tooLarge || json.Unmarshal(b, &stored) != nil || stored.Version != 1 || stored.Sheets == nil {
 		return v, i18n.Error("service.viewstate.layoutFileCorruptedOrVersion")
 	}
 	for sheet, p := range stored.Sheets {
@@ -124,7 +124,7 @@ func (a *App) handleView(w http.ResponseWriter, r *http.Request) {
 			Rows  int    `json:"rows"`
 			Cols  int    `json:"cols"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&input); err != nil {
+		if err := decodeControlRequest(w, r, 4096, &input); err != nil {
 			writeMessage(w, http.StatusBadRequest, "service.viewstate.freezeSettingsNotEffective")
 			return
 		}

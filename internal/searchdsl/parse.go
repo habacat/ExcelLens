@@ -110,7 +110,7 @@ func (p *parser) predicate() (node, error) {
 	}
 	p.at++
 	name := field.value
-	op := "term"
+	var op string
 	value := name
 	if field.kind == "field" {
 		if p.cur().kind == "EOF" || p.cur().kind == ")" || p.cur().kind == "OR" || p.cur().kind == "AND" {
@@ -152,7 +152,7 @@ func (p *parser) predicate() (node, error) {
 		if _, e := p.require(")"); e != nil {
 			return nil, e
 		}
-		return pred{field: name, op: op, args: vals}, nil
+		return makePred(name, op, vals), nil
 	case "BETWEEN":
 		op = "between"
 		p.at++
@@ -167,7 +167,7 @@ func (p *parser) predicate() (node, error) {
 		if e != nil {
 			return nil, e
 		}
-		return pred{field: name, op: op, args: []string{lo, hi}}, nil
+		return makePred(name, op, []string{lo, hi}), nil
 	case "IS":
 		p.at++
 		op = "empty"
@@ -194,7 +194,7 @@ func (p *parser) predicate() (node, error) {
 		}
 		return pred{field: name, op: op, regex: re, args: []string{value}}, nil
 	}
-	return pred{field: name, op: op, args: []string{value}}, nil
+	return makePred(name, op, []string{value}), nil
 }
 
 func (p *parser) value() (string, error) {

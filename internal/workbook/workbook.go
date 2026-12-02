@@ -242,11 +242,13 @@ func (w *Workbook) CheckSourceUnchanged() error {
 func (w *Workbook) cachePaths(sheetPath string) (string, string) {
 	sum := sha1.Sum([]byte(sheetPath))
 	base := fmt.Sprintf("sheet-%x", sum[:8])
-	if w.Format == "ods" {
+	switch w.Format {
+	case "ods":
 		base += "-ods2"
-	}
-	if w.Format == "xls" {
+	case "xls":
 		base += fmt.Sprintf("-biff%d", biffRowReaderVersion)
+	case "xls-html":
+		base += fmt.Sprintf("-html%d", htmlReaderVersion)
 	}
 	if w.source != nil {
 		dir := w.CacheDir
@@ -316,17 +318,18 @@ func readSharedStringsWithPresentation(f *zip.File, presentation *sharedStringPr
 	return readSharedStringsStrictWithPresentation(f, presentation)
 }
 
-func readSharedStringsStrict(f *zip.File) ([]string, error) {
-	return readSharedStringsStrictWithPresentation(f, nil)
-}
-
 func readSharedStringsStrictWithPresentation(f *zip.File, presentation *sharedStringPresentation) ([]string, error) {
 	r, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	dec := xml.NewDecoder(r)
+	limited := &limitFailReader{
+		r:         r,
+		remaining: maxSharedStrings,
+		err:       fmt.Errorf("共享字符串表解压后超过 %d MB 安全上限", maxSharedStrings>>20),
+	}
+	dec := xml.NewDecoder(limited)
 	out := make([]string, 0, 4096)
 	for {
 		tok, err := dec.Token()

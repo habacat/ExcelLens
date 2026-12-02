@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -288,13 +289,19 @@ func (w *Workbook) loadSourceLayout(ctx context.Context, meta SheetMeta, idx *Sh
 }
 
 func (w *Workbook) cachedSourceLayout(meta SheetMeta) (SourceLayout, bool) {
-	if st, err := os.Stat(w.sourceLayoutPath(meta)); err == nil && st.Size() <= 16<<20 {
-		raw, err := os.ReadFile(w.sourceLayoutPath(meta))
-		var cached sourceLayoutCache
-		if err == nil && json.Unmarshal(raw, &cached) == nil && cached.Version == sourceLayoutCacheVersion && cached.Fingerprint == w.Fingerprint && cached.Sheet == meta.Path && cached.Layout.valid() && cached.Checksum == cached.checksum() {
-			cached.Layout.digitWidth = w.normalDigitWidth()
-			return cached.Layout, true
-		}
+	f, err := os.Open(w.sourceLayoutPath(meta))
+	if err != nil {
+		return SourceLayout{}, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if err != nil || len(raw) > 16<<20 {
+		return SourceLayout{}, false
+	}
+	var cached sourceLayoutCache
+	if json.Unmarshal(raw, &cached) == nil && cached.Version == sourceLayoutCacheVersion && cached.Fingerprint == w.Fingerprint && cached.Sheet == meta.Path && cached.Layout.valid() && cached.Checksum == cached.checksum() {
+		cached.Layout.digitWidth = w.normalDigitWidth()
+		return cached.Layout, true
 	}
 	return SourceLayout{}, false
 }

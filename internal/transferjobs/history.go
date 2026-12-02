@@ -59,14 +59,19 @@ func inspect(file string) ([]Job, *HistoryIssue, error) {
 	if !errors.Is(err, savedconfig.ErrDamaged) {
 		return jobs, nil, err
 	}
+	const maxDamagedHistoryBytes = 16 << 20
 	f, e := historyFile(file)
 	if e != nil {
 		return nil, nil, e
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
+	n, e := io.Copy(h, io.LimitReader(f, maxDamagedHistoryBytes+1))
+	if e != nil {
 		return nil, nil, e
+	}
+	if n > maxDamagedHistoryBytes {
+		return nil, nil, fmt.Errorf("%w：损坏的历史文件超过 16MB 诊断上限", savedconfig.ErrDamaged)
 	}
 	return nil, &HistoryIssue{Reason: err.Error(), Revision: fmt.Sprintf("%x", h.Sum(nil))}, nil
 }
@@ -135,8 +140,12 @@ func (s *Manager) Repair(file, revision string) (string, error) {
 		return "", err
 	}
 	path := evidence.Name()
+	const maxDamagedHistoryBytes = 16 << 20
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(evidence, h), f)
+	copied, err := io.Copy(io.MultiWriter(evidence, h), io.LimitReader(f, maxDamagedHistoryBytes+1))
+	if err == nil && copied > maxDamagedHistoryBytes {
+		err = errors.New("损坏的历史文件超过 16MB 诊断上限")
+	}
 	if err == nil {
 		err = evidence.Sync()
 	}

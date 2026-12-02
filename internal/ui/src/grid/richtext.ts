@@ -93,7 +93,15 @@ function quoteFont(name: string): string {
     const code = name.charCodeAt(i);
     if (ch === '\\' || ch === '"') {
       out += `\\${ch}`;
-    } else if (code <= 0x1f || code === 0x7f || ch === '<' || ch === '>' || ch === '&' || ch === ';') {
+    } else if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      ch === "'" ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '&' ||
+      ch === ';'
+    ) {
       out += `\\${code.toString(16)} `;
     } else {
       out += ch;

@@ -5,7 +5,7 @@ import { t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ApiClient, ToastFn } from '../contracts/common.ts';
 import type { ImageDTO, ImageMarker } from '../contracts/workbook.ts';
 import { errorMessage } from '../core/display-format.ts';
-import { requireAnchor, requireButton, requireEl } from '../core/dom.ts';
+import { browserClipboard, requireAnchor, requireButton, requireEl } from '../core/dom.ts';
 import type { WorkbookState } from './state.ts';
 import { decodeImagesApiResponse } from '../core/http-decoders.generated.ts';
 
@@ -467,25 +467,33 @@ export class Pictures {
     const im = this.items[this.active];
     if (!im) return;
     try {
-      const blob = await (await fetch(im.src)).blob();
-      if (typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+      const response = await fetch(im.src);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      const clipboard = browserClipboard();
+      if (typeof clipboard?.write !== 'function' || typeof ClipboardItem === 'undefined') {
         throw new Error(localize('ui.images.currentEnvironmentDoesNotSupport'));
       }
       let png = blob;
       if (blob.type !== 'image/png') {
         const bitmap = await createImageBitmap(blob);
-        const canvas = document.createElement('canvas');
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error(localize('ui.images.imageConversionFailed'));
-        ctx.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        png = await new Promise<Blob>((resolve, reject) =>
-          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(localize('ui.images.imageConversionFailed')))), 'image/png'),
-        );
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error(localize('ui.images.imageConversionFailed'));
+          ctx.drawImage(bitmap, 0, 0);
+          png = await new Promise<Blob>((resolve, reject) =>
+            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(localize('ui.images.imageConversionFailed')))), 'image/png'),
+          );
+        } finally {
+          bitmap.close();
+        }
       }
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      await clipboard.write([new ClipboardItem({ 'image/png': png })]);
       this.o.toast(localize('ui.images.imageCopied'), 'success');
     } catch (err: unknown) {
       this.o.toast(localize('ui.images.imageCopyingFailed', { detail: errorMessage(err) }), 'error');

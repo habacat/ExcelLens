@@ -61,17 +61,29 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 	}
 	// A SQLite WAL can contain committed rows not yet checkpointed into DB.
 	// Including it in the fingerprint prevents stale cached views for local DBs.
+	var walInfo os.FileInfo
+	var walStamp Stamp
+	walStampOK := false
+	var walFile *os.File
 	if ext == "sqlite" {
 		wal := path + "-wal"
-		if wf, err := os.Open(wal); err == nil {
-			_, _ = io.WriteString(h, "\x00WAL\x00")
-			_, copyErr := io.CopyBuffer(h, wf, make([]byte, 1<<20))
-			closeErr := wf.Close()
-			if copyErr != nil {
-				return "", nil, copyErr
+		if wf, walStable, err := Open(wal); err == nil {
+			defer wf.Close()
+			wi, statErr := wf.Stat()
+			if statErr != nil {
+				return "", nil, fmt.Errorf("无法访问 SQLite WAL 日志文件：%w", statErr)
 			}
-			if closeErr != nil {
-				return "", nil, closeErr
+			if !wi.Mode().IsRegular() {
+				return "", nil, errors.New("SQLite WAL 日志路径不是普通文件")
+			}
+			walInfo = wi
+			walFile = wf
+			if walStable {
+				walStamp, walStampOK = Revision(wf, wi)
+			}
+			_, _ = io.WriteString(h, "\x00WAL\x00")
+			if _, copyErr := io.CopyBuffer(h, wf, make([]byte, 1<<20)); copyErr != nil {
+				return "", nil, copyErr
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", nil, fmt.Errorf("无法访问 SQLite WAL 日志文件：%w", err)
@@ -79,6 +91,26 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 	}
 	if err := checkSource(); err != nil {
 		return "", nil, err
+	}
+	if ext == "sqlite" && walInfo == nil {
+		if _, err := os.Stat(path + "-wal"); !errors.Is(err, os.ErrNotExist) {
+			return "", nil, errors.New("SQLite WAL 日志在打开时发生了变化，请重新打开")
+		}
+	}
+	if walInfo != nil {
+		currentWAL, err := os.Stat(path + "-wal")
+		if err != nil {
+			return "", nil, errors.New("SQLite WAL 日志在打开时发生了变化，请重新打开")
+		}
+		if !os.SameFile(walInfo, currentWAL) || currentWAL.Size() != walInfo.Size() || !currentWAL.ModTime().Equal(walInfo.ModTime()) {
+			return "", nil, errors.New("SQLite WAL 日志在打开时发生了变化，请重新打开")
+		}
+		if walStampOK {
+			afterWAL, ok := Revision(walFile, currentWAL)
+			if !ok || afterWAL != walStamp {
+				return "", nil, errors.New("SQLite WAL 日志在校验时发生了变化，请重新打开")
+			}
+		}
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
 	if stampOK {

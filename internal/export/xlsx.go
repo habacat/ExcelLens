@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"excellens/internal/formats"
 	"excellens/internal/workbook"
@@ -62,7 +63,7 @@ func prepareXLSX(ctx context.Context, wb *workbook.Workbook, selections []Select
 		return nil, fmt.Errorf("富文本样式不可用，未生成带格式快照：%s；可关闭原始格式后导出", wb.RichTextNotice())
 	}
 	for _, s := range selections {
-		if opts.Mode == "formula" && s.Compact {
+		if opts.Mode == "formula" && (s.Compact || s.Filtered) {
 			return nil, errors.New("筛选或选区抽取会改变单元格位置，不能安全原样保留公式；请选择缓存值导出")
 		}
 	}
@@ -104,8 +105,9 @@ func writeXLSXMetadata(zw *zip.Writer, wb *workbook.Workbook, selections []Selec
 		book.WriteString(`<workbookPr date1904="1"/>`)
 	}
 	book.WriteString(`<sheets>`)
-	for i, s := range selections {
-		fmt.Fprintf(&book, `<sheet name="%s" sheetId="%d" r:id="rId%d"/>`, xmlAttr(s.Sheet.Name), i+1, i+1)
+	sheetNames := uniqueXLSXSheetNames(selections)
+	for i, name := range sheetNames {
+		fmt.Fprintf(&book, `<sheet name="%s" sheetId="%d" r:id="rId%d"/>`, xmlAttr(name), i+1, i+1)
 	}
 	book.WriteString(`</sheets><calcPr calcMode="manual" fullCalcOnLoad="0"/></workbook>`)
 	if err := zipString(zw, "xl/workbook.xml", book.String()); err != nil {
@@ -138,6 +140,69 @@ func writeXLSXTheme(zw *zip.Writer, theme []byte) error {
 	_, err = f.Write(theme)
 	return err
 }
+func uniqueXLSXSheetNames(selections []Selection) []string {
+	used := make(map[string]struct{}, len(selections))
+	out := make([]string, len(selections))
+	for i, s := range selections {
+		base := sanitizeXLSXSheetName(s.Sheet.Name, i+1)
+		name := base
+		for suffix := 2; ; suffix++ {
+			key := strings.ToLower(name)
+			if _, exists := used[key]; !exists {
+				used[key] = struct{}{}
+				out[i] = name
+				break
+			}
+			tag := fmt.Sprintf("_%d", suffix)
+			name = truncateUTF16(base, 31-len(tag)) + tag
+			name = strings.Trim(name, "'")
+			if name == "" {
+				name = fmt.Sprintf("Sheet%d%s", i+1, tag)
+			}
+		}
+	}
+	return out
+}
+
+func sanitizeXLSXSheetName(raw string, index int) string {
+	var b strings.Builder
+	for _, r := range raw {
+		switch r {
+		case '\\', '/', '?', '*', '[', ']', ':':
+			b.WriteByte('_')
+		default:
+			if r >= 0x20 && r != 0x7f {
+				b.WriteRune(r)
+			}
+		}
+	}
+	name := strings.Trim(strings.TrimSpace(b.String()), "'")
+	name = truncateUTF16(name, 31)
+	name = strings.Trim(name, "'")
+	if name == "" {
+		return fmt.Sprintf("Sheet%d", index)
+	}
+	return name
+}
+
+func truncateUTF16(s string, maxUnits int) string {
+	if maxUnits <= 0 {
+		return ""
+	}
+	units := 0
+	for i, r := range s {
+		n := utf16.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if units+n > maxUnits {
+			return s[:i]
+		}
+		units += n
+	}
+	return s
+}
+
 func zipString(zw *zip.Writer, name, content string) error {
 	f, err := zw.Create(name)
 	if err != nil {

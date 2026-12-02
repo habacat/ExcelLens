@@ -20,6 +20,9 @@ type workItem struct {
 }
 
 func (w *Work) Track(id string, done <-chan struct{}) {
+	if done == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.jobs == nil {

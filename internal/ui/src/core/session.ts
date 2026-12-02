@@ -5,6 +5,7 @@
  */
 import type { SessionService } from '../contracts/common.ts';
 import { errorMessage } from './display-format.ts';
+import { interfaceLocale, languageHeader, t as localize } from './i18n.ts';
 
 interface TabProbeMessage {
   readonly kind: 'probe';
@@ -342,4 +343,3 @@ export function createBrowserSession(timers: SessionTimers = DEFAULT_SESSION_TIM
 
   return service;
 }
-import { interfaceLocale, languageHeader, t as localize } from './i18n.ts';

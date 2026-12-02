@@ -133,7 +133,10 @@ export class Archives {
     });
     list.addEventListener('keydown', (event: KeyboardEvent) => this.keydown(event));
     this.dialog.addEventListener('close', () => {
-      if (this.busy) void this.cancel();
+      if (this.busy) {
+        ++this.operation;
+        void this.cancel();
+      }
     });
   }
 
@@ -330,11 +333,22 @@ export class Archives {
   }
 
   async cancel(): Promise<void> {
-    if (!this.job) return;
+    const job = this.job;
+    if (!this.busy && !job) return;
+    if (!job) {
+      ++this.operation;
+      this.activity?.end();
+      this.activity = null;
+      this.busy = false;
+      requireEl('archiveProgress').hidden = true;
+      this.controls();
+      if (this.dialog.open) this.error(localize('ui.archives.readingCanceledCanChooseAnother'));
+      return;
+    }
     requireButton('archiveCancel').disabled = true;
     requireEl('archiveStage').textContent = localize('ui.archives.cancelingRead');
     try {
-      await this.api(`/api/archive/job?id=${encodeURIComponent(this.job)}`, { method: 'POST' });
+      await this.api(`/api/archive/job?id=${encodeURIComponent(job)}`, { method: 'POST' });
     } catch (error: unknown) {
       this.error(errorMessage(error));
     }
@@ -400,10 +414,12 @@ export class Archives {
           break;
         }
         if (state.status === 'done') {
+          if (operation !== this.operation) return;
           const result = decodeOpenResult(state.result);
           this.busy = false;
           this.job = '';
           this.dialog.close();
+          if (operation !== this.operation) return;
           await this.openWorkbook(result);
           break;
         }

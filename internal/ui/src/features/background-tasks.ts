@@ -92,7 +92,7 @@ export function createBackgroundMonitor(options: BackgroundTasksOptions): () => 
     if (item.session !== session.id) {
       const url = new URL(window.location.pathname, window.location.href);
       url.search = new URLSearchParams({ session: item.session, job: item.id }).toString();
-      window.open(url.href, '_blank', 'noopener');
+      window.open(url.href, '_blank', 'noopener,noreferrer');
       return;
     }
     if (item.state !== 'done') throw new Error(item.error || item.stage || localize('ui.backgroundTasks.taskStillRunning'));

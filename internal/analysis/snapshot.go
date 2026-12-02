@@ -2,6 +2,8 @@ package analysis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,7 +129,7 @@ func validSnapshotCell(c Cell) bool {
 			if v.Exact == "" {
 				return false
 			}
-		case "empty", "empty_denominator", "zero_denominator":
+		case "empty", "empty_denominator", "zero_denominator", "no_previous", "not_applicable":
 			if v.Exact != "" {
 				return false
 			}
@@ -189,35 +191,56 @@ func ValidateComparisonSnapshot(s ComparisonSnapshot) error {
 // Field names and coordinates are resolved before comparing definitions, so
 // an unrelated C3 in another file cannot silently become the same measure.
 func snapshotDefinition(s ComparisonSnapshot) string {
-	var field func(string, int) any
-	field = func(id string, depth int) any {
-		if depth > 8 {
-			return "invalid-depth"
+	// A calculated field may reference several earlier calculated fields. Hash
+	// each definition once to keep shared dependency chains linear in size.
+	digest := func(def any) string {
+		data, _ := json.Marshal(def)
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	cache := map[string]string{"": ""}
+	for _, f := range s.Fields {
+		cache[f.ID] = digest([]any{f.Name, f.Column})
+	}
+	fields := func(ids []string) []string {
+		defs := make([]string, len(ids))
+		for i, id := range ids {
+			defs[i] = cache[id]
 		}
-		for _, t := range s.Query.Transforms {
-			if t.ID == id {
-				return []any{t.Name, t.Op, t.Arg, t.Mapping, field(t.Source, depth+1)}
+		return defs
+	}
+	for _, t := range s.Query.Transforms {
+		var inputs []string
+		if t.Op == "expr" {
+			inputs = fields(ExtractExprFieldRefs(t.Arg))
+		}
+		cache[t.ID] = digest([]any{t.Name, t.Op, t.Arg, t.Mapping, cache[t.Source], inputs})
+	}
+	measure := func(m Metric) any {
+		return []any{m.Aggregate, cache[m.Field], m.Formula, fields(ExtractExprFieldRefs(m.Formula))}
+	}
+	m := s.Metric
+	window := m.ComparisonWindow
+	if m.Comparison == "moving_avg" && window == 0 {
+		window = 3
+	}
+	var order any
+	if running(m) || m.Comparison == "moving_avg" || m.Comparison == "diff_prev" || m.Comparison == "pct_change_prev" {
+		sort := s.Query.Sort
+		if m.ComparisonAxis == "columns" {
+			sort = s.Query.ColumnSort
+			if sort == "" {
+				sort = "label_asc"
 			}
+		} else if sort == "" {
+			sort = "value_desc"
 		}
-		for _, f := range s.Fields {
-			if f.ID == id {
-				return []any{f.Name, f.Column}
-			}
+		order = sort
+		if sort == "value_desc" || sort == "value_asc" {
+			order = []any{sort, measure(queryMetrics(s.Query)[s.Query.SortMetric])}
 		}
-		return id
 	}
-	rows, columns := []any{}, []any{}
-	for _, id := range s.Query.Rows {
-		rows = append(rows, field(id, 0))
-	}
-	for _, id := range s.Query.Columns {
-		columns = append(columns, field(id, 0))
-	}
-	sort := ""
-	if running(s.Metric) {
-		sort = s.Query.Sort
-	}
-	data, _ := json.Marshal([]any{rows, columns, field(s.Metric.Field, 0), s.Metric.Aggregate, s.Metric.Comparison, s.Metric.ComparisonAxis, s.Query.Layout, sort})
+	data, _ := json.Marshal([]any{fields(s.Query.Rows), fields(s.Query.Columns), measure(m), m.Comparison, m.ComparisonAxis, window, s.Query.Layout, order})
 	return string(data)
 }
 

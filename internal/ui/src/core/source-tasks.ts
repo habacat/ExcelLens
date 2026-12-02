@@ -51,6 +51,7 @@ export interface SourceTaskResultEnvelope {
 interface PendingRecord {
   id: string;
   cancelled: boolean;
+  cleared: boolean;
   activity: ActivityHandle | null;
 }
 
@@ -94,7 +95,10 @@ export class SourceTasks {
   cancel(record: PendingRecord): void {
     record.cancelled = true;
     record.activity?.end();
-    if (record.id) void this.clear(record.id);
+    if (record.id && !record.cleared) {
+      record.cleared = true;
+      void this.clear(record.id);
+    }
   }
 
   reset(): void {
@@ -111,6 +115,7 @@ export class SourceTasks {
     const record: PendingRecord = {
       id: '',
       cancelled: false,
+      cleared: false,
       activity: this.activity?.begin(localize('ui.sourceTasks.preparing', { label: this.label })) ?? null,
     };
     this.pending.add(record);
@@ -173,7 +178,10 @@ export class SourceTasks {
     } finally {
       record.activity?.end();
       this.pending.delete(record);
-      if (!accepted) await this.clear(record.id);
+      if (!accepted && record.id && !record.cleared) {
+        record.cleared = true;
+        await this.clear(record.id);
+      }
     }
   }
 }

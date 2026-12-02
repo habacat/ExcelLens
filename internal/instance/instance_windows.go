@@ -14,10 +14,12 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	kernel32    = syscall.NewLazyDLL("kernel32.dll")
+	kernel32    = windows.NewLazySystemDLL("kernel32.dll")
 	createMutex = kernel32.NewProc("CreateMutexW")
 	closeHandle = kernel32.NewProc("CloseHandle")
 )

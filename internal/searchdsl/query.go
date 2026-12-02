@@ -52,7 +52,7 @@ type pred struct {
 	args      []string
 	regex     *regexp.Regexp
 	nums      []*big.Rat
-	dates     []time.Time
+	dates     []*time.Time
 }
 
 func (n pred) allColumns() bool {
@@ -68,43 +68,28 @@ func (n pred) columns(s *Schema, c map[int]struct{}) {
 	}
 }
 
-var scientificNumericRe = regexp.MustCompile(`^([+-]?(?:\d+(?:\.\d*)?|\.\d+))[eE]([+-]?\d{1,3})$`)
+var decimalNumericRe = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE]([+-]?\d{1,3}))?$`)
 
 func numeric(s string) (*big.Rat, bool) {
 	s = strings.TrimSpace(s)
-	if len(s) > 128 || strings.Contains(s, "/") || strings.HasPrefix(s, "0x") {
+	if len(s) == 0 || len(s) > 128 {
 		return nil, false
 	}
-	if v, ok := new(big.Rat).SetString(s); ok {
-		return v, true
-	}
-	// Excel numeric cache occasionally uses scientific notation.
-	match := scientificNumericRe.FindStringSubmatch(s)
+	match := decimalNumericRe.FindStringSubmatch(s)
 	if match == nil {
 		return nil, false
 	}
-	r, ok := new(big.Rat).SetString(match[1])
+	if match[1] != "" {
+		exp, err := strconv.Atoi(match[1])
+		if err != nil || exp > 308 || exp < -308 {
+			return nil, false
+		}
+	}
+	v, ok := new(big.Rat).SetString(s)
 	if !ok {
 		return nil, false
 	}
-	exp, err := strconv.Atoi(match[2])
-	if err != nil || exp > 308 || exp < -308 {
-		return nil, false
-	}
-	pow := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(abs(exp))), nil)
-	if exp >= 0 {
-		r.Mul(r, new(big.Rat).SetInt(pow))
-	} else {
-		r.Quo(r, new(big.Rat).SetInt(pow))
-	}
-	return r, true
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
+	return v, true
 }
 
 func date(s string) (time.Time, bool) {
@@ -131,17 +116,34 @@ func evalOrderCmp(cmp int, op string) bool {
 	}
 }
 
-func matchCmp(c Cell, v string, op string) bool {
-	argNum, hasArgNum := numeric(v)
-	if hasArgNum && c.Numeric && !c.MissingCache {
+func makePred(field, op string, args []string) pred {
+	p := pred{field: field, op: op, args: args}
+	switch op {
+	case "=", "!=", ">", ">=", "<", "<=", "in", "between":
+		p.nums = make([]*big.Rat, len(args))
+		p.dates = make([]*time.Time, len(args))
+		for i, v := range args {
+			if n, ok := numeric(v); ok {
+				p.nums[i] = n
+			}
+			if d, ok := date(v); ok {
+				dd := d
+				p.dates[i] = &dd
+			}
+		}
+	}
+	return p
+}
+
+func matchCmp(c Cell, v string, argNum *big.Rat, argDate *time.Time, op string) bool {
+	if argNum != nil && c.Numeric && !c.MissingCache {
 		n, ok := numeric(c.Raw)
 		if !ok {
 			return false
 		}
 		return evalOrderCmp(n.Cmp(argNum), op)
 	}
-	argDate, hasArgDate := date(v)
-	if hasArgDate {
+	if argDate != nil {
 		val, ok := date(c.Display)
 		if !ok {
 			val, ok = date(c.Raw)
@@ -150,9 +152,9 @@ func matchCmp(c Cell, v string, op string) bool {
 			return false
 		}
 		cmp := 0
-		if val.Before(argDate) {
+		if val.Before(*argDate) {
 			cmp = -1
-		} else if val.After(argDate) {
+		} else if val.After(*argDate) {
 			cmp = 1
 		}
 		return evalOrderCmp(cmp, op)
@@ -212,7 +214,15 @@ func matchesCell(c Cell, n pred) bool {
 	case "term", ":":
 		return strings.Contains(strings.ToLower(text), strings.ToLower(n.args[0]))
 	case "=", "!=", ">", ">=", "<", "<=":
-		return matchCmp(c, n.args[0], n.op)
+		var argNum *big.Rat
+		var argDate *time.Time
+		if len(n.nums) > 0 {
+			argNum = n.nums[0]
+		}
+		if len(n.dates) > 0 {
+			argDate = n.dates[0]
+		}
+		return matchCmp(c, n.args[0], argNum, argDate, n.op)
 	case "regex":
 		return n.regex != nil && n.regex.MatchString(text)
 	case "empty":
@@ -220,8 +230,16 @@ func matchesCell(c Cell, n pred) bool {
 	case "notempty":
 		return c.Display != "" || c.Raw != ""
 	case "in":
-		for _, value := range n.args {
-			if matchCmp(c, value, "=") {
+		for i, value := range n.args {
+			var argNum *big.Rat
+			var argDate *time.Time
+			if i < len(n.nums) {
+				argNum = n.nums[i]
+			}
+			if i < len(n.dates) {
+				argDate = n.dates[i]
+			}
+			if matchCmp(c, value, argNum, argDate, "=") {
 				return true
 			}
 		}
@@ -230,7 +248,15 @@ func matchesCell(c Cell, n pred) bool {
 		if len(n.args) != 2 {
 			return false
 		}
-		return matchCmp(c, n.args[0], ">=") && matchCmp(c, n.args[1], "<=")
+		var loNum, hiNum *big.Rat
+		var loDate, hiDate *time.Time
+		if len(n.nums) == 2 {
+			loNum, hiNum = n.nums[0], n.nums[1]
+		}
+		if len(n.dates) == 2 {
+			loDate, hiDate = n.dates[0], n.dates[1]
+		}
+		return matchCmp(c, n.args[0], loNum, loDate, ">=") && matchCmp(c, n.args[1], hiNum, hiDate, "<=")
 	}
 	return false
 }

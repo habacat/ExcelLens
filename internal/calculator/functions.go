@@ -1,6 +1,7 @@
 package calculator
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -60,6 +61,20 @@ func Functions() []FunctionSpec {
 	return out
 }
 
+func isNonExcelFault(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	if errors.Is(err, ErrWorksheetPending) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "超过") || strings.Contains(msg, "过于复杂") || strings.Contains(msg, "过多") || strings.Contains(msg, "过大")
+}
+
 func (e *formulaEval) function(n *formulaNode) (FormulaValue, error) {
 	if n.op == "SUBTOTAL" && e.worksheet {
 		return e.worksheetSubtotal(n)
@@ -70,8 +85,11 @@ func (e *formulaEval) function(n *formulaNode) (FormulaValue, error) {
 	}
 	if n.op == "IFERROR" || n.op == "IFNA" {
 		v, err := e.eval(n.args[0])
-		if e.ctx.Err() != nil {
-			return FormulaValue{}, e.ctx.Err()
+		if isNonExcelFault(e.ctx, err) {
+			if e.ctx.Err() != nil {
+				return FormulaValue{}, e.ctx.Err()
+			}
+			return FormulaValue{}, err
 		}
 		if err != nil {
 			if n.op == "IFERROR" || strings.HasPrefix(err.Error(), "#N/A") {
@@ -331,6 +349,9 @@ func (e *formulaEval) scalarFunction(n *formulaNode) (FormulaValue, error) {
 			}
 			at += offset
 			if i == count {
+				if len(text)-len(old)+len(replacement) > maxFormulaText {
+					return FormulaValue{}, errors.New("#NUM! 文本结果过长")
+				}
 				return TextValue(text[:at] + replacement + text[at+len(old):]), nil
 			}
 			at += len(old)
@@ -605,18 +626,28 @@ func formatFormulaText(n *big.Rat, mask string) (string, error) {
 	}
 	number := strings.SplitN(s, ".", 2)
 	zeros := strings.Count(parts[0], "0")
+	if zeros > maxFormulaText {
+		return "", errors.New("#NUM! 文本结果过长")
+	}
 	if len(number[0]) < zeros {
 		number[0] = strings.Repeat("0", zeros-len(number[0])) + number[0]
 	}
 	if strings.Contains(parts[0], ",") {
 		digits := number[0]
-		var chunks []string
-		for len(digits) > 3 {
-			chunks = append([]string{digits[len(digits)-3:]}, chunks...)
-			digits = digits[:len(digits)-3]
+		if len(digits) > 3 {
+			var grouped strings.Builder
+			grouped.Grow(len(digits) + (len(digits)-1)/3)
+			first := len(digits) % 3
+			if first == 0 {
+				first = 3
+			}
+			grouped.WriteString(digits[:first])
+			for p := first; p < len(digits); p += 3 {
+				grouped.WriteByte(',')
+				grouped.WriteString(digits[p : p+3])
+			}
+			number[0] = grouped.String()
 		}
-		chunks = append([]string{digits}, chunks...)
-		number[0] = strings.Join(chunks, ",")
 	}
 	if len(parts) > 1 && strings.HasSuffix(parts[1], "#") {
 		optional := len(parts[1]) - len(strings.TrimRight(parts[1], "#"))
@@ -631,6 +662,9 @@ func formatFormulaText(n *big.Rat, mask string) (string, error) {
 	out := sign + strings.Join(number, ".")
 	if percent {
 		out += "%"
+	}
+	if len(out) > maxFormulaText {
+		return "", errors.New("#NUM! 文本结果过长")
 	}
 	return out, nil
 }

@@ -465,14 +465,14 @@ func (a *App) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job.mu.RLock()
-	valid := job.Status == "done" && job.Ticket == ticket && job.FilePath != ""
+	valid := job.Status == "done" && tokensEqual(ticket, job.Ticket) && job.FilePath != ""
 	path, name := job.FilePath, job.FileName
 	job.mu.RUnlock()
 	if !valid {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-export`+filepath.Ext(name)+`"; filename*=UTF-8''`+url.PathEscape(name))
+	w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-export`+safeASCIIExt(name)+`"; filename*=UTF-8''`+url.PathEscape(name))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, path)
 }

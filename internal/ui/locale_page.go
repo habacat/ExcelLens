@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"html"
 	"html/template"
 	"strconv"
 	"strings"
@@ -41,8 +42,8 @@ func pageLoader(name string, recovery bool) func(i18n.Locale) (localizedPage, er
 			if err != nil {
 				return localizedPage{}, err
 			}
-			var html bytes.Buffer
-			if err := page.Execute(&html, pageLanguage{locale}); err != nil {
+			var htmlBuf bytes.Buffer
+			if err := page.Execute(&htmlBuf, pageLanguage{locale}); err != nil {
 				return localizedPage{}, err
 			}
 			messages, err := locale.BrowserMessages(recovery)
@@ -55,14 +56,14 @@ func pageLoader(name string, recovery bool) func(i18n.Locale) (localizedPage, er
 				if err != nil {
 					return localizedPage{}, err
 				}
-				fields = append(fields, "__APP_VERSION__", buildinfo.Version,
+				fields = append(fields, "__APP_VERSION__", html.EscapeString(buildinfo.Version),
 					"__MAX_SOURCE_ROWS__", strconv.Itoa(formats.ExternalRows),
-					"__FILE_ACCEPT__", formats.Accept(), "__FILE_FORMATS__", config)
+					"__FILE_ACCEPT__", html.EscapeString(formats.Accept()), "__FILE_FORMATS__", config)
 			}
 			_, urls := assetCatalog()
 			// Request-specific fields belong in the head, before the static page body.
 			const headEnd = "</head>"
-			head, body, found := strings.Cut(urls.Replace(html.String()), headEnd)
+			head, body, found := strings.Cut(urls.Replace(htmlBuf.String()), headEnd)
 			if !found {
 				return localizedPage{}, fmt.Errorf("%s: missing page head", name)
 			}
@@ -88,5 +89,5 @@ func RecoveryIndex(token string, locale i18n.Locale) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return page.render("__APP_TOKEN__", token), nil
+	return page.render("__APP_TOKEN__", html.EscapeString(token)), nil
 }

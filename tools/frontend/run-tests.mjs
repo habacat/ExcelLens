@@ -29,4 +29,5 @@ const result = spawnSync(process.execPath, ['--import', './tools/frontend/test-l
   cwd: root,
   stdio: 'inherit',
 });
+if (result.error) throw result.error;
 process.exit(result.status ?? 1);

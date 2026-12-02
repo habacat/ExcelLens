@@ -52,10 +52,17 @@ func (e *formulaEval) serialTime(v FormulaValue) (time.Time, int64, error) {
 		}
 		if parseErr == nil {
 			if t.Year() == 0 {
-				t = time.Date(1899, 12, 31, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+				if e.date1904 {
+					t = time.Date(1904, 1, 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+				} else {
+					t = time.Date(1899, 12, 31, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+				}
 			}
 			n := e.dateSerial(t)
 			day := n.Num().Int64()
+			if day < 0 || day > excelformula.MaxSerial(e.date1904) {
+				return time.Time{}, 0, errors.New("#VALUE! 无效日期或时间")
+			}
 			return t, day, nil
 		}
 	}
@@ -107,6 +114,9 @@ func dateFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 	switch n.op {
 	case "TODAY", "NOW":
 		now := e.now
+		if now.IsZero() {
+			now = time.Now()
+		}
 		serial := e.dateSerial(now)
 		if n.op == "NOW" {
 			ns := int64(now.Hour()*3600+now.Minute()*60+now.Second())*1e9 + int64(now.Nanosecond())
@@ -216,10 +226,11 @@ func dateFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 			return FormulaValue{}, errors.New("#NUM! 月份偏移越界")
 		}
 		result := monthShift(t, int(months), n.op == "EOMONTH")
-		if result.Year() < 1900 || result.Year() > 9999 {
+		out := e.dateSerial(result)
+		if s := out.Num().Int64(); s < 0 || s > excelformula.MaxSerial(e.date1904) {
 			return FormulaValue{}, errors.New("#NUM! 日期越界")
 		}
-		return numberResult(e.dateSerial(result))
+		return numberResult(out)
 	case "NETWORKDAYS", "WORKDAY", "NETWORKDAYS.INTL", "WORKDAY.INTL":
 		return businessDateFunction(e, n.op, vals, t, serial)
 	}
@@ -455,7 +466,23 @@ func businessDateFunction(e *formulaEval, name string, vals []FormulaValue, star
 			amount--
 		}
 	}
-	return numberResult(e.dateSerial(t))
+	out := e.dateSerial(t)
+	if s := out.Num().Int64(); s < 0 || s > excelformula.MaxSerial(e.date1904) {
+		return FormulaValue{}, errors.New("#NUM! 日期越界")
+	}
+	return numberResult(out)
+}
+
+func asciiLowerMask(s string) string {
+	buf := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[i] = b
+	}
+	return string(buf)
 }
 
 func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, error) {
@@ -463,8 +490,8 @@ func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, er
 	if err != nil {
 		return "", err
 	}
+	lower := asciiLowerMask(mask)
 	var b strings.Builder
-	lower := strings.ToLower(mask)
 	quoted := false
 	for i := 0; i < len(mask); {
 		if mask[i] == '"' {
@@ -483,7 +510,7 @@ func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, er
 			continue
 		}
 		ch := lower[i]
-		if !strings.ContainsRune("ymdhs", rune(ch)) {
+		if ch != 'y' && ch != 'm' && ch != 'd' && ch != 'h' && ch != 's' {
 			b.WriteByte(mask[i])
 			i++
 			continue

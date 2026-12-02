@@ -139,10 +139,12 @@ export class GridSizing {
           guide.style.top = `${Math.min(host.height - 1, Math.max(0, event.clientY - host.top + delta))}px`;
           guide.style.left = '0';
           guide.style.width = '100%';
+          guide.style.height = '';
         } else {
           guide.style.left = `${Math.min(host.width - 1, Math.max(0, event.clientX - host.left + delta))}px`;
           guide.style.top = '0';
           guide.style.height = '100%';
+          guide.style.width = '';
         }
       };
       const move = (e: PointerEvent): void => {
@@ -156,6 +158,10 @@ export class GridSizing {
         document.removeEventListener('pointercancel', cancel, true);
         window.removeEventListener('blur', cleanup);
         guide.hidden = true;
+        guide.style.top = '';
+        guide.style.left = '';
+        guide.style.width = '';
+        guide.style.height = '';
       };
       const end = (e: PointerEvent): void => {
         if (e.pointerId !== pointer) return;

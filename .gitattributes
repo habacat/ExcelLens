@@ -19,3 +19,4 @@ tools/qa/** -linguist-detectable
 tools/bench/** -linguist-detectable
 internal/ui/src/contracts/http-wire.generated.ts linguist-generated=true
 internal/ui/src/core/http-decoders.generated.ts linguist-generated=true
+internal/ui/src/core/messages.generated.ts linguist-generated=true

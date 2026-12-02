@@ -70,7 +70,8 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 	// A small number of OOXML extensions can contain constructs that the
 	// compact scanner intentionally does not interpret. Use the strict parser
 	// for those rows, rather than guessing their meaning.
-	if bytes.Contains(row, []byte("<![CDATA[")) || bytes.Contains(row, []byte("<mc:AlternateContent")) ||
+	if bytes.Contains(row, []byte("<![CDATA[")) || bytes.Contains(row, []byte("<!--")) ||
+		bytes.Contains(row, []byte("<?")) || bytes.Contains(row, []byte("<mc:AlternateContent")) ||
 		bytes.Contains(row, []byte("<rPh")) || bytes.Contains(row, []byte(":rPh")) ||
 		bytes.Contains(row, []byte("<extLst")) {
 		return fallback()

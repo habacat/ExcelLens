@@ -5,10 +5,12 @@
 import type {
   AnalysisCell,
   AnalysisField,
+  AnalysisMetric,
   AnalysisQuery,
   AnalysisResult,
   AnalysisResultRow,
 } from '../contracts/analysis.ts';
+import type { ChartMode, ChartResultLike } from './charts.ts';
 
 export interface WorkspaceAnalysisQuery extends AnalysisQuery {
   rows: string[];
@@ -25,6 +27,7 @@ export interface AnalysisResultSnapshot {
 }
 
 export interface AnalysisResultCacheInput {
+  readonly query?: WorkspaceAnalysisQuery;
   readonly job: string;
   readonly result: AnalysisResult;
   readonly sourceFields?: readonly AnalysisField[];
@@ -125,6 +128,72 @@ export function projectMetric(result: AnalysisResult, index: number): AnalysisRe
   };
 }
 
+function defaultMetricName(metric: AnalysisMetric | undefined, index: number): string {
+  if (!metric) return `M${index + 1}`;
+  if (metric.name?.trim()) return metric.name.trim();
+  if (metric.aggregate === 'formula' && metric.formula) return metric.formula;
+  return metric.field ? `${metric.field} (${metric.aggregate})` : metric.aggregate;
+}
+
+/**
+ * Projects a multi-metric result into a ChartResultLike tailored for the chosen
+ * chart mode (e.g., dual-axis secondary metric for combo charts, or multi-metric
+ * X/Y/Size coordinates for XY scatter plots).
+ */
+export function projectChartResult(
+  result: AnalysisResult,
+  mode: ChartMode,
+  metricIndex: number,
+  metricNames?: readonly string[],
+  drillPath: readonly string[] = [],
+): ChartResultLike {
+  if (drillPath.length && !result.tree) {
+    result = {
+      ...result,
+      rows: result.rows
+        .filter((row) => drillPath.every((key, i) => row.keys[i] === key))
+        .map((row) => ({ ...row, keys: row.keys.slice(drillPath.length) })),
+    };
+  }
+  const base = projectMetric(result, metricIndex);
+  const metrics = result.metrics ?? [];
+  const labelFor = (idx: number): string =>
+    metricNames?.[idx]?.trim() || defaultMetricName(metrics[idx], idx);
+
+  if (mode === 'combo' && metrics.length >= 2 && result.columnKeys.length <= 1) {
+    const secIdx = metricIndex === 0 ? 1 : 0;
+    const cells = result.rows.map((row) => metricCell(result, row, 0, secIdx, true));
+    const secPercent = cells.some((c) => c.comparison?.percent === true);
+    return {
+      ...base,
+      secondary: {
+        label: labelFor(secIdx),
+        percent: secPercent,
+        cells,
+      },
+    };
+  }
+  if (mode === 'xy_scatter' && metrics.length >= 2) {
+    const xIdx = metricIndex;
+    const yIdx = metricIndex === 0 ? 1 : 0;
+    const sizeIdx = metrics.length >= 3 ? [0, 1, 2].find((i) => i !== xIdx && i !== yIdx) : undefined;
+    return {
+      ...base,
+      xy: {
+        xLabel: labelFor(xIdx),
+        yLabel: labelFor(yIdx),
+        ...(sizeIdx !== undefined ? { sizeLabel: labelFor(sizeIdx) } : {}),
+        points: result.rows.map((row) => ({
+          x: metricCell(result, row, 0, xIdx, true),
+          y: metricCell(result, row, 0, yIdx, true),
+          ...(sizeIdx !== undefined ? { size: metricCell(result, row, 0, sizeIdx, true) } : {}),
+        })),
+      },
+    };
+  }
+  return base;
+}
+
 export class AnalysisResultCache {
   private readonly maxEntries: number;
   private readonly maxBytes: number;
@@ -168,7 +237,8 @@ export class AnalysisResultCache {
 
   set(book: string, query: AnalysisQuery, input: AnalysisResultCacheInput): AnalysisResultSnapshot {
     const key = this.key(book, query);
-    const clonedQuery = structuredClone({ ...query, rows: query.rows ?? [] });
+    const executed = input.query ?? query;
+    const clonedQuery = structuredClone({ ...executed, rows: executed.rows ?? [] });
     const snapshot: AnalysisResultSnapshot = {
       book,
       query: clonedQuery,

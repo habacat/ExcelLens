@@ -1,0 +1,125 @@
+{
+  "version": "1.22.0",
+  "platform": "windows/amd64",
+  "go": "1.27.4",
+  "result": "PASS",
+  "scope": "Focused automated regression checks",
+  "goPackages": [
+    "internal/analysis",
+    "internal/recipe",
+    "internal/server"
+  ],
+  "checks": [
+    "Dashboard filters intersect with report OR rules, resolve complete headers and preserve detail rows",
+    "Aggregate formula dependencies and moving windows determine snapshot compatibility",
+    "Integer formula parameters preserve missing caches and handle text slicing bounds",
+    "Recipe v5 binds formula fields across reordered columns and preserves literal text and conditions",
+    "HTTP accepts twelve transforms and rejects a thirteenth",
+    "Removing a measure preserves remaining filter, chart and sort bindings",
+    "Export uses the chart projection on the canvas",
+    "Sample standard deviation retains a nonzero square root below the source exponent range"
+  ],
+  "frontend": {
+    "suites": [
+      "bi-studio",
+      "chart-export-controller",
+      "chart-export",
+      "snapshots"
+    ],
+    "tests": 31,
+    "passed": 31
+  },
+  "manualDesktop": "not run",
+  "nativeOfficeWPS": "not run",
+  "headlessBrowser": {
+    "version": "Chromium 159.0.8154.6",
+    "service": "1.22.0 uiprobe built from final application sources",
+    "comparisonChecks": 4,
+    "chartModes": [
+      "bar",
+      "horizontal",
+      "line",
+      "area",
+      "combo",
+      "stacked",
+      "stacked100",
+      "waterfall",
+      "funnel",
+      "donut",
+      "pie",
+      "scatter",
+      "xy_scatter",
+      "radar",
+      "heatmap"
+    ],
+    "pngSvgPairs": 15,
+    "standardReaderCases": 36,
+    "realDownloadsVerified": true,
+    "largeSourceRows": 1000000,
+    "sourceDigestsUnchanged": true,
+    "errors": 0,
+    "layout": {
+      "templateViewports": 13,
+      "metricViewports": 3,
+      "dashboardViewports": 6,
+      "containerOnlyColumns": 1,
+      "queriesDuringResize": 0
+    }
+  },
+  "staticAnalysis": {
+    "version": "golangci-lint 2.15.0",
+    "linters": [
+      "govet",
+      "staticcheck",
+      "ineffassign",
+      "unused"
+    ],
+    "baseline": "14377b7479e78319106d989eac5c29b3afd35ede",
+    "baselineDiagnostics": 157,
+    "currentDiagnostics": 139,
+    "newDiagnostics": 0,
+    "comparison": "file, linter and diagnostic text with multiplicity"
+  },
+  "privateReadOnlySamples": {
+    "testsPassed": 5,
+    "skipped": 0,
+    "formats": [
+      "BIFF8",
+      "Office HTML XLS",
+      "XLSM"
+    ],
+    "coverage": [
+      "BIFF8 full coordinate/value traversal and source merges",
+      "HTML XLS canonical field digest, row counts, cache reopen and source hash",
+      "XLSM viewport and sparse-column reference decoder parity, style palette"
+    ]
+  },
+  "crossCompilation": [
+    "linux/amd64 CGO_ENABLED=0",
+    "darwin/arm64 CGO_ENABLED=0"
+  ],
+  "reviewedAreas": [
+    "read-only input, cache interpretations and source coordinates",
+    "formula types, aggregation and report/recipe compatibility",
+    "XLSX, CSV, image and archive output",
+    "server lock order, cancellation, sessions and persisted state",
+    "grid, analysis, dashboard and generated frontend contracts",
+    "vendored dependencies, notices, release tooling and CI"
+  ],
+  "vendor": {
+    "module": "github.com/ulikunitz/xz",
+    "version": "v0.5.18",
+    "filesComparedToGoModVendor": 1975,
+    "differences": 0
+  },
+  "qualityGates": {
+    "standardStepsPassed": 7,
+    "raceStepsPassed": 8,
+    "frontendTestsPassed": 641,
+    "httpResponseDecoders": 138,
+    "productionTypescriptModules": 154,
+    "catalogs": 6,
+    "messagesPerCatalog": 5186,
+    "eslintWarnings": 0
+  }
+}

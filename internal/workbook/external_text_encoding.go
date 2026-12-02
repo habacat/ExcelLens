@@ -137,7 +137,7 @@ func (r *decodedTextReader) Read(p []byte) (int, error) {
 		if r.encoding == "UTF-16 LE" || r.encoding == "UTF-16 BE" {
 			raw, err = r.readUTF16RawLine()
 		} else {
-			raw, err = r.raw.ReadBytes('\n')
+			raw, err = readBoundedLineBytes(r.raw, maxTextLine)
 		}
 		if len(raw) > maxTextLine {
 			return 0, fmt.Errorf("文本单行超过 %d MB 安全上限", maxTextLine>>20)

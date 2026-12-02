@@ -113,7 +113,11 @@ func xlsInlineUnicode(b []byte, short bool) (string, int, error) {
 		if ptr+4 > len(b) {
 			return "", 0, io.ErrUnexpectedEOF
 		}
-		ext = int(xlsUint32(b, ptr))
+		extU32 := xlsUint32(b, ptr)
+		if extU32 > 16<<20 {
+			return "", 0, errors.New("BIFF 字符串扩展数据过长")
+		}
+		ext = int(extU32)
 		ptr += 4
 	}
 	bytesPer := 1
@@ -125,7 +129,7 @@ func xlsInlineUnicode(b []byte, short bool) (string, int, error) {
 	}
 	result := decodeBIFFChars(b[ptr:ptr+chars*bytesPer], bytesPer == 2)
 	ptr += chars * bytesPer
-	if rich > 4096 || ext > 16<<20 || rich*4+ext > len(b)-ptr {
+	if rich > 4096 || ext < 0 || ext > 16<<20 || rich*4+ext > len(b)-ptr {
 		return "", 0, errors.New("BIFF 字符串富文本数据越界")
 	}
 	ptr += rich*4 + ext
@@ -174,6 +178,25 @@ func (c *xlsSegments) nextBytes(n int) ([]byte, error) {
 		at += m
 	}
 	return data, nil
+}
+
+func (c *xlsSegments) skipBytes(n int) error {
+	if n < 0 {
+		return errors.New("BIFF 续接数据长度无效")
+	}
+	for n > 0 {
+		for c.s < len(c.seg) && c.i >= len(c.seg[c.s]) {
+			c.s++
+			c.i = 0
+		}
+		if c.s >= len(c.seg) {
+			return io.ErrUnexpectedEOF
+		}
+		take := min(n, len(c.seg[c.s])-c.i)
+		c.i += take
+		n -= take
+	}
+	return nil
 }
 
 func (c *xlsSegments) stringChars(chars int, u16 bool) (string, error) {
@@ -257,16 +280,20 @@ func parseXLSSST(segments [][]byte) ([]string, error) {
 			if e != nil {
 				return nil, e
 			}
-			ext = int(xlsUint32(v, 0))
+			extU32 := xlsUint32(v, 0)
+			if extU32 > 16<<20 {
+				return nil, errors.New("SST 富文本字段过长")
+			}
+			ext = int(extU32)
 		}
 		text, e := c.stringChars(chars, flags&1 != 0)
 		if e != nil {
 			return nil, fmt.Errorf("SST 字符串 %d: %w", i, e)
 		}
-		if rich > 4096 || ext > 16<<20 {
+		if rich > 4096 || ext < 0 || ext > 16<<20 {
 			return nil, errors.New("SST 富文本字段过长")
 		}
-		if _, e = c.nextBytes(rich*4 + ext); e != nil {
+		if e = c.skipBytes(rich*4 + ext); e != nil {
 			return nil, e
 		}
 		result = append(result, text)

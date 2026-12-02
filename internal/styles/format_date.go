@@ -6,26 +6,36 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
 
 func IsDateFormat(format string) bool {
 	var b strings.Builder
-	quoted, escaped := false, false
-	for i := 0; i < len(format); i++ {
+	quoted := false
+	for i := 0; i < len(format); {
 		c := format[i]
-		if escaped {
-			escaped = false
-			continue
-		}
 		if c == '\\' || c == '_' || c == '*' {
-			escaped = true
+			i++
+			if i < len(format) {
+				_, size := utf8.DecodeRuneInString(format[i:])
+				i += size
+			}
 			continue
 		}
 		if c == '"' {
 			quoted = !quoted
+			i++
 			continue
 		}
 		if quoted {
+			i++
 			continue
 		}
 		if c == '[' {
@@ -34,18 +44,19 @@ func IsDateFormat(format string) bool {
 				if content == "h" || content == "hh" || content == "m" || content == "mm" || content == "s" || content == "ss" {
 					return true
 				}
-				i += end + 1
+				i += end + 2
 				continue
 			}
 		}
-		b.WriteByte(byte(strings.ToLower(string(c))[0]))
+		b.WriteByte(asciiLowerByte(c))
+		i++
 	}
 	v := b.String()
 	return strings.Contains(v, "y") || strings.Contains(v, "d") || strings.Contains(v, "h") || strings.Contains(v, "s") || strings.Contains(v, "m")
 }
 
 func FormatCustomDate(serial float64, format string, date1904 bool) string {
-	if serial < 0 || serial > 2958465 {
+	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > 2958465 {
 		return strconv.FormatFloat(serial, 'f', -1, 64)
 	}
 	base := ExcelSerialTime(serial, date1904)
@@ -53,21 +64,11 @@ func FormatCustomDate(serial float64, format string, date1904 bool) string {
 	hasDatePart := FormatHasToken(format, 'y') || FormatHasToken(format, 'd')
 	timeStart := firstFormatToken(format, 'h')
 	has12Hour := strings.Contains(strings.ToUpper(format), "AM/PM") || strings.Contains(strings.ToUpper(format), "A/P")
+	totalSeconds := int64(math.Round(serial * 86400))
 	var out strings.Builder
-	quoted, escaped := false, false
+	quoted := false
 	for i := 0; i < len(format); {
 		c := format[i]
-		if escaped {
-			out.WriteByte(c)
-			escaped = false
-			i++
-			continue
-		}
-		if c == '\\' || c == '_' || c == '*' {
-			escaped = true
-			i++
-			continue
-		}
 		if c == '"' {
 			quoted = !quoted
 			i++
@@ -78,24 +79,41 @@ func FormatCustomDate(serial float64, format string, date1904 bool) string {
 			i++
 			continue
 		}
+		if c == '\\' {
+			i++
+			if i < len(format) {
+				_, size := utf8.DecodeRuneInString(format[i:])
+				out.WriteString(format[i : i+size])
+				i += size
+			}
+			continue
+		}
+		if c == '_' || c == '*' {
+			i++
+			if i < len(format) {
+				_, size := utf8.DecodeRuneInString(format[i:])
+				i += size
+			}
+			continue
+		}
 		if c == '[' {
 			if end := strings.IndexByte(format[i+1:], ']'); end >= 0 {
 				content := strings.ToLower(format[i+1 : i+1+end])
 				switch content {
 				case "h", "hh":
-					hours := int64(math.Floor(serial * 24))
+					hours := totalSeconds / 3600
 					if content == "hh" && hours < 10 {
 						out.WriteByte('0')
 					}
 					out.WriteString(strconv.FormatInt(hours, 10))
 				case "m", "mm":
-					minutes := int64(math.Floor(serial * 1440))
+					minutes := totalSeconds / 60
 					if content == "mm" && minutes < 10 {
 						out.WriteByte('0')
 					}
 					out.WriteString(strconv.FormatInt(minutes, 10))
 				case "s", "ss":
-					seconds := int64(math.Floor(serial * 86400))
+					seconds := totalSeconds
 					if content == "ss" && seconds < 10 {
 						out.WriteByte('0')
 					}
@@ -105,44 +123,57 @@ func FormatCustomDate(serial float64, format string, date1904 bool) string {
 				continue
 			}
 		}
-		if strings.EqualFold(format[i:], "AM/PM") {
+		if len(format)-i >= 5 && strings.EqualFold(format[i:i+5], "AM/PM") {
 			out.WriteString(base.Format("PM"))
 			i += 5
 			continue
 		}
-		if strings.EqualFold(format[i:], "A/P") {
-			out.WriteString(base.Format("P"))
+		if len(format)-i >= 3 && strings.EqualFold(format[i:i+3], "A/P") {
+			if base.Hour() < 12 {
+				if format[i] == 'a' {
+					out.WriteByte('a')
+				} else {
+					out.WriteByte('A')
+				}
+			} else {
+				if format[i+2] == 'p' {
+					out.WriteByte('p')
+				} else {
+					out.WriteByte('P')
+				}
+			}
 			i += 3
 			continue
 		}
-		if c == 'y' || c == 'Y' || c == 'm' || c == 'M' || c == 'd' || c == 'D' || c == 'h' || c == 'H' || c == 's' || c == 'S' {
+		low := asciiLowerByte(c)
+		if low == 'y' || low == 'm' || low == 'd' || low == 'h' || low == 's' {
 			j := i + 1
-			for j < len(format) && (format[j] == c || format[j] == c+32 || format[j] == c-32) {
+			for j < len(format) && asciiLowerByte(format[j]) == low {
 				j++
 			}
-			token := strings.ToLower(format[i:j])
-			switch token[0] {
+			tokenLen := j - i
+			switch low {
 			case 'y':
-				if len(token) >= 4 {
+				if tokenLen >= 4 {
 					out.WriteString(base.Format("2006"))
 				} else {
 					out.WriteString(base.Format("06"))
 				}
 			case 'd':
-				if len(token) >= 4 {
+				if tokenLen >= 4 {
 					out.WriteString(base.Format("Monday"))
-				} else if len(token) == 3 {
+				} else if tokenLen == 3 {
 					out.WriteString(base.Format("Mon"))
 				} else if fakeLeapDay {
 					out.WriteString("29")
-				} else if len(token) == 2 {
+				} else if tokenLen == 2 {
 					out.WriteString(base.Format("02"))
 				} else {
 					out.WriteString(base.Format("2"))
 				}
 			case 'h':
 				if has12Hour {
-					if len(token) >= 2 {
+					if tokenLen >= 2 {
 						out.WriteString(base.Format("03"))
 					} else {
 						out.WriteString(base.Format("3"))
@@ -151,7 +182,7 @@ func FormatCustomDate(serial float64, format string, date1904 bool) string {
 					out.WriteString(base.Format("15"))
 				}
 			case 's':
-				if len(token) >= 2 {
+				if tokenLen >= 2 {
 					out.WriteString(base.Format("05"))
 				} else {
 					out.WriteString(base.Format("5"))
@@ -159,16 +190,16 @@ func FormatCustomDate(serial float64, format string, date1904 bool) string {
 			case 'm':
 				isMinute := (timeStart >= 0 && i > timeStart) || (!hasDatePart && (FormatHasToken(format, 'h') || FormatHasToken(format, 's')))
 				if isMinute {
-					if len(token) >= 2 {
+					if tokenLen >= 2 {
 						out.WriteString(base.Format("04"))
 					} else {
 						out.WriteString(base.Format("4"))
 					}
-				} else if len(token) >= 4 {
+				} else if tokenLen >= 4 {
 					out.WriteString(base.Format("January"))
-				} else if len(token) == 3 {
+				} else if tokenLen == 3 {
 					out.WriteString(base.Format("Jan"))
-				} else if len(token) == 2 {
+				} else if tokenLen == 2 {
 					out.WriteString(base.Format("01"))
 				} else {
 					out.WriteString(base.Format("1"))
@@ -188,33 +219,37 @@ func FormatHasToken(format string, wanted byte) bool {
 }
 
 func firstFormatToken(format string, wanted byte) int {
-	quoted, escaped := false, false
-	for i := 0; i < len(format); i++ {
+	want := asciiLowerByte(wanted)
+	quoted := false
+	for i := 0; i < len(format); {
 		c := format[i]
-		if escaped {
-			escaped = false
-			continue
-		}
 		if c == '\\' || c == '_' || c == '*' {
-			escaped = true
+			i++
+			if i < len(format) {
+				_, size := utf8.DecodeRuneInString(format[i:])
+				i += size
+			}
 			continue
 		}
 		if c == '"' {
 			quoted = !quoted
+			i++
 			continue
 		}
 		if quoted {
+			i++
 			continue
 		}
 		if c == '[' {
 			if end := strings.IndexByte(format[i+1:], ']'); end >= 0 {
-				i += end + 1
+				i += end + 2
 				continue
 			}
 		}
-		if c == wanted || c == wanted-32 || c == wanted+32 {
+		if asciiLowerByte(c) == want {
 			return i
 		}
+		i++
 	}
 	return -1
 }
@@ -229,7 +264,7 @@ func GridShortDate(id int, numFmts map[int]string) string {
 }
 
 func FormatExcelDate(serial float64, date1904 bool, fmtID int) string {
-	if serial < 0 || serial > 2958465 {
+	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > 2958465 {
 		return strconv.FormatFloat(serial, 'f', -1, 64)
 	}
 	t := ExcelSerialTime(serial, date1904)

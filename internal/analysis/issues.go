@@ -63,16 +63,20 @@ func (p issuePlan) visit(values map[string]Value, inputs []metricInput, included
 			continue
 		}
 		reason := "显式转换失败，转换列保留原文"
-		if values[step.Source].ConversionFailed {
+		if step.Source != "" && values[step.Source].ConversionFailed {
 			reason = "前序转换失败，请先核对上游计算列"
 		} else {
 			switch step.Op {
 			case "number":
 				reason = "无法按显式数值规则转换，保留原文"
-			case "date", "time", "datetime", "year", "month", "yearmonth":
+			case "date", "time", "datetime", "year", "quarter", "month", "yearmonth", "week", "day", "weekday", "hour":
 				reason = "日期或时间与所选输入格式不匹配，保留原文"
 			case "divide":
 				reason = "除数为零、参数无效或输入不能参与除法，保留原文"
+			case "bucket":
+				reason = "数值分箱失败，源值不是有效数值，保留原文"
+			case "expr":
+				reason = "表达式求值失败或类型不匹配，保留原文"
 			}
 		}
 		if err := emit("conversion", p.fields[step.ID], reason); err != nil {
@@ -163,18 +167,19 @@ func VisitIssues(ctx context.Context, q Query, fields []Field, scan Scan, textLi
 	}
 	metrics := compileMetrics(queryMetrics(q))
 	p := compileIssues(q, fields, metrics)
-	filters, err := compileFilters(q.Filters)
+	filters, err := compileQueryFilters(q)
 	if err != nil {
 		return result, err
 	}
+	compiledSteps := compileTransforms(q.Transforms)
 	inputs := make([]metricInput, len(metrics.fields))
 	err = scan(ctx, required(q), func(rec Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		result.Scanned++
-		values := withTransforms(rec, q.Transforms)
-		included := matchCompiled(values, filters)
+		values := withCompiledTransforms(rec, compiledSteps)
+		included := filters.matches(values)
 		if included {
 			result.Included++
 			metrics.prepare(values, inputs)

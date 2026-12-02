@@ -14,6 +14,7 @@ import {
   requireEl,
   requireInput,
   requireSelect,
+  safeSameOriginUrl,
 } from '../core/dom.ts';
 import type { ClipboardSnapshot, ExportCenterClipboardBridge } from '../grid/grid-clipboard.ts';
 import { MultiSelection, type SelectionEndpoints } from '../grid/multi-selection.ts';
@@ -180,7 +181,7 @@ export class ExportCenter implements ExportCenterClipboardBridge {
         popup.close();
         return;
       }
-      popup.location.assign(data.url);
+      popup.location.assign(safeSameOriginUrl(data.url));
     } catch (error: unknown) {
       popup.close();
       this.toast(errorMessage(error), 'error');
