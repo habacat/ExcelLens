@@ -187,3 +187,25 @@ func TestBIRecipeRebindsOnlyFieldTokensAndRetainsConditions(t *testing.T) {
 		t.Fatal("BI recipe silently downgraded")
 	}
 }
+
+func TestBIV2RecipePreservesTopOtherAndParentRank(t *testing.T) {
+	r, q := fixture()
+	q.Top = 5
+	q.TopOther = true
+	q.Metrics[0].Comparison = "rank_parent"
+	r.Version, r.Steps = VersionForQuery(q), StepsFromQuery(q, "xlsx")
+	if r.Version != BIQueryV2Version {
+		t.Fatalf("expected recipe version %d, got %d", BIQueryV2Version, r.Version)
+	}
+	got, _, err := r.Query("wb:new", 1, map[string]string{"C1": "C3", "C2": "C1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.TopOther || got.Top != 5 || got.Metrics[0].Comparison != "rank_parent" {
+		t.Fatalf("replayed v6 recipe differs: %+v", got)
+	}
+	r.Version = BIQueryVersion
+	if _, _, err := r.Query("wb:new", 1, map[string]string{"C1": "C3", "C2": "C1"}); err == nil {
+		t.Fatal("v6 recipe silently downgraded to v5")
+	}
+}

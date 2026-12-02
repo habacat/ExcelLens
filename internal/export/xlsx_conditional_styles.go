@@ -160,7 +160,7 @@ func (p *xlsxStylePalette) reference(f *styleXMLFragment, attribute, section str
 		return 0, err
 	}
 	s := p.doc.section(section)
-	if id >= len(s.original) && !(len(s.original) == 0 && id == 0) {
+	if id >= len(s.original) && (len(s.original) != 0 || id != 0) {
 		return 0, fmt.Errorf("源%s样式编号不存在：%d", section, id)
 	}
 	return id, nil

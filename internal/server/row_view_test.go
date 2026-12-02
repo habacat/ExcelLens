@@ -443,7 +443,7 @@ func TestRowViewInvalidGroupAndCrossTabRevisionConflictKeepConfirmedViews(t *tes
 		}
 	}
 	statuses := []string{one.Status, two.Status}
-	if !(reflect.DeepEqual(statuses, []string{"done", "error"}) || reflect.DeepEqual(statuses, []string{"error", "done"})) {
+	if !reflect.DeepEqual(statuses, []string{"done", "error"}) && !reflect.DeepEqual(statuses, []string{"error", "done"}) {
 		t.Fatal("cross-tab CAS did not have one winner", statuses)
 	}
 	path, _ := rowViewSettingsPath(a.currentWorkbook())

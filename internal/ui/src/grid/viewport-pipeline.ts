@@ -7,8 +7,7 @@
 import { interfaceLocale, t as localize } from '../core/i18n.ts';
 import { GridAppearance } from './grid-appearance.ts';
 import type { ApiClient, MergeRange, SelectionArea, ToastTone } from '../contracts/common.ts';
-import type { CellData, RowData, SheetViewportResponse, VisualStyle } from '../contracts/workbook.ts';
-import { beginActivity } from '../core/activity.ts';
+import type { CellData, RowData, SheetViewportResponse } from '../contracts/workbook.ts';
 import { errorMessage } from '../core/display-format.ts';
 import { byId, requireButton, requireEl } from '../core/dom.ts';
 import type { FileFormatsRegistry } from '../core/formats.ts';
@@ -18,7 +17,6 @@ import type { FrozenPanes } from './freeze.ts';
 import { BASE_ROW, Geometry } from './geometry.ts';
 import { fontStack } from './display-font.ts';
 import { GridSizing } from './grid-sizing.ts';
-import { paintMissingCells, type PaintMissingTheme } from './grid-backdrop.ts';
 import { usedBorderWidth } from './grid-borders.ts';
 import type { Pictures } from './images.ts';
 import type { MergedCells } from './merges.ts';
@@ -53,6 +51,7 @@ import {
   viewportKey as makeViewportKey,
   type TileCache,
 } from './viewport-cache.ts';
+import { ViewportFallbackLayer } from './viewport-fallback.ts';
 import { ViewportScheduler, type SchedulerItem } from './viewport-scheduler.ts';
 import type { ScrollMotion, VirtualScroll } from './virtual-scroll.ts';
 import { decodeSheetPreview, decodeSheetViewport } from '../core/viewport-response.ts';
@@ -113,22 +112,6 @@ interface GridWorkJob {
   frame: number;
   queued: boolean;
   step(): void;
-}
-
-interface CachedCanvasTile {
-  readonly canvas: HTMLCanvasElement;
-  readonly y: number;
-  readonly minVisual: number;
-  readonly maxVisual: number;
-  readonly firstCol: number;
-  readonly lastCol: number;
-  dirty: boolean;
-}
-
-interface CanvasThemePalette extends PaintMissingTheme {
-  readonly key: string;
-  readonly tableHead: string;
-  readonly band: string;
 }
 
 interface FinishedCellTemplate {
@@ -265,9 +248,7 @@ export class ViewportPipeline {
   private columnVisibilityKey = '';
   public foregroundLookups = 0;
   public foregroundHits = 0;
-  private fallbackPalette: CanvasThemePalette | null = null;
-  private readonly styleTiles = new Map<string, CachedCanvasTile>();
-  private styleIdentity = '';
+  private readonly fallback: ViewportFallbackLayer;
   private gridWork: GridWorkJob | null = null;
   private lastViewportDemand: ViewportRequest | null = null;
   private readonly finishedCells = new Map<string, FinishedCellTemplate>();
@@ -317,6 +298,29 @@ export class ViewportPipeline {
       colName: deps.colName, sourceColLimit: deps.sourceColLimit,
       scale: () => this.scale(), rowHeight: row => this.rowHeight(row),
       colWidth: col => this.colWidth(col), relayoutGrid: () => this.relayoutGrid(),
+    });
+    this.fallback = new ViewportFallbackLayer({
+      state: deps.S,
+      geometry: deps.geometry,
+      motion: deps.motion,
+      virtualScroll: deps.virtualScroll,
+      tiles: deps.tiles,
+      appearance: this.appearance,
+      colName: deps.colName,
+      editGrid: () => deps.panels.editCopy?.grid,
+      rowHeadWidth: () => this.rowHeadWidth,
+      headerHeight: () => this.headerHeight(),
+      rowAtOffset: (offset) => this.rowAtOffset(offset),
+      colAtOffset: (offset) => this.colAtOffset(offset),
+      sourceRowTop: (row) => this.sourceRowTop(row),
+      colWidth: (col) => this.colWidth(col),
+      colLeft: (col) => this.colLeft(col),
+      rowHeight: (row) => this.rowHeight(row),
+      rowTop: (row) => this.rowTop(row),
+      nextVisibleRow: (row) => this.nextVisibleRow(row),
+      rowVisible: (row) => this.rowVisible(row),
+      activeMerge: (row, col) => this.activeMerge(row, col),
+      scheduleStylePaint: () => this.scheduleStylePaint(),
     });
   }
 
@@ -893,226 +897,8 @@ export class ViewportPipeline {
 
   // ---- Fallback Style Tiles ----
 
-  private canvasTheme(): CanvasThemePalette {
-    const root = document.documentElement;
-    const key = root.getAttribute('data-reading-preset') ?? '';
-    if (this.fallbackPalette?.key === key) return this.fallbackPalette;
-    const css = getComputedStyle(root);
-    const color = (name: string): string => css.getPropertyValue(name).trim();
-    const paper = color('--grid-paper');
-    const surface = color('--grid-head');
-    this.fallbackPalette = {
-      key,
-      paper,
-      surface,
-      neutral: `color-mix(in srgb, ${paper} 50%, ${surface})`,
-      line: color('--grid-line-color'),
-      muted: color('--grid-head-ink'),
-      tableHead: color('--grid-accent-soft'),
-      band: color('--grid-band'),
-      dark: root.getAttribute('data-reading-tone') === 'dark',
-    };
-    return this.fallbackPalette;
-  }
-
   paintViewportFallback(req: ViewportRequest | null): void {
-    const { S, geometry, motion, virtualScroll, tiles, colName, panels } = this.d;
-    const host = requireEl('viewportFallback');
-    if (!req) {
-      cancelAnimationFrame(S.fallbackFrame);
-      S.fallbackFrame = 0;
-      this.styleTiles.clear();
-      this.styleIdentity = '';
-      S.viewportActivity?.end();
-      S.viewportActivity = null;
-      host.replaceChildren();
-      host.hidden = true;
-      return;
-    }
-    if (viewportCoversVisible(S.window, req)) {
-      S.viewportActivity?.end();
-      S.viewportActivity = null;
-    } else {
-      S.viewportActivity ??= beginActivity(localize('ui.viewportPipeline.readingVisibleAreas'), { slot: 'viewportActivitySlot' });
-    }
-    const pos = req.position;
-    const vw = pos?.w ?? 0;
-    const vh = pos?.h ?? 0;
-    if (!pos || !vw || !vh) return;
-    const { x, y, pw, ph } = pos;
-    const physical = pos.physical ?? requireEl('grid').scrollTop;
-    const pinned = pos.pinned ?? { rows: 0, cols: 0 };
-    const theme = this.canvasTheme();
-    const hh = this.headerHeight();
-    const cap = 4 * 1024 * 1024;
-    const ratio = Math.min(2, window.devicePixelRatio || 1, Math.sqrt((cap * 0.48) / (vw * vh)));
-    const pixelW = Math.max(1, Math.ceil((vw * ratio) / 3));
-    const pixelH = Math.max(1, Math.ceil((vh * ratio) / 3));
-    const tw = pixelW / ratio;
-    const th = pixelH / ratio;
-    const slots = Math.max(1, Math.min(48, Math.floor(cap / (pixelW * pixelH))));
-    const identity = [
-      req.context,
-      req.filterId,
-      req.viewId,
-      req.excludeThroughRow,
-      S.zoom,
-      geometry.version,
-      S.showStyles,
-      S.sourceGridLines,
-      S.textHeaderRevision,
-      theme.key,
-      this.rowHeadWidth,
-      pw,
-      ph,
-      ratio,
-      pixelW,
-      pixelH,
-    ].join('|');
-    if (this.styleIdentity !== identity) {
-      this.styleTiles.clear();
-      host.replaceChildren();
-      this.styleIdentity = identity;
-    }
-    const lead = motion.predict(vw, vh, performance.now());
-    const firstX = Math.floor(x / tw);
-    const firstY = Math.floor(y / th);
-    const endX = Math.floor((x + vw - 0.01) / tw);
-    const endY = Math.floor((y + vh - 0.01) / th);
-    const fromX = Math.max(0, Math.floor((x - Math.min(vw * 1.5, lead.x[0])) / tw));
-    const toX = Math.floor((x + vw + Math.min(vw * 1.5, lead.x[1])) / tw);
-    const fromY = Math.max(0, Math.floor((y - Math.min(vh * 2, lead.y[0])) / th));
-    const toY = Math.floor((y + vh + Math.min(vh * 2, lead.y[1])) / th);
-    const desired: { readonly tx: number; readonly ty: number; readonly key: string; readonly visible: boolean; readonly d: number }[] = [];
-    for (let ty = fromY; ty <= toY; ty++) {
-      for (let tx = fromX; tx <= toX; tx++) {
-        const dx = Math.max(firstX - tx, 0, tx - endX);
-        const dy = Math.max(firstY - ty, 0, ty - endY);
-        const behindX = motion.vx > 0 ? tx < firstX : motion.vx < 0 && tx > endX;
-        const behindY = motion.vy > 0 ? ty < firstY : motion.vy < 0 && ty > endY;
-        desired.push({
-          tx,
-          ty,
-          key: `${tx},${ty}`,
-          visible: !dx && !dy,
-          d: dx * dx + dy * dy + (behindX ? dx : 0) + (behindY ? dy : 0),
-        });
-      }
-    }
-    desired.sort((a, b) => a.d - b.d);
-    desired.length = Math.min(slots, desired.length);
-    const wanted = new Set(desired.map((t) => t.key));
-    const spares: HTMLCanvasElement[] = [];
-    for (const [key, tile] of this.styleTiles) {
-      if (!wanted.has(key)) {
-        this.styleTiles.delete(key);
-        tile.canvas.remove();
-        spares.push(tile.canvas);
-      } else if (virtualScroll.scale !== 1) {
-        tile.canvas.style.top = `${virtualScroll.rowPosition(tile.y, physical)}px`;
-      }
-    }
-    const started = performance.now();
-    const lookup = tiles.reader(req);
-    const offset = S.filtered ? ph : 0;
-    const styleFor = (
-      record: { readonly cell: CellData | undefined; readonly row: RowData | undefined },
-      c: number,
-      r: number,
-    ): VisualStyle => {
-      const sheet = S.sheet ?? '';
-      const data =
-        panels.editCopy?.grid.active && record.row
-          ? (panels.editCopy.grid.project(sheet, `${colName(c)}${record.row.number}`, record.cell) ??
-            undefined)
-          : record.cell;
-      if (!theme.dark && record.row && isTableHeader(S.autoFilter)) {
-        if (record.row.number === S.autoFilter.row) return { background: theme.tableHead };
-        if (record.row.number > S.autoFilter.row && (r - S.autoFilter.row) % 2 === 0) {
-          return { background: theme.band };
-        }
-      }
-      return this.appearance.visualForBorder(data, record.row);
-    };
-    let deferred = false;
-    for (const { key, tx, ty, visible } of desired) {
-      const old = this.styleTiles.get(key);
-      if (old && !old.dirty) continue;
-      if (!visible && performance.now() - started >= 6) {
-        deferred = true;
-        break;
-      }
-      const left = tx * tw;
-      const top = ty * th;
-      const canvas = old?.canvas ?? spares.pop() ?? document.createElement('canvas');
-      if (canvas.width !== pixelW) canvas.width = pixelW;
-      if (canvas.height !== pixelH) canvas.height = pixelH;
-      const ctx = canvas.getContext('2d', { alpha: true });
-      if (!ctx) continue;
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      ctx.clearRect(0, 0, tw, th);
-      if (!old) {
-        canvas.className = 'viewport-fallback';
-        canvas.style.width = `${tw}px`;
-        canvas.style.height = `${th}px`;
-        canvas.style.left = `${left}px`;
-        canvas.style.top = `${virtualScroll.rowPosition(top, physical)}px`;
-      }
-      const minVisual = this.rowAtOffset(Math.max(0, top - hh - offset));
-      const maxVisual = Math.min(
-        S.filtered ? S.filterTotal : S.maxRow,
-        this.rowAtOffset(top + th - hh - offset),
-      );
-      const firstCol = Math.max(1, this.colAtOffset(Math.max(0, left - this.rowHeadWidth)));
-      const lastCol = Math.min(S.maxCol, this.colAtOffset(left + tw - this.rowHeadWidth));
-      const colsToPaint: number[] = [];
-      for (
-        let c = req.colOrder ? req.colOrder.next(firstCol) : firstCol;
-        c && c <= lastCol;
-        c = req.colOrder ? req.colOrder.next(c + 1) : c + 1
-      ) {
-        colsToPaint.push(c);
-      }
-      paintMissingCells({
-        ctx,
-        pinned,
-        top: Math.max(0, hh + ph - top),
-        left: Math.max(0, this.rowHeadWidth + pw - left),
-        minVisual,
-        maxVisual,
-        colsToPaint,
-        scrollLeft: left,
-        w: tw,
-        h: th,
-        hh,
-        rowHead: this.rowHeadWidth,
-        state: S,
-        scrollTop: top,
-        sourceRowTop: (row) => this.sourceRowTop(row),
-        colWidth: (col) => this.colWidth(col),
-        colLeft: (col) => this.colLeft(col),
-        rowHeight: (row) => this.rowHeight(row),
-        rowTop: (row) => this.rowTop(row),
-        nextVisibleRow: (row) => this.nextVisibleRow(row),
-        rowVisible: (row) => this.rowVisible(row),
-        lookup,
-        mergeAt: (row, col) => this.activeMerge(row, col),
-        theme,
-        styleFor,
-      });
-      if (!old) host.append(canvas);
-      this.styleTiles.set(key, {
-        canvas,
-        y: top,
-        minVisual,
-        maxVisual,
-        firstCol,
-        lastCol,
-        dirty: false,
-      });
-    }
-    host.hidden = false;
-    if (deferred) this.scheduleStylePaint();
+    this.fallback.paint(req);
   }
 
   updateViewportLoading(): void {
@@ -1420,17 +1206,7 @@ export class ViewportPipeline {
     this.bytesPerCell =
       this.bytesPerCell * 0.75 + Math.max(64, entry.bytes / (request.cols * request.limit)) * 0.25;
     motion.observe('read', performance.now() - t);
-    const b = entry.bounds;
-    for (const tile of this.styleTiles.values()) {
-      if (
-        b.displayEnd >= tile.minVisual &&
-        b.displayStart <= tile.maxVisual &&
-        b.endCol >= tile.firstCol &&
-        b.startCol <= tile.lastCol
-      ) {
-        tile.dirty = true;
-      }
-    }
+    this.fallback.markDirty(entry.bounds);
     this.scheduleStylePaint();
     if (
       S.showStyles &&

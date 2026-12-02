@@ -189,7 +189,7 @@ test('new BI charts (combo, stacked100, waterfall, funnel, xy_scatter, radar) re
       ],
       totals: [cell('360'), cell('240')],
     };
-    for (const mode of ['stacked100', 'waterfall', 'funnel', 'radar'] as readonly ChartMode[]) {
+    for (const mode of ['stacked100', 'waterfall', 'funnel', 'pareto', 'treemap', 'radar'] as readonly ChartMode[]) {
       const m = makeMockCtx();
       const target = mode === 'stacked100' || mode === 'radar' ? crossResult : multiMetricResult;
       const out = paintChart(m.ctx, 640, 320, target, mode, {}, undefined, {
@@ -200,6 +200,26 @@ test('new BI charts (combo, stacked100, waterfall, funnel, xy_scatter, radar) re
       assert.equal(out.status, 'ok', mode);
       assert.ok(out.hit.length > 0, `${mode} should register interactive hit boxes`);
     }
+
+    // Skewed 80/20 distribution recommends pareto; wide positive breakdown recommends treemap.
+    const skewed: Pick<AnalysisResult, 'rows' | 'rowFields' | 'columnKeys' | 'metrics'> = {
+      rowFields: ['C1'],
+      columnKeys: [''],
+      rows: [
+        { keys: ['SKU-1'], values: [cell('600')], total: cell('600'), count: 1 },
+        { keys: ['SKU-2'], values: [cell('220')], total: cell('220'), count: 1 },
+        { keys: ['SKU-3'], values: [cell('60')], total: cell('60'), count: 1 },
+        { keys: ['SKU-4'], values: [cell('40')], total: cell('40'), count: 1 },
+        { keys: ['SKU-5'], values: [cell('30')], total: cell('30'), count: 1 },
+        { keys: ['SKU-6'], values: [cell('20')], total: cell('20'), count: 1 },
+        { keys: ['SKU-7'], values: [cell('15')], total: cell('15'), count: 1 },
+        { keys: ['SKU-8'], values: [cell('10')], total: cell('10'), count: 1 },
+        { keys: ['SKU-9'], values: [cell('5')], total: cell('5'), count: 1 },
+      ],
+    };
+    const skewedRecs = recommendCharts({ rows: ['C1'] }, skewed);
+    assert.ok(skewedRecs.find((r) => r.mode === 'pareto')?.recommended);
+    assert.ok(skewedRecs.find((r) => r.mode === 'treemap')?.recommended);
 
     // Smoke test drawChart option passthrough
     assert.equal(typeof drawChart, 'function');

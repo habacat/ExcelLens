@@ -64,13 +64,26 @@ export function recommendCharts(
   let hasNegative = false;
   let monotonicDown = rowCount >= 3 && rowCount <= 10;
   let prevVal = Number.POSITIVE_INFINITY;
+  const positiveVals: number[] = [];
   for (const row of (result?.rows ?? []).slice(0, 24)) {
     const v = chartNumber(row.values[0] ?? row.total);
     if (v === null || !Number.isFinite(v)) continue;
-    if (v > 0) hasPositive = true;
+    if (v > 0) {
+      hasPositive = true;
+      positiveVals.push(v);
+    }
     if (v < 0) hasNegative = true;
     if (v <= 0 || v > prevVal) monotonicDown = false;
     prevVal = v;
+  }
+  let paretoSkewed = false;
+  if (positiveVals.length >= 4) {
+    const sorted = [...positiveVals].sort((a, b) => b - a);
+    const scale = sorted[0] ?? 1;
+    const total = sorted.reduce((s, v) => s + v / scale, 0);
+    const headCount = Math.max(1, Math.ceil(sorted.length * 0.3));
+    const headSum = sorted.slice(0, headCount).reduce((s, v) => s + v / scale, 0);
+    paretoSkewed = total > 0 && headSum / total >= 0.6;
   }
 
   const scores = new Map<ChartMode, number>();
@@ -84,6 +97,8 @@ export function recommendCharts(
   supported.set('donut', hasPositive);
   supported.set('pie', hasPositive);
   supported.set('funnel', hasPositive && rowCount >= 2);
+  supported.set('pareto', hasPositive && positiveVals.length >= 3);
+  supported.set('treemap', hasPositive && positiveVals.length >= 2);
   supported.set('stacked', rowCount > 0 && seriesCount >= 2);
   supported.set('stacked100', rowCount > 0 && seriesCount >= 2);
   supported.set('heatmap', rowCount >= 2 && seriesCount >= 2);
@@ -104,6 +119,12 @@ export function recommendCharts(
     if (seriesCount === 1 && hasPositive && !hasNegative && rowCount >= 2 && rowCount <= 7) {
       scores.set('donut', 84);
       scores.set('pie', 72);
+    }
+    if (seriesCount === 1 && hasPositive && !hasNegative && rowCount >= 5) {
+      scores.set('treemap', rowCount >= 8 ? 87 : 79);
+    }
+    if (seriesCount === 1 && paretoSkewed && !hasNegative) {
+      scores.set('pareto', 88);
     }
   }
 

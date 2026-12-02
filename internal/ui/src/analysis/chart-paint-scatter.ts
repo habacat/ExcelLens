@@ -48,7 +48,16 @@ export function paintScatter(painter: ChartPainter): ChartPaintResult['status'] 
 
   const trend = scatterTrend(xy.items.map(point => ({ x: xAxis.position(point.x), y: yAxis.position(point.y) })));
   if (trend) {
-    dashedLine(xyPlot.left, xyPlot.bottom - trend.left * yph, xyPlot.right, xyPlot.bottom - trend.right * yph, REF_COLOR, 5, 4, 1.4);
+    dashedLine(
+      xyPlot.left + trend.x0 * xpw,
+      xyPlot.bottom - trend.y0 * yph,
+      xyPlot.left + trend.x1 * xpw,
+      xyPlot.bottom - trend.y1 * yph,
+      REF_COLOR,
+      5,
+      4,
+      1.4,
+    );
     if (trend.r2 !== null) {
       text(xyPlot.right, 13, localize('ui.charts.trendR2', { value: trend.r2.toFixed(3) }), REF_COLOR, 'right', '10px "Segoe UI"');
     }

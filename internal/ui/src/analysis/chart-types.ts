@@ -6,10 +6,12 @@ export type ChartMode =
   | 'line'
   | 'area'
   | 'combo'
+  | 'pareto'
   | 'stacked'
   | 'stacked100'
   | 'waterfall'
   | 'funnel'
+  | 'treemap'
   | 'donut'
   | 'pie'
   | 'scatter'
@@ -23,10 +25,12 @@ export const CHART_MODES: readonly ChartMode[] = Object.freeze([
   'line',
   'area',
   'combo',
+  'pareto',
   'stacked',
   'stacked100',
   'waterfall',
   'funnel',
+  'treemap',
   'donut',
   'pie',
   'scatter',
@@ -116,7 +120,7 @@ export interface ChartXYPlot {
 export interface ChartResultLike {
   readonly columnField?: string;
   readonly columnKeys: readonly string[];
-  readonly rows: readonly Pick<AnalysisResultRow, 'keys' | 'values'>[];
+  readonly rows: readonly Pick<AnalysisResultRow, 'keys' | 'values' | 'isOther' | 'otherCount'>[];
   readonly truncated?: boolean;
   readonly tree?: AnalysisResult['tree'];
   readonly secondary?: ChartSecondarySeries;
@@ -129,9 +133,9 @@ export interface ChartPieSliceDatum {
 }
 
 export interface ChartPlan {
-  readonly allRows: readonly Pick<AnalysisResultRow, 'keys' | 'values'>[];
+  readonly allRows: readonly Pick<AnalysisResultRow, 'keys' | 'values' | 'isOther' | 'otherCount'>[];
   readonly allSeries: readonly string[];
-  readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values'>[];
+  readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values' | 'isOther' | 'otherCount'>[];
   readonly series: readonly string[];
   readonly values: readonly (readonly (number | null)[])[];
   readonly percent: boolean;
@@ -197,15 +201,15 @@ export type ChartPaintResult =
   | {
       readonly status: 'empty' | 'range';
       readonly hit: readonly ChartHitBox[];
-      readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values'>[];
+      readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values' | 'isOther' | 'otherCount'>[];
       readonly series: readonly string[];
     }
   | {
       readonly status: 'ok';
       readonly hit: readonly ChartHitBox[];
-      readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values'>[];
+      readonly points: readonly Pick<AnalysisResultRow, 'keys' | 'values' | 'isOther' | 'otherCount'>[];
       readonly series: readonly string[];
-      readonly label: (row: Pick<AnalysisResultRow, 'keys'>) => string;
+      readonly label: (row: Pick<AnalysisResultRow, 'keys' | 'isOther' | 'otherCount'>) => string;
       readonly seriesLabel: (key: string) => string;
       readonly plan: ChartPlan;
     };

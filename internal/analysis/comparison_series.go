@@ -142,6 +142,69 @@ func applySeriesComparison(ctx context.Context, cells []*Cell, fullKeys [][]stri
 			}
 			c.Comparison = v
 		}
+	case "rank_parent", "rank_parent_asc":
+		type item struct {
+			idx int
+			val *big.Rat
+		}
+		partitions := make(map[string][]item)
+		var partOrder []string
+		for i, r := range rats {
+			if r == nil {
+				continue
+			}
+			pKey := ""
+			if i < len(fullKeys) && len(fullKeys[i]) >= 2 {
+				pKey = groupKey(fullKeys[i][:len(fullKeys[i])-1])
+			}
+			if _, ok := partitions[pKey]; !ok {
+				partOrder = append(partOrder, pKey)
+			}
+			partitions[pKey] = append(partitions[pKey], item{idx: i, val: r})
+		}
+		asc := metric.Comparison == "rank_parent_asc"
+		ranks := make([]int, n)
+		for _, pKey := range partOrder {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			valid := partitions[pKey]
+			slices.SortStableFunc(valid, func(a, b item) int {
+				if ctx.Err() != nil {
+					return 0
+				}
+				if asc {
+					return a.val.Cmp(b.val)
+				}
+				return b.val.Cmp(a.val)
+			})
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			curRank := 0
+			for pos, it := range valid {
+				if pos == 0 || it.val.Cmp(valid[pos-1].val) != 0 {
+					curRank = pos + 1
+				}
+				ranks[it.idx] = curRank
+			}
+		}
+		for i, c := range cells {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			v := &ComparedValue{Mode: metric.Comparison, Axis: axis}
+			if ranks[i] == 0 {
+				v.Status, v.Display = "empty", "无有效值"
+			} else {
+				s := strconv.Itoa(ranks[i])
+				v.Exact, v.Display = s, s
+			}
+			if err := reserveComparedValue(v, memory); err != nil {
+				return err
+			}
+			c.Comparison = v
+		}
 	case "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct":
 		isYoY := metric.Comparison == "yoy_diff" || metric.Comparison == "yoy_pct"
 		isPct := metric.Comparison == "pct_change_prev" || metric.Comparison == "yoy_pct"

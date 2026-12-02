@@ -21,6 +21,7 @@ const TreeVersion = 2
 const ComparisonVersion = 3
 const TextMappingVersion = 4
 const BIQueryVersion = 5
+const BIQueryV2Version = 6
 const MaxFields = analysis.MaxSourceFields
 
 type Field struct {
@@ -57,6 +58,7 @@ type Group struct {
 	Metrics          []analysis.Metric `json:"metrics"`
 	Sort             string            `json:"sort"`
 	Top              int               `json:"top"`
+	TopOther         bool              `json:"topOther,omitempty"`
 	Precision        int               `json:"precision"`
 	Chart            string            `json:"chart"`
 	ChartMetric      int               `json:"chartMetric"`
@@ -96,12 +98,15 @@ func StepsFromQuery(q analysis.Query, format string) []Step {
 		value := filter
 		steps = append(steps, Step{Kind: "filter", Filter: &value})
 	}
-	group := &Group{Rows: append([]string{}, q.Rows...), Columns: append([]string{}, q.Columns...), Value: q.Value, Aggregate: q.Aggregate, Metrics: append([]analysis.Metric{}, q.Metrics...), FilterLogic: q.FilterLogic, Having: slices.Clone(q.Having), DashboardFilters: slices.Clone(q.DashboardFilters), SortMetric: q.SortMetric, ColumnSort: q.ColumnSort, Sort: q.Sort, Top: q.Top, Precision: q.Precision, Chart: q.Chart, ChartMetric: q.ChartMetric, Layout: q.Layout}
+	group := &Group{Rows: append([]string{}, q.Rows...), Columns: append([]string{}, q.Columns...), Value: q.Value, Aggregate: q.Aggregate, Metrics: append([]analysis.Metric{}, q.Metrics...), FilterLogic: q.FilterLogic, Having: slices.Clone(q.Having), DashboardFilters: slices.Clone(q.DashboardFilters), SortMetric: q.SortMetric, ColumnSort: q.ColumnSort, Sort: q.Sort, Top: q.Top, TopOther: q.TopOther, Precision: q.Precision, Chart: q.Chart, ChartMetric: q.ChartMetric, Layout: q.Layout}
 	steps = append(steps, Step{Kind: "group", Group: group}, Step{Kind: "export", Export: &Export{Format: format}})
 	return steps
 }
 
 func VersionForQuery(q analysis.Query) int {
+	if analysis.QueryUsesV8(q) {
+		return BIQueryV2Version
+	}
 	if analysis.QueryUsesV7(q) {
 		return BIQueryVersion
 	}
@@ -121,7 +126,7 @@ func VersionForQuery(q analysis.Query) int {
 // secondary metrics. Derived IDs retain their explicitly declared semantics.
 func (recipe Recipe) Query(source string, header int, mapping map[string]string) (analysis.Query, Export, error) {
 	q := analysis.Query{Source: source, HeaderRow: header, Rows: []string{}, Columns: []string{}, Metrics: []analysis.Metric{}, Filters: []analysis.Filter{}, Transforms: []analysis.Transform{}}
-	if recipe.Version < Version || recipe.Version > BIQueryVersion || len(recipe.Fields) > MaxFields || len(recipe.Steps) < 2 || len(recipe.Steps) > 22 {
+	if recipe.Version < Version || recipe.Version > BIQueryV2Version || len(recipe.Fields) > MaxFields || len(recipe.Steps) < 2 || len(recipe.Steps) > 22 {
 		return q, Export{}, errors.New("分析方案版本或步骤数量无效")
 	}
 	if !ValidName(recipe.Name) || len(recipe.Origin.Name) > 2048 || len(recipe.Origin.Source) > 512 || len(recipe.Origin.Fingerprint) > 128 || len(recipe.Origin.Format) > 32 {
@@ -269,7 +274,7 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 			for _, id := range group.Columns {
 				q.Columns = append(q.Columns, remap(id))
 			}
-			q.Value, q.Aggregate, q.Sort, q.Top, q.Precision, q.Chart, q.ChartMetric = remap(group.Value), group.Aggregate, group.Sort, group.Top, group.Precision, group.Chart, group.ChartMetric
+			q.Value, q.Aggregate, q.Sort, q.Top, q.TopOther, q.Precision, q.Chart, q.ChartMetric = remap(group.Value), group.Aggregate, group.Sort, group.Top, group.TopOther, group.Precision, group.Chart, group.ChartMetric
 			for _, metric := range group.Metrics {
 				if err := check(metric.Field); err != nil {
 					return q, output, err
@@ -301,7 +306,13 @@ func (recipe Recipe) Query(source string, header int, mapping map[string]string)
 	if groups != 1 || exports != 1 || header < 1 || len(source) == 0 {
 		return q, output, errors.New("分析方案分组、导出或来源设置不完整")
 	}
-	if analysis.QueryUsesV7(q) != (recipe.Version == BIQueryVersion) {
+	if analysis.QueryUsesV8(q) {
+		if recipe.Version != BIQueryV2Version {
+			return q, output, errors.New("高级分析方案的步骤版本与计算定义不一致")
+		}
+	} else if recipe.Version == BIQueryV2Version {
+		return q, output, errors.New("高级分析方案的步骤版本与计算定义不一致")
+	} else if analysis.QueryUsesV7(q) != (recipe.Version == BIQueryVersion) {
 		return q, output, errors.New("高级分析方案的步骤版本与计算定义不一致")
 	}
 	if recipe.Version == TreeVersion && q.Layout != "tree" {

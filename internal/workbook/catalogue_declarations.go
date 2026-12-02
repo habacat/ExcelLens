@@ -34,7 +34,7 @@ func catalogueTagQName(tag []byte) string {
 		start++
 	}
 	end := start
-	for end < len(tag) && !bytes.ContainsRune([]byte(" \t\r\n/>"), rune(tag[end])) {
+	for end < len(tag) && !strings.ContainsRune(" \t\r\n/>", rune(tag[end])) {
 		end++
 	}
 	return string(tag[start:end])

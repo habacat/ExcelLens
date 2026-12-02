@@ -66,9 +66,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	goExe := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if runtime.GOOS == "windows" {
-		goExe += ".exe"
+	goExe, err := resolveGoExe()
+	if err != nil {
+		return err
 	}
 	env := commandEnv(false)
 	if args[0] == "fmt" {
@@ -367,6 +367,19 @@ func checkReleaseFiles() error {
 	return nil
 }
 
+func resolveGoExe() (string, error) {
+	if root := strings.TrimSpace(os.Getenv("GOROOT")); root != "" {
+		candidate := filepath.Join(root, "bin", "go")
+		if runtime.GOOS == "windows" {
+			candidate += ".exe"
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+	}
+	return exec.LookPath("go")
+}
+
 func checkFrontend(goExe string, files, env []string) error {
 	if err := command(goExe, env, "run", "./tools/httpcontract", "-check"); err != nil {
 		return err
@@ -374,7 +387,7 @@ func checkFrontend(goExe string, files, env []string) error {
 
 	node, err := exec.LookPath("node")
 	if err != nil {
-		return errors.New("Node.js 22.18 (22.x) or 24+ is required for development checks; the released app does not need Node")
+		return errors.New("development checks require Node.js 22.18 (22.x) or 24+; the released app does not need Node")
 	}
 	if err := command(node, env, filepath.Join("tools", "frontend", "check.mjs")); err != nil {
 		return err

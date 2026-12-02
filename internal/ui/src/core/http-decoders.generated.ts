@@ -175,6 +175,8 @@ const isAnalysisResultRow = /* @__PURE__ */ object({
 }, {
   metricValues: /* @__PURE__ */ array(/* @__PURE__ */ array(isAnalysisCell)),
   metricTotals: /* @__PURE__ */ array(isAnalysisCell),
+  isOther: bool,
+  otherCount: numeric,
 });
 const isAnalysisMetric = /* @__PURE__ */ object({
   aggregate: /* @__PURE__ */ literals("count", "sum", "average", "min", "max", "distinct", "median", "p25", "p75", "p90", "p95", "stddev", "formula"),
@@ -182,7 +184,7 @@ const isAnalysisMetric = /* @__PURE__ */ object({
   field: text,
   name: text,
   formula: text,
-  comparison: /* @__PURE__ */ literals("", "percent_grand", "percent_row", "percent_column", "percent_parent", "running_total", "running_percent", "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg"),
+  comparison: /* @__PURE__ */ literals("", "percent_grand", "percent_row", "percent_column", "percent_parent", "running_total", "running_percent", "rank", "rank_asc", "dense_rank", "rank_parent", "rank_parent_asc", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg"),
   comparisonAxis: /* @__PURE__ */ literals("", "rows", "columns"),
   comparisonWindow: numeric,
 });
@@ -268,6 +270,7 @@ const isAnalysisQuery = /* @__PURE__ */ object({
   sortMetric: numeric,
   columnSort: /* @__PURE__ */ literals("", "value_desc", "value_asc", "label_asc", "label_desc"),
   top: numeric,
+  topOther: bool,
   precision: numeric,
   chart: text,
   chartMetric: numeric,
@@ -2354,6 +2357,7 @@ const isRecipeGroup = /* @__PURE__ */ object({
   dashboardFilters: /* @__PURE__ */ array(isAnalysisFilter),
   sortMetric: numeric,
   columnSort: /* @__PURE__ */ literals("", "value_desc", "value_asc", "label_asc", "label_desc"),
+  topOther: bool,
   layout: /* @__PURE__ */ literals("", "tree"),
 });
 const isRecipeCatalogResponse_store_items___steps___export = /* @__PURE__ */ object({

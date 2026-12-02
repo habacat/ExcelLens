@@ -1,0 +1,206 @@
+{
+  "version": "1.23.0",
+  "scope": "Scatter trendline clipping, FineBI-inspired BI upgrades, frontend modularization and process peak memory stress",
+  "scatterTrendlineFix": {
+    "result": "PASS",
+    "method": "Liang-Barsky line-rectangle clipping on normalized [0,1]x[0,1] plot bounds",
+    "reproCase": {
+      "points": 4,
+      "expectedNormalizedSlope": "15/13 (1.1538461538461537)",
+      "clampedEndpointsBefore": "slope distorted to 1.0 by independent left/right Y clamping",
+      "clippedEndpointsAfter": "exact slope 15/13 preserved with endpoints inside [0,1]x[0,1]"
+    }
+  },
+  "fineBIUpgrades": {
+    "result": "PASS",
+    "charts": {
+      "totalModes": 17,
+      "added": [
+        "pareto",
+        "treemap"
+      ],
+      "templates": 38,
+      "exportParity": "Canvas, PNG, and vector SVG share chart-data, chart-layout, and chart-paint-advanced"
+    },
+    "topOtherRollup": {
+      "workspaceVersion": 8,
+      "recipeVersion": 6,
+      "semantics": "exact raw accumulator merge of tail groups before comparisons; non-drillable; collision-safe identity prefix separating literal Other category from rolled-up Other row"
+    },
+    "withinParentRanking": {
+      "modes": [
+        "rank_parent",
+        "rank_parent_asc"
+      ],
+      "semantics": "competition ranking per parent group with single-level fallback"
+    },
+    "pivotAlertHighlighting": {
+      "operators": [
+        "gt",
+        "gte",
+        "lt",
+        "lte"
+      ],
+      "reScanOnChange": false
+    }
+  },
+  "frontendModularization": {
+    "extractedModules": [
+      "internal/ui/src/analysis/chart-paint-advanced.ts",
+      "internal/ui/src/analysis/pivot-query.ts",
+      "internal/ui/src/analysis/workspace-profile.ts",
+      "internal/ui/src/grid/viewport-fallback.ts"
+    ],
+    "productionTSModules": 168,
+    "cycles": 0,
+    "layerViolations": 0
+  },
+  "processPeakMemoryStress": {
+    "result": "PASS",
+    "method": "Windows K32GetProcessMemoryInfo PeakWorkingSetSize; isolated Go test process per workload; existing 256 MB rationalBytes query budget unchanged",
+    "workloads": [
+      {
+        "name": "synthetic_high_cardinality",
+        "scanned": 150000,
+        "included": 150000,
+        "groupsTotal": 2000,
+        "resultRows": 26,
+        "otherMergedGroups": 1975,
+        "metrics": 6,
+        "jsonBytes": 43744,
+        "elapsedMs": 3455,
+        "peakWorkingSetBytes": 111529984,
+        "heapInuseBytes": 54304768,
+        "sysBytes": 106711288
+      },
+      {
+        "name": "real_xlsx_7_57mb",
+        "fileBytes": 7570121,
+        "scanned": 1624,
+        "included": 1624,
+        "resultRows": 3,
+        "metrics": 6,
+        "jsonBytes": 7082,
+        "elapsedMs": 439,
+        "peakWorkingSetBytes": 32698368,
+        "heapInuseBytes": 8290304,
+        "sysBytes": 23734520,
+        "sourceUnchanged": true
+      },
+      {
+        "name": "real_office_html_xls_45mb",
+        "fileBytes": 45001720,
+        "scanned": 63396,
+        "included": 63396,
+        "resultRows": 21,
+        "metrics": 6,
+        "jsonBytes": 31406,
+        "elapsedMs": 6544,
+        "peakWorkingSetBytes": 33820672,
+        "heapInuseBytes": 7462912,
+        "sysBytes": 28625144,
+        "sourceUnchanged": true
+      },
+      {
+        "name": "real_xlsm_140mb",
+        "fileBytes": 140117437,
+        "scanned": 15457,
+        "included": 15457,
+        "resultRows": 6,
+        "metrics": 6,
+        "jsonBytes": 14192,
+        "elapsedMs": 2676,
+        "peakWorkingSetBytes": 45879296,
+        "heapInuseBytes": 23060480,
+        "sysBytes": 41462008,
+        "sourceUnchanged": true
+      }
+    ]
+  },
+  "staticAnalysis": {
+    "tool": "golangci-lint 2.15.0",
+    "linters": [
+      "govet",
+      "staticcheck",
+      "ineffassign",
+      "unused"
+    ],
+    "extendedLintersZero": [
+      "bodyclose",
+      "rowserrcheck",
+      "sqlclosecheck",
+      "durationcheck",
+      "copyloopvar",
+      "unconvert",
+      "mirror",
+      "gocheckcompilerdirectives",
+      "bidichk",
+      "reassign"
+    ],
+    "comparison": "file, linter and diagnostic with multiplicity; tests included; issue caps disabled",
+    "baselineVersion": "1.22.1",
+    "baselineDiagnostics": 125,
+    "diagnostics": 0,
+    "removed": 125,
+    "new": 0
+  },
+  "browser": {
+    "comparisons-ui-browser": {
+      "receipt": "comparisons-ui-browser.json",
+      "result": "PASS"
+    },
+    "adaptive-layout-ui-browser": {
+      "receipt": "adaptive-layout-ui-browser.json",
+      "result": "PASS",
+      "templates": 38,
+      "queriesDuringResize": 0
+    },
+    "chart-export-ui-browser": {
+      "receipt": "chart-export-ui-browser.json",
+      "result": "PASS",
+      "modes": 17,
+      "packages": 40,
+      "sourceUnchanged": true
+    },
+    "chart-export-standard-roundtrip": {
+      "receipt": "chart-export-standard-roundtrip.json",
+      "result": "PASS"
+    }
+  },
+  "manualAcceptance": {
+    "desktop": "not run",
+    "nativeOfficeWPS": "not run"
+  },
+  "crossCompilation": [
+    "linux/amd64 CGO_ENABLED=0",
+    "darwin/arm64 CGO_ENABLED=0"
+  ],
+  "privateReadOnlySamples": {
+    "formats": [
+      "BIFF8",
+      "Office HTML XLS",
+      "XLSM"
+    ],
+    "tests": [
+      "TestProvidedBIFFLedger2025Layout",
+      "TestProvidedOfficeHTMLXLS",
+      "TestRealViewportDecoderParity",
+      "TestRealFastSparseColumnParity",
+      "TestRealStylePaletteSmoke"
+    ],
+    "passed": 5,
+    "skipped": 0
+  },
+  "result": "PASS",
+  "qualityGate": {
+    "result": "PASS",
+    "steps": 7,
+    "frontendTests": 650,
+    "httpDecoders": 138,
+    "locales": 6,
+    "localeMessages": 5200,
+    "race": "PASS",
+    "raceSteps": 8,
+    "productionTSModules": 168
+  }
+}

@@ -90,7 +90,7 @@ func VerifyXLSX(ctx context.Context, file *os.File, result XLSXResult) error {
 	if len(p.zip.File) != len(result.Parts) || len(p.layout.Sheets) != len(result.Layout.Sheets) {
 		return ErrXLSX
 	}
-	if err := result.Receipt.Verify(ctx, p.zip); err != nil {
+	if err := result.Verify(ctx, p.zip); err != nil {
 		return err
 	}
 	if !equalTables(p.layout.Tables, result.Layout.Tables) {

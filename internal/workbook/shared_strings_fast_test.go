@@ -73,7 +73,6 @@ func TestSharedStringsExactRealParity(t *testing.T) {
 		t.Skip("real workbooks not provided")
 	}
 	for _, p := range strings.Split(paths, "|") {
-		p := p
 		t.Run(fmt.Sprintf("part-%d", len(p)), func(t *testing.T) {
 			zr, err := zip.OpenReader(p)
 			if err != nil {

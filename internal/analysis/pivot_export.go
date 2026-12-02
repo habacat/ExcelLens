@@ -121,6 +121,17 @@ func BuildPivotTable(q Query, result Result, fields []Field) PivotTable {
 		if len(q.Rows) == 0 {
 			line = append(line, "全部")
 			numeric = append(numeric, false)
+		} else if r.IsOther {
+			otherLabel := "其他"
+			if r.OtherCount > 0 {
+				otherLabel = fmt.Sprintf("其他（%d项）", r.OtherCount)
+			}
+			line = append(line, otherLabel)
+			numeric = append(numeric, false)
+			for i := 1; i < len(q.Rows); i++ {
+				line = append(line, "")
+				numeric = append(numeric, false)
+			}
 		} else {
 			line = append(line, r.Keys...)
 			for range r.Keys {

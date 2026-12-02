@@ -57,7 +57,7 @@ var ErrWorksheetPending = errors.New("公式需在 Excel 中重算")
 // The standalone audit calculator retains its exact rational arithmetic.
 func worksheetNumber(n float64) (FormulaValue, error) {
 	if math.IsInf(n, 0) || math.IsNaN(n) {
-		return FormulaValue{}, errors.New("#NUM!")
+		return FormulaValue{}, ErrExcelNum
 	}
 	if n == 0 || math.Abs(n) < 0x1p-1022 {
 		return NumberValue(new(big.Rat)), nil
@@ -78,15 +78,15 @@ func worksheetArithmetic(op string, x, y *big.Rat) (FormulaValue, error) {
 		return worksheetNumber(a * b)
 	case "/":
 		if b == 0 {
-			return FormulaValue{}, errors.New("#DIV/0!")
+			return FormulaValue{}, ErrExcelDiv0
 		}
 		return worksheetNumber(a / b)
 	case "^":
 		if a == 0 && b == 0 {
-			return FormulaValue{}, errors.New("#NUM!")
+			return FormulaValue{}, ErrExcelNum
 		}
 		if a == 0 && b < 0 {
-			return FormulaValue{}, errors.New("#DIV/0!")
+			return FormulaValue{}, ErrExcelDiv0
 		}
 		return worksheetNumber(math.Pow(a, b))
 	}
@@ -136,7 +136,7 @@ func (f EditableFormula) BindWorksheet(sheet string, row, col int, array bool, n
 				case a.Top == a.Bottom && a.Left <= col && col <= a.Right:
 					a.Left, a.Right = col, col
 				default:
-					return &formulaNode{kind: "value", value: errorValue(errors.New("#VALUE!"))}
+					return &formulaNode{kind: "value", value: errorValue(ErrExcelValue)}
 				}
 				n = &formulaNode{kind: "ref", ref: formulaReference{sheet: a.Sheet, start: formulaAddress(a.Left, a.Top)}}
 			}
@@ -206,7 +206,7 @@ func (f EditableFormula) BindWorksheet(sheet string, row, col int, array bool, n
 					origin = sheet
 				}
 				if area.kind != "ref" || i > 0 && !strings.EqualFold(first, origin) {
-					return &formulaNode{kind: "value", value: errorValue(errors.New("#VALUE!"))}
+					return &formulaNode{kind: "value", value: errorValue(ErrExcelValue)}
 				}
 				first = origin
 			}

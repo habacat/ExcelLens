@@ -89,7 +89,7 @@ func ProjectSnapshotMetric(q Query, source Result, index int) (Metric, Result, e
 		}
 	}
 	for i, row := range source.Rows {
-		r := ResultRow{Keys: row.Keys, Count: row.Count, Values: make([]Cell, len(source.ColumnKeys))}
+		r := ResultRow{Keys: row.Keys, Count: row.Count, IsOther: row.IsOther, OtherCount: row.OtherCount, Values: make([]Cell, len(source.ColumnKeys))}
 		if len(row.Values) != len(source.ColumnKeys) {
 			return Metric{}, Result{}, errors.New("分析结果行不完整")
 		}
@@ -140,6 +140,14 @@ func validSnapshotCell(c Cell) bool {
 	return true
 }
 
+func snapshotRowIdentity(row ResultRow) string {
+	key, _ := json.Marshal(row.Keys)
+	if row.IsOther {
+		return "O:" + string(key)
+	}
+	return "R:" + string(key)
+}
+
 func ValidateComparisonSnapshot(s ComparisonSnapshot) error {
 	invalid := errors.New("比较快照结构或容量无效，原文件已保留")
 	if s.Version != 1 || len(s.ID) < 16 || len(s.ID) > 64 || !NameValid(s.Name) || len(s.Name) > 240 || s.WorkbookKey == "" || s.Book == "" || s.File == "" || !utf8.ValidString(s.Name) {
@@ -163,11 +171,11 @@ func ValidateComparisonSnapshot(s ComparisonSnapshot) error {
 	}
 	keys := make(map[string]bool)
 	for _, row := range r.Rows {
-		key, _ := json.Marshal(row.Keys)
-		if keys[string(key)] || len(row.Keys) != len(r.RowFields) || len(row.Values) != len(r.ColumnKeys) || len(row.MetricValues) != 0 || len(row.MetricTotals) != 0 || !validSnapshotCell(row.Total) || row.Count < 0 {
+		identity := snapshotRowIdentity(row)
+		if keys[identity] || len(row.Keys) != len(r.RowFields) || len(row.Values) != len(r.ColumnKeys) || len(row.MetricValues) != 0 || len(row.MetricTotals) != 0 || !validSnapshotCell(row.Total) || row.Count < 0 || row.OtherCount < 0 || (row.IsOther && row.OtherCount == 0) || (!row.IsOther && row.OtherCount != 0) {
 			return invalid
 		}
-		keys[string(key)] = true
+		keys[identity] = true
 		for _, cell := range row.Values {
 			if !validSnapshotCell(cell) {
 				return invalid
@@ -240,7 +248,7 @@ func snapshotDefinition(s ComparisonSnapshot) string {
 			order = []any{sort, measure(queryMetrics(s.Query)[s.Query.SortMetric])}
 		}
 	}
-	data, _ := json.Marshal([]any{fields(s.Query.Rows), fields(s.Query.Columns), measure(m), m.Comparison, m.ComparisonAxis, window, s.Query.Layout, order})
+	data, _ := json.Marshal([]any{fields(s.Query.Rows), fields(s.Query.Columns), measure(m), m.Comparison, m.ComparisonAxis, window, s.Query.Layout, order, s.Query.TopOther})
 	return string(data)
 }
 
@@ -253,9 +261,10 @@ type SnapshotDelta struct {
 }
 
 type SnapshotComparisonRow struct {
-	Keys   []string        `json:"keys"`
-	Values []SnapshotDelta `json:"values"`
-	Total  SnapshotDelta   `json:"total"`
+	Keys    []string        `json:"keys"`
+	IsOther bool            `json:"isOther,omitempty"`
+	Values  []SnapshotDelta `json:"values"`
+	Total   SnapshotDelta   `json:"total"`
 }
 
 type SnapshotComparison struct {
@@ -379,16 +388,16 @@ func CompareSnapshotsContext(ctx context.Context, left, right ComparisonSnapshot
 	var order []string
 	for i := range left.Result.Rows {
 		r := &left.Result.Rows[i]
-		key, _ := json.Marshal(r.Keys)
-		lr[string(key)] = r
-		order = append(order, string(key))
+		key := snapshotRowIdentity(*r)
+		lr[key] = r
+		order = append(order, key)
 	}
 	for i := range right.Result.Rows {
 		r := &right.Result.Rows[i]
-		key, _ := json.Marshal(r.Keys)
-		rr[string(key)] = r
-		if lr[string(key)] == nil {
-			order = append(order, string(key))
+		key := snapshotRowIdentity(*r)
+		rr[key] = r
+		if lr[key] == nil {
+			order = append(order, key)
 		}
 	}
 	for _, key := range order {
@@ -399,10 +408,10 @@ func CompareSnapshotsContext(ctx context.Context, left, right ComparisonSnapshot
 		row := SnapshotComparisonRow{Values: make([]SnapshotDelta, len(out.ColumnKeys))}
 		var lt, rt *Cell
 		if l != nil {
-			row.Keys, lt = l.Keys, &l.Total
+			row.Keys, row.IsOther, lt = l.Keys, l.IsOther, &l.Total
 		}
 		if r != nil {
-			row.Keys, rt = r.Keys, &r.Total
+			row.Keys, row.IsOther, rt = r.Keys, r.IsOther, &r.Total
 		}
 		row.Total = snapshotDelta(lt, rt)
 		for j, column := range out.ColumnKeys {

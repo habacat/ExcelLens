@@ -92,7 +92,7 @@ func (a *App) detachAndInstallWorkbook(wb, expected *workbook.Workbook, guarded 
 	oldClusters := clearMetadataTasks(a.clusterJobs)
 	oldCompositions, oldCompositionResources := a.clearCompositionTasksLocked()
 	oldRelations, oldRelationResources := a.clearRelationTasksLocked()
-	oldQueries := a.queryController.detachLocked()
+	oldQueries := a.detachLocked()
 	oldExports := a.exports.cancelAllLocked()
 	a.edits.releaseBinding()
 	if wb != nil {

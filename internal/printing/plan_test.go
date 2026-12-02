@@ -252,7 +252,7 @@ func TestPlanEmptyHiddenTitlesFullPaperInvalidOptionsAndSourceMutation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.Write([]byte("changed")); err != nil {
+	if _, err = f.WriteString("changed"); err != nil {
 		t.Fatal(err)
 	}
 	_ = f.Close()

@@ -20,11 +20,11 @@ ExcelLens 前端全部生产源码与单元测试位于 `internal/ui/src/`，采
 
 ### 核心拆解与状态边界
 
-- 原巨石文件 `app.js` 拆解为 `grid/state.ts`（状态结构）、`grid/viewport-pipeline.ts`（视口调度与渲染提交）、`grid/sheet-controller.ts`（工作表切换/筛选/排序/行视图提交）、`grid/navigation.ts`（焦点/滚屏/公式追踪导航）以及 `app/main.ts`（组合根），并保留既有的 `grid/grid-{clipboard,context-menu,workbook-io,interactions}.ts` 控制器。
-- 原巨石文件 `analytics.js` 拆解为 `analysis/pivot-view.ts`（透视表、层级树、图表、下钻与结果导出视图）和 `analysis/workspace.ts`（工作区编排、字段与来源作用域、报表保存与工作区刷新），复用既有的 `analysis/dashboard.ts` 与 `analysis/sheets.ts`。
-- 网格单元格外观与边框由 `grid/grid-appearance.ts` 管理，尺寸拖动、抽样测量与保存队列归 `grid/grid-sizing.ts`。条件统计控制器 `grid/sheet-conditional-stats.ts` 管理启动、轮询、取消和重试。分析查询的维度、指标、筛选和转换编辑归 `analysis/query-editor.ts`。工作区的查询草稿、公式弹窗与自动运行由 `analysis/workspace-query-controls.ts` 协调。透视视图绑定自己的图表和表格控件。
+- 原巨石文件 `app.js` 拆解为 `grid/state.ts`（状态结构）、`grid/viewport-pipeline.ts`（视口调度与渲染提交）、`grid/viewport-fallback.ts`（快速滚动 Canvas 兜底瓦片层与主题绘制）、`grid/sheet-controller.ts`（工作表切换/筛选/排序/行视图提交）、`grid/navigation.ts`（焦点/滚屏/公式追踪导航）以及 `app/main.ts`（组合根），并保留既有的 `grid/grid-{clipboard,context-menu,workbook-io,interactions}.ts` 控制器。
+- 原巨石文件 `analytics.js` 拆解为 `analysis/pivot-view.ts`（透视表、层级树、图表、下钻与结果导出视图）、`analysis/pivot-query.ts`（透视查询字段与指标格式化纯函数）、`analysis/workspace.ts`（工作区编排、字段与来源作用域、报表保存与工作区刷新）和 `analysis/workspace-profile.ts`（字段统计画像卡片渲染），复用既有的 `analysis/dashboard.ts` 与 `analysis/sheets.ts`。
+- 网格单元格外观与边框由 `grid/grid-appearance.ts` 管理，尺寸拖动、抽样测量与保存队列归 `grid/grid-sizing.ts`。条件统计控制器 `grid/sheet-conditional-stats.ts` 管理启动、轮询、取消和重试。分析查询的维度、指标、筛选和转换编辑归 `analysis/query-editor.ts`。工作区的查询草稿、公式弹窗与自动运行由 `analysis/workspace-query-controls.ts` 协调。透视视图绑定自己的图表和表格控件（含阈值预警高亮）。
 
-分析图表共用 `analysis/chart-data.ts` 的指标投影、精确文本到绘图坐标的转换，以及 `analysis/chart-layout.ts` 的轴范围与布局。Canvas、PNG、SVG 通过 `analysis/chart-paint.ts` 调用同一套绘制函数。绘制返回的几何区域交给 `analysis/chart-interaction.ts` 进行点击和悬停检测。浏览器画布的缩放与生命周期由 `analysis/charts.ts` 管理。
+分析图表共用 `analysis/chart-data.ts` 的指标投影、精确文本到绘图坐标的转换，以及 `analysis/chart-layout.ts` 的轴范围、散点趋势线矩形裁剪与矩形树图切分布局。Canvas、PNG、SVG 通过 `analysis/chart-paint.ts` 调用同一套绘制函数（含 `analysis/chart-paint-advanced.ts` 的帕累托图与矩形树图）。绘制返回的几何区域交给 `analysis/chart-interaction.ts` 进行点击和悬停检测。浏览器画布的缩放与生命周期由 `analysis/charts.ts` 管理。
 
 - 应用模块通过显式导入和依赖注入协作。隔离浏览器测试经 `ExcelLensSession` 设置会话请求头，经 `ExcelLensWorkbookReady` 等待工作簿初始化，经 `ExcelLensPerformance` 读取视口指标，经 `ExcelLensAnalytics` 查看分析状态或请求刷新。[诊断接口](../../internal/ui/src/app/runtime-bridge.ts)
 

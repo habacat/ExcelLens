@@ -417,7 +417,7 @@ func (d *Document) validTransaction(tx transaction) bool {
 		return len(tx.Patches) == 0 && tx.Rule == nil && len(d.redo) > 0
 	case "rule":
 		p := tx.Rule
-		if p == nil || !p.Area.Valid() || len(tx.Patches) != 0 {
+		if p == nil || !p.Valid() || len(tx.Patches) != 0 {
 			return false
 		}
 		original, exists := d.rules[p.Area]

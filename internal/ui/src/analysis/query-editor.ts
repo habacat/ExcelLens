@@ -43,6 +43,8 @@ const VALID_COMPARISON_MODES = new Set<string>([
   'rank',
   'rank_asc',
   'dense_rank',
+  'rank_parent',
+  'rank_parent_asc',
   'diff_prev',
   'pct_change_prev',
   'yoy_diff',
@@ -890,6 +892,13 @@ export class QueryEditor {
       fltLogic.value = q.filterLogic === 'or' ? 'or' : 'and';
     }
     requireInput('analysisTop').value = String(q.top);
+    const topOtherEl = byId('analysisTopOther');
+    if (topOtherEl instanceof HTMLInputElement) {
+      const canMergeOther = q.top > 0 && q.layout !== 'tree';
+      if (!canMergeOther) q.topOther = false;
+      topOtherEl.disabled = !canMergeOther;
+      topOtherEl.checked = Boolean(q.topOther) && canMergeOther;
+    }
     requireInput('analysisPrecision').value = String(q.precision);
     requireSelect('analysisChartSelect').value = q.chart || 'bar';
     this.renderMetricEditor();

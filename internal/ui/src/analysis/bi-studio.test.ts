@@ -586,3 +586,122 @@ test('auto-run checks both the owning draft and the checkbox when its timer fire
     dom.restore();
   }
 });
+
+test('pivot alert style highlights exact threshold matches, renders synthetic Other rows non-drillable, and binds TopOther toggle', () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const query = makeQuery({ top: 2, topOther: true, rows: ['C1'], columns: [] });
+    const result: AnalysisResult = {
+      rowFields: ['C1'],
+      columnKeys: [''],
+      metrics: query.metrics,
+      rows: [
+        { keys: ['East'], values: [cell(250)], total: cell(250), metricValues: [[cell(250)]], metricTotals: [cell(250)], count: 2 },
+        { keys: ['West'], values: [cell(80)], total: cell(80), metricValues: [[cell(80)]], metricTotals: [cell(80)], count: 1 },
+        { keys: ['其他'], values: [cell(300)], total: cell(300), metricValues: [[cell(300)]], metricTotals: [cell(300)], count: 3, isOther: true, otherCount: 3 },
+      ],
+      totals: [cell(630)],
+      metricColumnTotals: [[cell(630)]],
+      metricGrand: [cell(630)],
+      grand: cell(630),
+      scanned: 6,
+      included: 6,
+      invalidNumbers: 0,
+      missingFormulaCaches: 0,
+      aggregation: 'sum',
+    };
+    const stubApi = (async () => ({})) as never;
+    const tree = new AnalysisTree({
+      api: stubApi,
+      context: () => ({ bookKey: 'fp', book: 'book.xlsx', opened: true }),
+      limits: { nodes: 8, bytes: 100_000, pageRows: 20, active: 2 },
+    });
+    const view = new AnalysisPivotView({
+      state: {
+        opened: true,
+        tab: 'pivot',
+        fingerprint: 'fp',
+        book: 'book.xlsx',
+        openSerial: 1,
+        reportOpenSerial: 1,
+        reportPending: 0,
+        jobID: 'j1',
+        activeReportID: '',
+        chartBusy: false,
+        pivotLimit: 100,
+        workspace: { workbook: 'book.xlsx', sheets: [] },
+        query,
+        activeResult: result,
+        activeResultQuery: query,
+        activeResultFields: [
+          { id: 'C1', name: 'Region', column: 1 },
+          { id: 'C2', name: 'Revenue', column: 2, numeric: true },
+        ],
+        chartCapture: null,
+        drillQuery: null,
+        drillJob: '',
+        drillKeys: [],
+        drillColumn: '',
+        drillColumnSelected: undefined,
+        drillOffset: 0,
+        drillAbort: null,
+      },
+      api: stubApi,
+      toast: () => {},
+      setText: () => {},
+      tree,
+      treeRenderer: new AnalysisTreeRenderer(),
+      issuePanel: null,
+      snapshots: null,
+      navigateComposition: async () => {},
+      navigateSheet: async () => {},
+      navigateWorkbook: () => {},
+      close: () => {},
+    });
+    view.bindViewControls(document.body);
+    view.renderPivot();
+
+    // Synthetic Other row gets .is-other-row, merged count caption, and no drill button.
+    const otherTr = document.querySelector('#analysisPivotTable tbody tr.is-other-row');
+    assert.ok(otherTr);
+    assert.ok(otherTr.textContent.includes('3'));
+    assert.equal(otherTr.querySelectorAll('button.analysis-drill-link').length, 0);
+
+    // Switch conditional style to 'alert' with threshold >= 200.
+    const styleGroup = document.getElementById('analysisPivotStyle');
+    assert.ok(styleGroup);
+    const alertBtn = document.createElement('button');
+    alertBtn.type = 'button';
+    alertBtn.dataset.pivotStyle = 'alert';
+    styleGroup.append(alertBtn);
+    alertBtn.click();
+    const alertBar = document.getElementById('analysisPivotAlertBar');
+    assert.ok(alertBar && !alertBar.hidden);
+    const opSel = document.getElementById('analysisPivotAlertOp');
+    const valInput = document.getElementById('analysisPivotAlertValue');
+    assert.ok(opSel instanceof HTMLSelectElement && valInput instanceof HTMLInputElement);
+    opSel.value = 'gte';
+    opSel.dispatchEvent(new Event('change'));
+    valInput.value = '200';
+    valInput.dispatchEvent(new Event('input'));
+    assert.equal(document.querySelectorAll('#analysisPivotTable tbody td.has-alert-cell').length, 2);
+
+    // TopOther checkbox disables and clears when Top becomes 0 or layout switches to tree.
+    const state = { query, opened: true, tab: 'pivot', fields: [], fieldsReady: true, fieldsLoading: false, activeResult: null };
+    const editor = new QueryEditor(state, () => {}, () => Promise.resolve());
+    const controls = new WorkspaceQueryControls(state, editor, () => {}, () => Promise.resolve());
+    controls.bind(document.body);
+    editor.renderBuilder();
+    const topOther = document.getElementById('analysisTopOther');
+    const topInput = document.getElementById('analysisTop');
+    assert.ok(topOther instanceof HTMLInputElement && topInput instanceof HTMLInputElement);
+    assert.equal(topOther.checked, true);
+    assert.equal(topOther.disabled, false);
+    topInput.value = '0';
+    topInput.dispatchEvent(new Event('change'));
+    assert.equal(query.topOther, false);
+    assert.equal(topOther.disabled, true);
+  } finally {
+    dom.restore();
+  }
+});

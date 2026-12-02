@@ -241,6 +241,12 @@
 .analysis-data-table td.has-heat-cell.is-neg { background-color: color-mix(in srgb, var(--danger) calc(var(--heat-alpha, 0) * 100%), transparent); }
 .analysis-data-table td.is-pos-val, .analysis-data-table td.is-pos-val button { color: var(--accent-strong); font-weight: 550; }
 .analysis-data-table td.is-neg-val, .analysis-data-table td.is-neg-val button { color: var(--danger); font-weight: 550; }
+.analysis-data-table td.has-alert-cell { background-color: color-mix(in srgb, var(--danger) 16%, transparent); box-shadow: inset 3px 0 0 var(--danger); }
+.analysis-data-table td.has-alert-cell, .analysis-data-table td.has-alert-cell button { color: var(--danger); font-weight: 600; }
+.analysis-data-table tr.is-other-row td { font-style: italic; color: var(--muted); background: color-mix(in srgb, var(--inset) 45%, var(--surface)); }
+.analysis-pivot-alert { display: inline-flex; align-items: center; gap: 4px; }
+.analysis-pivot-alert select { width: auto; min-width: 50px; padding: 3px 6px; font-size: var(--fs-2); }
+.analysis-top-other { height: 28px; padding: 0 8px; }
 .analysis-data-table button.analysis-drill-link, .analysis-drill-table button.analysis-drill-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-align: inherit; white-space: nowrap; cursor: pointer; }
 .analysis-data-table button.analysis-drill-link { text-align: right; }
 .analysis-data-table button:hover { text-decoration: underline; }

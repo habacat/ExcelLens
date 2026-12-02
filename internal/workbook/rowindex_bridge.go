@@ -40,7 +40,7 @@ func NewRowIndex(rows []RowOffset) RowIndex {
 // FirstRows limits indexed positions while retaining source coordinates,
 // worksheet metadata and shared formulas. Both storage modes share their data.
 func (idx SheetIndex) FirstRows(limit int) *SheetIndex {
-	idx.RowIndex = idx.RowIndex.Truncate(limit)
+	idx.RowIndex = idx.Truncate(limit)
 	return &idx
 }
 

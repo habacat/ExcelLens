@@ -47,7 +47,7 @@ func NativeClipboardRange(ctx context.Context, ole []byte, selection NativeSelec
 	}
 	area, ok := parseRect(info.Size.Ref)
 	if !ok {
-		return nil, errors.New("Excel 剪贴板缺少复制范围")
+		return nil, errors.New("来源 Excel 剪贴板缺少复制范围")
 	}
 	raw, err = removeElements(ctx, raw, func(el xml.StartElement) bool { return el.Name == (xml.Name{Space: mainNS, Local: "oleSize"}) })
 	if err != nil {

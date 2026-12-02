@@ -31,10 +31,10 @@ func searchResumeNative(t *testing.T, records int) (*Workbook, *SheetIndex, [32]
 			value = "needleabc"
 		}
 		fmt.Fprintf(&sheet, `<row r="%d"><c r="A%d" t="inlineStr"><is><t>%s</t></is></c><c r="B%d"><v>9007199254740993.31</v></c>`, row, row, value, row)
-		switch {
-		case i == 1:
+		switch i {
+		case 1:
 			fmt.Fprintf(&sheet, `<c r="C%d"><f t="shared" si="0" ref="C3:C%d">A3+B3</f><v>1</v></c>`, row, 2*records+1)
-		case i == 100 || i == 4500:
+		case 100, 4500:
 			fmt.Fprintf(&sheet, `<c r="C%d"><f>SUM(B%d)</f></c>`, row, row)
 		default:
 			fmt.Fprintf(&sheet, `<c r="C%d"><f t="shared" si="0"/><v>2</v></c>`, row)

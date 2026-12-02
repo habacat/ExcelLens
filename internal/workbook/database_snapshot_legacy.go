@@ -92,10 +92,10 @@ func (w *Workbook) legacyDatabaseDef(ctx context.Context, rows, index, path stri
 	if err != nil {
 		return def, 0, err
 	}
-	if idx.RowIndex.RowsMapped() {
+	if idx.RowsMapped() {
 		// Nobody else holds this provisional read-only mapping. Release it
 		// before publishing the staging directory, including on Windows.
-		defer idx.RowIndex.ReleaseMapping()
+		defer idx.ReleaseMapping()
 	}
 	if err := ctx.Err(); err != nil {
 		return def, 0, err

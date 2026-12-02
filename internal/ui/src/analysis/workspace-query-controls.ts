@@ -179,6 +179,8 @@ export class WorkspaceQueryControls {
     requireSelect('analysisLayout').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.layout = requireSelect('analysisLayout').value === 'tree' ? 'tree' : '';
+        if (this.state.query.layout === 'tree') this.state.query.topOther = false;
+        this.queryEditor.renderBuilder();
         this.changed();
       }
     });
@@ -217,9 +219,20 @@ export class WorkspaceQueryControls {
     requireInput('analysisTop').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.top = Number(requireInput('analysisTop').value);
+        if (this.state.query.top <= 0) this.state.query.topOther = false;
+        this.queryEditor.renderBuilder();
         this.changed();
       }
     });
+    const topOtherEl = byId('analysisTopOther');
+    if (topOtherEl instanceof HTMLInputElement) {
+      topOtherEl.addEventListener('change', () => {
+        if (this.state.query) {
+          this.state.query.topOther = topOtherEl.checked && this.state.query.top > 0 && this.state.query.layout !== 'tree';
+          this.changed();
+        }
+      });
+    }
     requireInput('analysisPrecision').addEventListener('change', () => {
       if (this.state.query) {
         this.state.query.precision = Number(requireInput('analysisPrecision').value);

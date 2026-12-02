@@ -63,7 +63,7 @@ func ReadHiddenColumns(xmlPath string) ([]HiddenColumnRange, error) {
 						max, err = strconv.Atoi(attr.Value)
 						hasMax = true
 					case "hidden":
-						visible = !(attr.Value == "1" || strings.EqualFold(attr.Value, "true"))
+						visible = attr.Value != "1" && !strings.EqualFold(attr.Value, "true")
 					}
 					if err != nil {
 						return nil, fmt.Errorf("列范围含有无效数字：%w", err)

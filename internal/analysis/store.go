@@ -86,7 +86,7 @@ func LoadWorkspace(path string) (Workspace, error) {
 	return w, nil
 }
 func SaveWorkspace(path string, w Workspace) error {
-	if w.Version < 1 || w.Version > 7 || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
+	if w.Version < 1 || w.Version > 8 || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return errors.New("分析工作区内容无效")
 	}
 	knownReports := make(map[string]bool, len(w.Reports))
@@ -94,6 +94,9 @@ func SaveWorkspace(path string, w Workspace) error {
 		knownReports[report.ID] = true
 		if err := ValidateSource(report.Query); err != nil {
 			return err
+		}
+		if QueryUsesV8(report.Query) {
+			w.Version = max(w.Version, 8)
 		}
 		if QueryUsesV7(report.Query) {
 			w.Version = max(w.Version, 7)

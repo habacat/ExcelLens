@@ -13,6 +13,17 @@ import (
 
 const maxFormulaText = 64 << 10
 
+type ExcelError string
+
+func (e ExcelError) Error() string { return string(e) }
+
+const (
+	ErrExcelRef   ExcelError = "#REF!"
+	ErrExcelNum   ExcelError = "#NUM!"
+	ErrExcelDiv0  ExcelError = "#DIV/0!"
+	ErrExcelValue ExcelError = "#VALUE!"
+)
+
 type formulaNode struct {
 	rows, cols int
 	refOffset  int
@@ -35,10 +46,7 @@ func Formula(ctx context.Context, expression string, resolve FormulaResolver) (R
 	if len(expression) > MaxExpression {
 		return Result{}, errors.New("#NUM! 公式过长")
 	}
-	expression = strings.TrimSpace(expression)
-	if strings.HasPrefix(expression, "=") {
-		expression = expression[1:]
-	}
+	expression = strings.TrimPrefix(strings.TrimSpace(expression), "=")
 	p := formulaParser{ctx: ctx, text: normalizeFormula(expression)}
 	node, err := p.expression(0)
 	if err != nil {
@@ -250,7 +258,8 @@ func (p *formulaParser) prefix() (*formulaNode, error) {
 			if err != nil {
 				return nil, err
 			}
-			if arg.kind != "value" && !(arg.kind == "unary" && arg.args[0].kind == "value") {
+			isArrayLiteral := arg.kind == "value" || (arg.kind == "unary" && arg.args[0].kind == "value")
+			if !isArrayLiteral {
 				return nil, p.fail("数组常量仅接受数字、文本或逻辑常量")
 			}
 			args = append(args, arg)
@@ -389,8 +398,9 @@ func (p *formulaParser) prefix() (*formulaNode, error) {
 		start := p.pos
 		for p.pos < len(p.text) {
 			r, n := utf8.DecodeRuneInString(p.text[p.pos:])
-			if !(r < utf8.RuneSelf && (letter(byte(r)) || digit(byte(r)) || r == '_' || r == '.') ||
-				p.sourceNames && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\\' && p.pos == start)) {
+			isASCIIIdent := r < utf8.RuneSelf && (letter(byte(r)) || digit(byte(r)) || r == '_' || r == '.')
+			isSourceIdent := p.sourceNames && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\\' && p.pos == start)
+			if !isASCIIIdent && !isSourceIdent {
 				break
 			}
 			p.pos += n
@@ -411,7 +421,8 @@ func (p *formulaParser) prefix() (*formulaNode, error) {
 			}
 			return p.newNode(&formulaNode{kind: "name", op: name, refOffset: start})
 		}
-		if _, ok := formulaFunctions[name]; !ok && !(p.preserveSingle && (name == "ANCHORARRAY" || name == "_XLFN.SINGLE" || name == "SUBTOTAL")) {
+		allowedSpecial := p.preserveSingle && (name == "ANCHORARRAY" || name == "_XLFN.SINGLE" || name == "SUBTOTAL")
+		if _, ok := formulaFunctions[name]; !ok && !allowedSpecial {
 			return nil, fmt.Errorf("#NAME? %s", name)
 		}
 		p.pos++

@@ -222,7 +222,7 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 				}
 			case "<>":
 				return func(x EvalValue) (bool, string) {
-					return x.Kind != "blank" && !(x.Kind == "text" && x.Text == ""), ""
+					return x.Kind != "blank" && (x.Kind != "text" || x.Text != ""), ""
 				}
 			}
 		}
@@ -256,7 +256,8 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 			matched := rhs.Kind == "text" && strings.EqualFold(x.Text, rhs.Text)
 			return op == "=" && matched || op == "<>" && !matched, ""
 		}
-		if rhs.Kind == "number" {
+		switch rhs.Kind {
+		case "number":
 			if x.Kind == "text" {
 				if d, ok := ParseDecimal(strings.TrimSpace(x.Text)); ok {
 					x = NumberValue(d)
@@ -267,7 +268,7 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 			if x.Kind != "number" {
 				return op == "<>", ""
 			}
-		} else if rhs.Kind == "text" {
+		case "text":
 			if x.Kind == "blank" {
 				if op == "=" {
 					return rhs.Text == "", ""
@@ -280,7 +281,7 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 			if x.Kind != "text" {
 				return op == "<>", ""
 			}
-		} else if rhs.Kind == "boolean" {
+		case "boolean":
 			if x.Kind != "boolean" {
 				return op == "<>", ""
 			}

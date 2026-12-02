@@ -87,7 +87,7 @@ func xlsbPreviewStrings(part *zip.File, wrap func(io.Reader) io.Reader) (func(ui
 	if err != nil {
 		return nil, nil, err
 	}
-	var source io.Reader = io.LimitReader(input, 8<<20)
+	var source = io.LimitReader(input, 8<<20)
 	if wrap != nil {
 		source = wrap(source)
 	}

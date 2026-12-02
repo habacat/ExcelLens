@@ -84,7 +84,7 @@ func (l XLSXLayout) Valid() bool {
 		}
 	}
 	for _, a := range l.Generated {
-		if !a.Area.Valid() || !names[strings.ToLower(a.Start.Sheet)] || !names[strings.ToLower(a.Input)] {
+		if !a.Valid() || !names[strings.ToLower(a.Start.Sheet)] || !names[strings.ToLower(a.Input)] {
 			return false
 		}
 	}
@@ -106,10 +106,7 @@ func (l XLSXLayout) Valid() bool {
 		}
 		delete(counts, s.Name)
 	}
-	if len(counts) != 0 {
-		return false
-	}
-	return true
+	return len(counts) == 0
 }
 
 func (l XLSXLayout) HasSheet(name string) bool {

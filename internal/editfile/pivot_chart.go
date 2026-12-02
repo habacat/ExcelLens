@@ -65,7 +65,7 @@ func chartPivotSource(ctx context.Context, data []byte) (string, bool, error) {
 
 func seriesRef(sheet string, r cellRect) string {
 	for _, c := range sheet {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c > 127) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c <= 127 {
 			sheet = "'" + strings.ReplaceAll(sheet, "'", "''") + "'"
 			break
 		}

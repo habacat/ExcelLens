@@ -68,7 +68,7 @@ func (p *xlsxPackage) rewriteArray(ctx context.Context, dst io.Writer, src *work
 	for _, a := range cells {
 		c := originals[a]
 		owned := exists && old.area.contains(a.Row, a.Col)
-		if c.ReadOnly != "" && !(owned && c.ReadOnly == lockArrayMember) {
+		if c.ReadOnly != "" && (!owned || c.ReadOnly != lockArrayMember) {
 			return opc.Receipt{}, errors.New(c.ReadOnly)
 		}
 		if !clear && a != anchor && !owned && c.Value.Kind != "blank" && c.Value.Kind != "missing" && !op.ReplaceContents {

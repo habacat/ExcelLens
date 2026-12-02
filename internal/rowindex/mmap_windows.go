@@ -5,7 +5,6 @@ package rowindex
 import (
 	"errors"
 	"os"
-	"reflect"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -25,15 +24,12 @@ func MapFile(f *os.File, size int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// MapViewOfFile returns a native address, not a Go allocation. Populate an
-	// actual slice descriptor (never a detached SliceHeader) so vet/checkptr
+	// MapViewOfFile returns a native address, not a Go allocation. Store the
+	// address into a pointer variable before creating the slice so vet/checkptr
 	// do not treat the native handle as Go pointer arithmetic.
-	var data []byte
-	header := (*reflect.SliceHeader)(unsafe.Pointer(&data))
-	header.Data = address
-	header.Len = int(size)
-	header.Cap = int(size)
-	return data, nil
+	var ptr *byte
+	*(*uintptr)(unsafe.Pointer(&ptr)) = address
+	return unsafe.Slice(ptr, int(size)), nil
 }
 
 func UnmapFile(data []byte) error {

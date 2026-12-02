@@ -301,7 +301,8 @@ func dateFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 		}
 		numerator := days
 		denominator := int64(360)
-		if basis == 0 || basis == 4 {
+		switch basis {
+		case 0, 4:
 			sign := int64(1)
 			a, b := t, end
 			if a.After(b) {
@@ -329,9 +330,9 @@ func dateFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 				}
 			}
 			numerator = sign * int64((b.Year()-a.Year())*360+int(b.Month()-a.Month())*30+db-da)
-		} else if basis == 3 {
+		case 3:
 			denominator = 365
-		} else if basis == 1 {
+		case 1:
 			a, b := t, end
 			if a.After(b) {
 				a, b = b, a

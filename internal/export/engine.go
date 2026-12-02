@@ -375,7 +375,7 @@ func safeTabularValue(c workbook.CellData, opts Options) string {
 	value := textOf(c, opts.Mode)
 	// Keep actual numeric values and explicitly requested formulas intact.
 	numeric := (c.Type == "n" || c.Type == "") && isNumeric(value)
-	if opts.ProtectCSV && !(opts.Mode == "formula" && c.HasFormula) && !numeric {
+	if opts.ProtectCSV && (opts.Mode != "formula" || !c.HasFormula) && !numeric {
 		return ProtectCSVText(value)
 	}
 	return value

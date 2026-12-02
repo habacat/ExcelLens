@@ -54,7 +54,7 @@ func ClipboardSourceRows(ctx context.Context, data []byte, start, end, firstCol,
 				if inSheet && matched && size >= 16 {
 					r := int(binary.LittleEndian.Uint16(body[:])) + 1
 					if r < start || r > end || len(rows) >= count || len(rows) >= formats.EditBatchCells || len(rows) > 0 && r <= rows[len(rows)-1] {
-						return nil, errors.New("Excel 剪贴板源行顺序无效")
+						return nil, errors.New("来源 Excel 剪贴板源行顺序无效")
 					}
 					rows = append(rows, r)
 				}

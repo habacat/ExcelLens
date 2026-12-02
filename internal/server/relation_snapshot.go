@@ -48,7 +48,7 @@ func (a *App) pinRelationInputs(primary *workbook.Workbook, refs [2]reconcileSou
 	}
 	input := relationInputData{primary: primary, refs: refs, query: query, bytes: 8192}
 	for i, ref := range refs {
-		if len(ref.Source) > 512 || len(ref.Stamp) > 128 || ref.HeaderRow < 0 || ref.HeaderRow > formats.ExternalRows || !(strings.HasPrefix(ref.Source, "wb:") && len(ref.Source) > 3 || strings.HasPrefix(ref.Source, "scratch:") && len(ref.Source) > 8) || strings.HasPrefix(ref.Source, "scratch:") && ref.HeaderRow != 0 {
+		if len(ref.Source) > 512 || len(ref.Stamp) > 128 || ref.HeaderRow < 0 || ref.HeaderRow > formats.ExternalRows || ((!strings.HasPrefix(ref.Source, "wb:") || len(ref.Source) <= 3) && (!strings.HasPrefix(ref.Source, "scratch:") || len(ref.Source) <= 8)) || strings.HasPrefix(ref.Source, "scratch:") && ref.HeaderRow != 0 {
 			return nil, i18n.Error("service.relationSnapshot.invalidAssociatedSourceOrHeader")
 		}
 		input.books[i] = a.resolveReconcileBook(ref.Book)

@@ -2,6 +2,15 @@
 
 ## 接续入口
 
+### 1.23.0 散点趋势线裁剪与数据分析升级
+
+1.23.0 完成散点图趋势线矩形裁剪修复、FineBI 对标数据分析能力升级、前端子模块解耦与真实数据峰值内存压力观测。[版本说明](../releases/1.23.0.md) · [专项收据](../../validation/1.23.0/workflow-verification.json)
+
+- `scatterTrend()` 改用单位绘图矩形 Liang-Barsky 直线求交裁剪，修复端点独立截断纵坐标引起的斜率偏差。
+- 分析图表由 15 种扩展至 17 种（新增帕累托 ABC 80/20 图与矩形树图，内置模板增至 38 项），支持 TopN 精确累加器合并「其他」、组内排名（工作区 v8 / 分析方案 v6）与透视表零重查阈值预警高亮，六语言目录同步扩充至 5,200 条。
+- 从大型前端模块解耦出 `viewport-fallback.ts`、`workspace-profile.ts`、`pivot-query.ts` 与 `chart-paint-advanced.ts`（168 个生产 TS 模块，零环零违规）。保留既有 256 MB 查询预算机制，补充高基数与三份实表的独立进程 Windows 峰值工作集压测（31.2 MB–106.4 MB，源摘要不变）。
+- 标准 7 步、全仓竞态 8 步与 650 项前端测试通过，17 种图表共 40 个导出包独立读回，自适应布局缩放 0 查询重绘，三类真实只读样本 5 项回归与两个无 CGO 交叉编译通过。`golangci-lint 2.15.0` 固定四项 Go 静态分析诊断由 125 条清零至 0 条（去除废弃 `reflect.SliceHeader`/`runtime.GOROOT`、修复 `SA2001` 空临界区与 `mirror`/`unconvert`/`copyloopvar`，扩展 14 项检查全部 0 诊断）。桌面人工及原生 Office/WPS 实机对照未执行。[标准门禁](../../validation/1.23.0/check.json) · [竞态门禁](../../validation/1.23.0/check-race.json)
+
 ### 1.22.1 分析计算与图表
 
 1.22.1 已于 2026-12-02 公开发布，标签 `v1.22.1` 指向 `d5d5db9`。Windows 包的 122 项、源码包的 3,834 项、独立离线复建与四件附件的匿名下载摘要均通过核验。主线与标签的四个 Windows/Ubuntu 作业通过。[发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.22.1) · [发布核验](../../validation/1.22.1/github-release.json) · [性能矩阵](../../validation/1.22.1/performance-baseline.json)

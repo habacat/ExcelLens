@@ -369,11 +369,12 @@ func buildAxisVisibility(ctx context.Context, maximum int, states []SourceAxisRa
 		events = append(events, axisVisibilityEvent{first, kind, 1}, axisVisibilityEvent{last + 1, kind, -1})
 		return nil
 	}
-	if settings.Mode == "hide-all" {
+	switch settings.Mode {
+	case "hide-all":
 		if err := add(1, maximum, axisSourceHidden); err != nil {
 			return nil, err
 		}
-	} else if settings.Mode == "original" {
+	case "original":
 		for _, r := range zero {
 			if err := add(r.Min, r.Max, axisSourceHidden); err != nil {
 				return nil, err

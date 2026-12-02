@@ -47,9 +47,10 @@ func extendedResolver(sheet, start, end string) (RangeValue, error) {
 						v = errorValue(errors.New("#DIV/0!"))
 					}
 				case 4:
-					if r == 1 {
+					switch r {
+					case 1:
 						v = NumberValue(big.NewRat(-100, 1))
-					} else if r == 2 {
+					case 2:
 						v = NumberValue(big.NewRat(110, 1))
 					}
 				}

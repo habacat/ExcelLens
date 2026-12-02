@@ -82,7 +82,7 @@ func streamOracleDelimited(src io.Reader, layout *oracleTextLayout, emit func([]
 		fields := strings.Split(scanner.Text(), "@")
 		if line == 1 && layout.joinedHeader {
 			if len(fields) != 2*layout.columns-1 || !strings.HasPrefix(fields[layout.columns-1], layout.headerTail) {
-				return fmt.Errorf("Oracle 表头与首条数据的边界已改变，请重新打开文件")
+				return fmt.Errorf("当前 Oracle 表头与首条数据的边界已改变，请重新打开文件")
 			}
 			header := append([]string(nil), fields[:layout.columns]...)
 			header[layout.columns-1] = layout.headerTail
@@ -93,14 +93,14 @@ func streamOracleDelimited(src io.Reader, layout *oracleTextLayout, emit func([]
 			fields[0] = strings.TrimPrefix(fields[0], layout.headerTail)
 		}
 		if len(fields) != layout.columns {
-			return fmt.Errorf("Oracle TXT 第 %d 个物理行有 %d 列，表头为 %d 列；请检查字段中的未转义 @ 或换行", line, len(fields), layout.columns)
+			return fmt.Errorf("读取 Oracle TXT 第 %d 个物理行有 %d 列，表头为 %d 列；请检查字段中的未转义 @ 或换行", line, len(fields), layout.columns)
 		}
 		if err := emit(fields); err != nil {
 			return err
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("Oracle TXT 第 %d 个物理行读取失败：%w", line+1, err)
+		return fmt.Errorf("读取 Oracle TXT 第 %d 个物理行失败：%w", line+1, err)
 	}
 	return nil
 }

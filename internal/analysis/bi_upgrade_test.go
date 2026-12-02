@@ -364,7 +364,7 @@ func TestWorkspaceVersionSevenPersistenceAndDowngradeRejection(t *testing.T) {
 	if err := ValidateWorkspace(loaded); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []int{1, 2, 3, 4, 5, 6, 8} {
+	for _, version := range []int{1, 2, 3, 4, 5, 6, 9} {
 		bad := loaded
 		bad.Version = version
 		data, _ := json.Marshal(bad)
@@ -462,4 +462,160 @@ func TestFormulaParentShareOnSparseCrossTab(t *testing.T) {
 		t.Fatal(cell)
 	}
 	assertComparison(t, result.Rows[0].Values[0], "1")
+}
+
+func TestTopOtherExactAccumulatorRollupAndLiteralOtherCollisionSafety(t *testing.T) {
+	// Include a literal source category named "其他" to verify zero collision
+	// with the synthetic rolled-up Other bucket.
+	rows := []Record{
+		{Number: 2, Values: map[string]Value{"C1": {Text: "其他"}, "C3": {Text: "100", Numeric: true}, "C5": {Text: "Q1"}}},
+		{Number: 3, Values: map[string]Value{"C1": {Text: "华东"}, "C3": {Text: "80", Numeric: true}, "C5": {Text: "Q1"}}},
+		{Number: 4, Values: map[string]Value{"C1": {Text: "华北"}, "C3": {Text: "30", Numeric: true}, "C5": {Text: "Q1"}}},
+		{Number: 5, Values: map[string]Value{"C1": {Text: "华南"}, "C3": {Text: "20", Numeric: true}, "C5": {Text: "Q2"}}},
+		{Number: 6, Values: map[string]Value{"C1": {Text: "西南"}, "C3": {Text: "10", Numeric: true}, "C5": {Text: "Q2"}}},
+	}
+	q := Query{
+		Source:   "wb:bi",
+		Rows:     []string{"C1"},
+		Columns:  []string{"C5"},
+		Sort:     "value_desc",
+		Top:      2,
+		TopOther: true,
+		Metrics: []Metric{
+			{Field: "C3", Aggregate: "sum", Comparison: "percent_grand"},
+			{Field: "C3", Aggregate: "average"},
+			{Field: "C3", Aggregate: "sum", Comparison: "running_percent"},
+			{Field: "C3", Aggregate: "sum", Comparison: "rank"},
+		},
+	}
+	r, err := Run(t.Context(), q, biSampleFields(), testScan(rows), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Truncated {
+		t.Fatal("TopOther rollup should not mark rows truncated")
+	}
+	if len(r.Rows) != 3 {
+		t.Fatalf("expected 2 kept rows + 1 other row, got %d", len(r.Rows))
+	}
+	// Row 0 is literal source category "其他" (100), Row 1 is "华东" (80), Row 2 is synthetic Other (30+20+10=60, avg=20).
+	if r.Rows[0].IsOther || r.Rows[0].Keys[0] != "其他" || r.Rows[0].MetricTotals[0].Exact != "100" {
+		t.Fatalf("literal source row corrupted: %+v", r.Rows[0])
+	}
+	other := r.Rows[2]
+	if !other.IsOther || other.OtherCount != 3 || other.Count != 3 {
+		t.Fatalf("other metadata wrong: %+v", other)
+	}
+	if other.MetricTotals[0].Exact != "60" || other.MetricTotals[1].Exact != "20" {
+		t.Fatalf("other exact aggregates wrong: sum=%s avg=%s", other.MetricTotals[0].Exact, other.MetricTotals[1].Exact)
+	}
+	// Cross-tab buckets for Other: Q1=30, Q2=30.
+	if other.MetricValues[0][0].Exact != "30" || other.MetricValues[1][0].Exact != "30" {
+		t.Fatalf("other cross-tab wrong: %+v", other.MetricValues)
+	}
+	// percent_grand of Other = 60/240 = 0.25; running_percent reaches exact 1 (100%).
+	assertComparison(t, other.MetricTotals[0], "0.25")
+	assertComparison(t, other.MetricTotals[2], "1")
+	// Series rank marks Other as not_applicable while kept rows are ranked 1, 2.
+	assertComparison(t, r.Rows[0].MetricTotals[3], "1")
+	assertComparison(t, r.Rows[1].MetricTotals[3], "2")
+	if other.MetricTotals[3].Comparison == nil || other.MetricTotals[3].Comparison.Status != "not_applicable" {
+		t.Fatalf("expected not_applicable rank for Other, got %+v", other.MetricTotals[3].Comparison)
+	}
+
+	// Snapshot projection, validation, and comparison preserve distinct identity between literal "其他" and IsOther.
+	metric, projected, err := ProjectSnapshotMetric(q, r, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := ComparisonSnapshot{
+		Version: 1, ID: "abcdef1234567890abcdef1234567890", Name: "TopOther快照",
+		Created: "2026-12-02T00:00:00Z", AnalysisAt: "2026-12-02T00:00:00Z",
+		WorkbookKey: "wb", Book: "test.xlsx", File: "test.xlsx",
+		Query: q, Fields: biSampleFields(), MetricIndex: 0, Metric: metric, Result: projected,
+	}
+	if err := ValidateComparisonSnapshot(snap); err != nil {
+		t.Fatalf("snapshot with literal 其他 and IsOther failed validation: %v", err)
+	}
+	cmp, err := CompareSnapshots(snap, snap)
+	if err != nil || len(cmp.Rows) != 3 || cmp.Rows[0].IsOther || !cmp.Rows[2].IsOther {
+		t.Fatalf("snapshot comparison lost IsOther distinction: %+v err=%v", cmp, err)
+	}
+
+	// Pivot export formats Other cleanly with merged count.
+	tbl := BuildPivotTable(q, r, biSampleFields())
+	if tbl.Rows[0][0] != "其他" || tbl.Rows[2][0] != "其他（3项）" {
+		t.Fatalf("unexpected pivot export labels: %q vs %q", tbl.Rows[0][0], tbl.Rows[2][0])
+	}
+
+	// Validation rejects invalid TopOther combinations.
+	badNoTop := q
+	badNoTop.Top = 0
+	if err := Validate(badNoTop, biSampleFields()); err == nil {
+		t.Fatal("TopOther with Top=0 should fail validation")
+	}
+	badTree := q
+	badTree.Layout = "tree"
+	if err := Validate(badTree, biSampleFields()); err == nil {
+		t.Fatal("TopOther with tree layout should fail validation")
+	}
+}
+
+func TestWithinParentRankingAndWorkspaceVersionEight(t *testing.T) {
+	rows := []Record{
+		{Number: 2, Values: map[string]Value{"C1": {Text: "华东"}, "C2": {Text: "上海"}, "C3": {Text: "300", Numeric: true}}},
+		{Number: 3, Values: map[string]Value{"C1": {Text: "华东"}, "C2": {Text: "杭州"}, "C3": {Text: "100", Numeric: true}}},
+		{Number: 4, Values: map[string]Value{"C1": {Text: "华东"}, "C2": {Text: "苏州"}, "C3": {Text: "100", Numeric: true}}},
+		{Number: 5, Values: map[string]Value{"C1": {Text: "华北"}, "C2": {Text: "北京"}, "C3": {Text: "200", Numeric: true}}},
+		{Number: 6, Values: map[string]Value{"C1": {Text: "华北"}, "C2": {Text: "天津"}, "C3": {Text: "50", Numeric: true}}},
+	}
+	q := Query{
+		Source: "wb:bi",
+		Rows:   []string{"C1", "C2"},
+		Sort:   "label_asc",
+		Metrics: []Metric{
+			{Field: "C3", Aggregate: "sum", Comparison: "rank_parent"},
+			{Field: "C3", Aggregate: "sum", Comparison: "rank_parent_asc"},
+		},
+	}
+	r, err := Run(t.Context(), q, biSampleFields(), testScan(rows), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Label-sorted order: 华东/上海(300), 华东/杭州(100), 华东/苏州(100), 华北/北京(200), 华北/天津(50).
+	byKey := map[string]ResultRow{}
+	for _, row := range r.Rows {
+		byKey[row.Keys[0]+"/"+row.Keys[1]] = row
+	}
+	// Descending within parent: 华东 -> 上海=1, 杭州=2, 苏州=2; 华北 -> 北京=1, 天津=2.
+	assertComparison(t, byKey["华东/上海"].MetricTotals[0], "1")
+	assertComparison(t, byKey["华东/杭州"].MetricTotals[0], "2")
+	assertComparison(t, byKey["华东/苏州"].MetricTotals[0], "2")
+	assertComparison(t, byKey["华北/北京"].MetricTotals[0], "1")
+	assertComparison(t, byKey["华北/天津"].MetricTotals[0], "2")
+	// Ascending within parent: 华东 -> 杭州=1, 苏州=1, 上海=3; 华北 -> 天津=1, 北京=2.
+	assertComparison(t, byKey["华东/杭州"].MetricTotals[1], "1")
+	assertComparison(t, byKey["华东/苏州"].MetricTotals[1], "1")
+	assertComparison(t, byKey["华东/上海"].MetricTotals[1], "3")
+	assertComparison(t, byKey["华北/天津"].MetricTotals[1], "1")
+	assertComparison(t, byKey["华北/北京"].MetricTotals[1], "2")
+
+	// Workspace v8 persistence and downgrade rejection.
+	path := filepath.Join(t.TempDir(), "ws-v8.json")
+	ws := EmptyWorkspace()
+	ws.Reports = []Report{{ID: "r8", Name: "组内排名", Query: q, Updated: "2026-12-02T00:00:00Z"}}
+	if err := SaveWorkspace(path, ws); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadWorkspace(path)
+	if err != nil || loaded.Version != 8 {
+		t.Fatalf("expected v8 workspace, got %+v err=%v", loaded, err)
+	}
+	for _, badVer := range []int{1, 2, 3, 4, 5, 6, 7, 9} {
+		bad := loaded
+		bad.Version = badVer
+		if err := ValidateWorkspace(bad); err == nil {
+			t.Fatalf("v8 workspace accepted invalid version %d", badVer)
+		}
+	}
 }

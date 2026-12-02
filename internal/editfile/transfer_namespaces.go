@@ -19,7 +19,7 @@ type transferNamespaces struct {
 
 func (s *transferNamespaces) observe(e xmlEvent, el xml.StartElement) {
 	row := e.local() == "row" && e.parent() == "sheetData"
-	if len(e.stack) != 1 && !(len(e.stack) == 2 && e.local() == "sheetData") && !row {
+	if len(e.stack) != 1 && (len(e.stack) != 2 || e.local() != "sheetData") && !row {
 		return
 	}
 	var updated map[string]string

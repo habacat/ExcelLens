@@ -144,10 +144,14 @@ export function createChartPainter(
     ctx.stroke();
   };
 
-  const label = (row: Pick<AnalysisResultRow, 'keys'>): string =>
-    row.keys.length
-      ? row.keys.map((key) => (key === '' ? localize('ui.charts.blankValues') : key)).join(' / ')
-      : localize('ui.charts.total');
+  const label = (row: Pick<AnalysisResultRow, 'keys' | 'isOther' | 'otherCount'>): string =>
+    row.isOther
+      ? row.otherCount
+        ? localize('ui.pivotView.otherCategoryCount', { count: row.otherCount })
+        : localize('ui.pivotView.otherCategory')
+      : row.keys.length
+        ? row.keys.map((key) => (key === '' ? localize('ui.charts.blankValues') : key)).join(' / ')
+        : localize('ui.charts.total');
   const seriesLabel = (key: string): string =>
     key === ''
       ? result?.columnField || allSeries.length > 1

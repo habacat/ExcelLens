@@ -59,7 +59,7 @@ func lookupIndex(e *formulaEval, needle, vector FormulaValue, mode, direction in
 			equal = test(x)
 		}
 		if equal {
-			if best < 0 || compareEqual(bestValue, needle, test) == false || direction > 0 && i < best || direction < 0 && i > best {
+			if best < 0 || !compareEqual(bestValue, needle, test) || direction > 0 && i < best || direction < 0 && i > best {
 				best = i
 				bestValue = x
 			}

@@ -290,7 +290,7 @@ func (h *htmlTableReader) next() (htmlTableToken, error) {
 		return htmlTableToken{kind: 't', data: text.String()}, nil
 	}
 	peek, _ := h.r.Peek(3)
-	if len(peek) > 0 && !(peek[0] >= 'A' && peek[0] <= 'Z' || peek[0] >= 'a' && peek[0] <= 'z' || peek[0] == '/' || peek[0] == '!' || peek[0] == '?') {
+	if len(peek) > 0 && ((peek[0] < 'A' || peek[0] > 'Z') && (peek[0] < 'a' || peek[0] > 'z') && peek[0] != '/' && peek[0] != '!' && peek[0] != '?') {
 		return htmlTableToken{kind: 't', data: "<"}, nil
 	}
 	if string(peek) == "!--" {

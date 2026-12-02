@@ -104,12 +104,12 @@ func BenchmarkEngineLedger(b *testing.B) {
 					rows[0].Cells[3].Raw != "9007199254740993.125" {
 					b.Fatal("incorrect source row", rows, err)
 				}
-				idx.RowIndex.ReleaseMapping()
+				idx.ReleaseMapping()
 			}
 		})
 		if format == "csv" {
 			w, idx := engineOpenIndex(b, path)
-			b.Cleanup(idx.RowIndex.ReleaseMapping)
+			b.Cleanup(idx.ReleaseMapping)
 			b.Run("csv/search", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
@@ -160,13 +160,13 @@ func BenchmarkEngineXMLWorkflow(b *testing.B) {
 		if err != nil || len(rows) != 1 || len(rows[0].Cells) != 2 || rows[0].Cells[1].Ref != "C4096" || rows[0].Cells[1].Raw != "4096.125" {
 			b.Fatal("incorrect source value", rows, err)
 		}
-		idx.RowIndex.ReleaseMapping()
+		idx.ReleaseMapping()
 	}
 }
 
 func BenchmarkEngineDenseSearch(b *testing.B) {
 	w, idx := engineOpenIndex(b, engineLedger(b, "csv"))
-	defer idx.RowIndex.ReleaseMapping()
+	defer idx.ReleaseMapping()
 	b.ReportAllocs()
 	for b.Loop() {
 		n := 0
@@ -185,7 +185,7 @@ func BenchmarkEngineDenseSearch(b *testing.B) {
 
 func BenchmarkEngineLiteralSearch(b *testing.B) {
 	w, idx := engineOpenIndex(b, engineLedger(b, "csv"))
-	defer idx.RowIndex.ReleaseMapping()
+	defer idx.ReleaseMapping()
 	for _, test := range []struct{ label, needle, ref string }{
 		{"ID", "00016383", "A16384"}, {"Han", "审计", "E16384"},
 	} {

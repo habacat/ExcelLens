@@ -605,7 +605,7 @@ func sliceFormulaText(s string, start, count int64) string {
 	return s[first:end]
 }
 
-var formulaTextMask = regexp.MustCompile("^[#0,]+(?:\\.[0#]{1,20})?%?$")
+var formulaTextMask = regexp.MustCompile(`^[#0,]+(?:\.[0#]{1,20})?%?$`)
 
 func formatFormulaText(n *big.Rat, mask string) (string, error) {
 	if !formulaTextMask.MatchString(mask) {

@@ -44,7 +44,8 @@ func pivotToken(s string) (text string, n int, ok bool) {
 	}
 	for n < len(s) {
 		r, size := utf8.DecodeRuneInString(s[n:])
-		if !(unicode.IsLetter(r) || r == '_' || n > 0 && (unicode.IsDigit(r) || r == '.')) {
+		validRune := unicode.IsLetter(r) || r == '_' || (n > 0 && (unicode.IsDigit(r) || r == '.'))
+		if !validRune {
 			break
 		}
 		n += size

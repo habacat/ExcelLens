@@ -2,7 +2,6 @@ package workbook
 
 import (
 	"archive/zip"
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,14 +28,14 @@ func TestScanWorksheetOffsetsAndSharedFormula(t *testing.T) {
 	if dimension != "A1:C3" || maxRow != 2 || maxCol != 3 {
 		t.Fatalf("unexpected dimension: %q maxRow=%d maxCol=%d", dimension, maxRow, maxCol)
 	}
-	if got := string(anchors["7"].Formula); got != "A1&B1" {
+	if got := anchors["7"].Formula; got != "A1&B1" {
 		t.Fatalf("unexpected shared formula: %q", got)
 	}
 	for _, row := range rows {
 		if row.Start < 0 || row.End <= row.Start || row.End > int64(len(xmlData)) {
 			t.Fatalf("invalid row offset: %+v", row)
 		}
-		if !bytes.Contains([]byte(xmlData[row.Start:row.End]), []byte("<row")) {
+		if !strings.Contains(xmlData[row.Start:row.End], "<row") {
 			t.Fatalf("row offset does not point at row: %+v", row)
 		}
 	}

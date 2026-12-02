@@ -21,7 +21,7 @@ func ordinaryFormulaAttributes(el xml.StartElement) bool {
 		if a.Name == (xml.Name{Local: "ca"}) && ruleBool(a.Value) {
 			continue
 		}
-		if !nsDeclaration(a) && !(a.Name.Space == "" && a.Name.Local == "t" && a.Value == "normal") {
+		if !nsDeclaration(a) && (a.Name.Space != "" || a.Name.Local != "t" || a.Value != "normal") {
 			return false
 		}
 	}

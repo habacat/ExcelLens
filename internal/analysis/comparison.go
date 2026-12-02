@@ -38,6 +38,10 @@ func ComparisonLabel(metric Metric) string {
 		return axisPrefix + "升序排名"
 	case "dense_rank":
 		return axisPrefix + "密集排名"
+	case "rank_parent":
+		return "组内降序排名"
+	case "rank_parent_asc":
+		return "组内升序排名"
 	case "diff_prev":
 		return axisPrefix + "环比差值"
 	case "pct_change_prev":
@@ -90,7 +94,7 @@ func HasComparisons(q Query) bool {
 
 func isSeriesComparison(mode string) bool {
 	switch mode {
-	case "rank", "rank_asc", "dense_rank", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg":
+	case "rank", "rank_asc", "dense_rank", "rank_parent", "rank_parent_asc", "diff_prev", "pct_change_prev", "yoy_diff", "yoy_pct", "moving_avg":
 		return true
 	}
 	return false
@@ -99,7 +103,7 @@ func isSeriesComparison(mode string) bool {
 func ValidateComparisons(q Query) error {
 	for _, metric := range q.Metrics {
 		switch metric.Comparison {
-		case "", "percent_grand", "percent_row", "percent_column", "percent_parent":
+		case "", "percent_grand", "percent_row", "percent_column", "percent_parent", "rank_parent", "rank_parent_asc":
 			if metric.ComparisonAxis != "" {
 				return errors.New("只有累计、排名、同环比或移动平均指标可以指定行列方向")
 			}
@@ -317,7 +321,7 @@ func notApplicableCell(base Cell, metric Metric, memory *queryMemory) (Cell, err
 
 // Called once after deterministic raw-value sorting and before Top-N. The
 // complete per-level totals already come from this same source scan.
-func applyComparisons(ctx context.Context, q Query, result *Result, groups map[string]*metricGroup, colTotals map[string][]accumulator, grand []accumulator, plan metricPlan, distinctUsed *int, memory *queryMemory) error {
+func applyComparisons(ctx context.Context, q Query, result *Result, groups map[string]*metricGroup, otherGroup *metricGroup, colTotals map[string][]accumulator, grand []accumulator, plan metricPlan, distinctUsed *int, memory *queryMemory) error {
 	if !HasComparisons(q) {
 		return nil
 	}
@@ -339,6 +343,9 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				return err
 			}
 			row := &result.Rows[r]
+			if row.IsOther {
+				continue
+			}
 			pKey := groupKey(row.Keys[:len(row.Keys)-1])
 			grp := groups[groupKey(row.Keys)]
 			if grp == nil {
@@ -398,12 +405,15 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		}
 		row := &result.Rows[r]
 		group := groups[groupKey(row.Keys)]
+		if row.IsOther {
+			group = otherGroup
+		}
 		if err := mergeMetrics(ctx, prefix, group.total, rowNeeds, distinctUsed, memory); err != nil {
 			return err
 		}
 		across := columnPrefix()
 		pKey := ""
-		if len(row.Keys) >= 2 {
+		if !row.IsOther && len(row.Keys) >= 2 {
 			pKey = groupKey(row.Keys[:len(row.Keys)-1])
 		}
 		for j, key := range result.ColumnKeys {
@@ -415,6 +425,14 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			}
 			for m, metric := range metrics {
 				if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
+					continue
+				}
+				if row.IsOther && metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
+					cell, err := notApplicableCell(row.MetricValues[j][m], metric, memory)
+					if err != nil {
+						return err
+					}
+					row.MetricValues[j][m] = cell
 					continue
 				}
 				numerator := row.MetricValues[j][m]
@@ -461,6 +479,14 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		}
 		for m, metric := range metrics {
 			if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
+				continue
+			}
+			if row.IsOther && metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
+				cell, err := notApplicableCell(row.MetricTotals[m], metric, memory)
+				if err != nil {
+					return err
+				}
+				row.MetricTotals[m] = cell
 				continue
 			}
 			numerator := row.MetricTotals[m]
@@ -542,10 +568,17 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		}
 		result.MetricGrand[m] = cell
 	}
-	// Second pass: series/window comparisons (rank, diff_prev, pct_change_prev, yoy_*, moving_avg)
-	rowKeySlices := make([][]string, len(result.Rows))
+	// Second pass: series/window comparisons (rank, rank_parent, diff_prev, pct_change_prev, yoy_*, moving_avg)
+	rowKeySlices := make([][]string, 0, len(result.Rows))
+	nonOtherRows := make([]int, 0, len(result.Rows))
+	otherRows := make([]int, 0, 1)
 	for r := range result.Rows {
-		rowKeySlices[r] = result.Rows[r].Keys
+		if result.Rows[r].IsOther {
+			otherRows = append(otherRows, r)
+			continue
+		}
+		nonOtherRows = append(nonOtherRows, r)
+		rowKeySlices = append(rowKeySlices, result.Rows[r].Keys)
 	}
 	colKeySlices := make([][]string, len(result.ColumnKeys))
 	for j, k := range result.ColumnKeys {
@@ -582,12 +615,19 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			}
 		} else {
 			for j := range result.ColumnKeys {
-				series := make([]*Cell, len(result.Rows))
-				for r := range result.Rows {
-					series[r] = &result.Rows[r].MetricValues[j][m]
+				series := make([]*Cell, len(nonOtherRows))
+				for idx, r := range nonOtherRows {
+					series[idx] = &result.Rows[r].MetricValues[j][m]
 				}
 				if err := applySeriesComparison(ctx, series, rowKeySlices, metric, q.Precision, memory); err != nil {
 					return err
+				}
+				for _, r := range otherRows {
+					cell, err := notApplicableCell(result.Rows[r].MetricValues[j][m], metric, memory)
+					if err != nil {
+						return err
+					}
+					result.Rows[r].MetricValues[j][m] = cell
 				}
 				cell, err := notApplicableCell(result.MetricColumnTotals[j][m], metric, memory)
 				if err != nil {
@@ -595,12 +635,19 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				}
 				result.MetricColumnTotals[j][m] = cell
 			}
-			totSeries := make([]*Cell, len(result.Rows))
-			for r := range result.Rows {
-				totSeries[r] = &result.Rows[r].MetricTotals[m]
+			totSeries := make([]*Cell, len(nonOtherRows))
+			for idx, r := range nonOtherRows {
+				totSeries[idx] = &result.Rows[r].MetricTotals[m]
 			}
 			if err := applySeriesComparison(ctx, totSeries, rowKeySlices, metric, q.Precision, memory); err != nil {
 				return err
+			}
+			for _, r := range otherRows {
+				cell, err := notApplicableCell(result.Rows[r].MetricTotals[m], metric, memory)
+				if err != nil {
+					return err
+				}
+				result.Rows[r].MetricTotals[m] = cell
 			}
 		}
 		grandCell, err := notApplicableCell(result.MetricGrand[m], metric, memory)

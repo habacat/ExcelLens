@@ -61,7 +61,8 @@ func (a *App) prepareExportSelections(ctx context.Context, wb *workbook.Workbook
 			}
 		}
 		s := excelExport.Selection{Sheet: meta, Index: index, FirstRow: 1, LastRow: max(1, index.MaxRow), FirstCol: 1, LastCol: max(1, index.MaxCol)}
-		if req.Scope == "selection" {
+		switch req.Scope {
+		case "selection":
 			c1, r1, err := workbook.ParseCellRef(req.Start)
 			if err != nil {
 				return nil, err
@@ -73,7 +74,7 @@ func (a *App) prepareExportSelections(ctx context.Context, wb *workbook.Workbook
 			s.FirstRow, s.LastRow = min(r1, r2), max(r1, r2)
 			s.FirstCol, s.LastCol = min(c1, c2), max(c1, c2)
 			s.Compact = true
-		} else if req.Scope == "filtered" {
+		case "filtered":
 			if rows == nil || rows.snapshot.filter == nil {
 				return nil, i18n.Error("service.exportSelection.completeFilterExportLacksMatching")
 			}

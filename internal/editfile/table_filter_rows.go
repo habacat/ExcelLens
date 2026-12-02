@@ -142,7 +142,7 @@ func (m tableResize) filterVisibility(ctx context.Context, p *xlsxPackage, s ran
 			if shrinking && outside && m.table.Totals > 0 {
 				return errors.New("汇总行会穿过筛选隐藏的明细，请先清除该表筛选")
 			}
-			if !outside && !cleared[row] && !(removed && len(tests) == 0) {
+			if !outside && !cleared[row] && (!removed || len(tests) != 0) {
 				return nil
 			}
 			drop, err := removeXMLAttributes(s.data, e.from, e.to, "hidden")

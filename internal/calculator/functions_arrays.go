@@ -55,11 +55,12 @@ func (e *formulaEval) arrayResult(v FormulaValue) (Result, error) {
 		fields := make([]string, cols)
 		for col := 0; col < cols; col++ {
 			item := values[row*cols+col]
-			if item.Kind == "error" {
+			switch item.Kind {
+			case "error":
 				fields[col] = formulaErrorCode(item.Text)
-			} else if item.Kind == "blank" {
+			case "blank":
 				fields[col] = "0"
-			} else {
+			default:
 				fields[col], err = formulaText(item)
 				if err != nil {
 					return Result{}, err
@@ -566,7 +567,7 @@ func arrayFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 			return FormulaValue{}, err
 		}
 		byCol := b.rows == 1 && b.cols == a.cols
-		if !(b.cols == 1 && b.rows == a.rows) && !byCol {
+		if (b.cols != 1 || b.rows != a.rows) && !byCol {
 			return FormulaValue{}, errors.New("#VALUE! FILTER 条件尺寸不一致")
 		}
 		out := []FormulaValue{}

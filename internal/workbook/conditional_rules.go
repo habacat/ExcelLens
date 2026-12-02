@@ -468,7 +468,7 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 					index.notice = err.Error()
 				}
 			}
-			if a.Name.Space != "" || a.Name.Local != "sqref" && !(a.Name.Local == "pivot" && a.Value == "0") {
+			if a.Name.Space != "" || a.Name.Local != "sqref" && (a.Name.Local != "pivot" || a.Value != "0") {
 				group.notice = "条件格式适用对象含尚未支持的属性"
 			}
 		}

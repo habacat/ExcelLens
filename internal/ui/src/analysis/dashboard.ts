@@ -677,10 +677,18 @@ export class AnalysisDashboardController {
         item.style.textAlign = 'left';
         item.style.cursor = 'pointer';
         const label = document.createElement('span');
-        label.textContent = row.keys.join(' / ') || localize('ui.common.empty');
+        label.textContent = row.isOther
+          ? row.otherCount
+            ? localize('ui.pivotView.otherCategoryCount', { count: row.otherCount })
+            : localize('ui.pivotView.otherCategory')
+          : row.keys.join(' / ') || localize('ui.common.empty');
         const val = document.createElement('strong');
         val.textContent = formatAnalysisNumber(row.total) || row.total.display || '—';
-        item.onclick = (): void => this.handleCardInteraction(report, snapshot, row.keys, '');
+        if (row.isOther) {
+          item.style.cursor = 'default';
+        } else {
+          item.onclick = (): void => this.handleCardInteraction(report, snapshot, row.keys, '');
+        }
         item.append(label, val);
         grid.append(item);
       }
@@ -759,9 +767,14 @@ export class AnalysisDashboardController {
     sourceRows.forEach((origRow, rIdx) => {
       const projRow = projected.rows[rIdx] ?? origRow;
       const tr = document.createElement('tr');
-      tr.style.cursor = 'pointer';
+      if (projRow.isOther) tr.classList.add('is-other-row');
+      else tr.style.cursor = 'pointer';
       const tdKey = document.createElement('td');
-      tdKey.textContent = projRow.keys.join(' / ') || localize('ui.common.empty');
+      tdKey.textContent = projRow.isOther
+        ? projRow.otherCount
+          ? localize('ui.pivotView.otherCategoryCount', { count: projRow.otherCount })
+          : localize('ui.pivotView.otherCategory')
+        : projRow.keys.join(' / ') || localize('ui.common.empty');
       tr.append(tdKey);
 
       if (hasColumns) {
@@ -770,10 +783,12 @@ export class AnalysisDashboardController {
           td.className = 'analysis-number';
           const cell = projRow.values[j];
           td.textContent = cell ? (formatAnalysisNumber(cell) || cell.display || '') : '';
-          td.onclick = (e: MouseEvent): void => {
-            e.stopPropagation();
-            this.handleCardInteraction(report, snapshot, projRow.keys, colKey);
-          };
+          if (!projRow.isOther) {
+            td.onclick = (e: MouseEvent): void => {
+              e.stopPropagation();
+              this.handleCardInteraction(report, snapshot, projRow.keys, colKey);
+            };
+          }
           tr.append(td);
         });
         const tdTotal = document.createElement('td');
@@ -794,7 +809,9 @@ export class AnalysisDashboardController {
         tdTotal.textContent = formatAnalysisNumber(projRow.total) || projRow.total.display || '';
         tr.append(tdTotal);
       }
-      tr.onclick = (): void => this.handleCardInteraction(report, snapshot, projRow.keys, '');
+      if (!projRow.isOther) {
+        tr.onclick = (): void => this.handleCardInteraction(report, snapshot, projRow.keys, '');
+      }
       tbody.append(tr);
     });
     table.append(tbody);

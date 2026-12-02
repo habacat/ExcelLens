@@ -223,6 +223,8 @@ export type ComparisonMode =
   | 'rank'
   | 'rank_asc'
   | 'dense_rank'
+  | 'rank_parent'
+  | 'rank_parent_asc'
   | 'diff_prev'
   | 'pct_change_prev'
   | 'yoy_diff'
@@ -262,6 +264,7 @@ export interface AnalysisQuery {
   sortMetric?: number;
   columnSort?: AnalysisSortOrder;
   top?: number;
+  topOther?: boolean;
   precision?: number;
   chart?: string;
   chartMetric?: number;
@@ -304,6 +307,8 @@ export interface AnalysisResultRow {
   readonly metricValues?: readonly (readonly AnalysisCell[])[];
   readonly metricTotals?: readonly AnalysisCell[];
   readonly count: number;
+  readonly isOther?: boolean;
+  readonly otherCount?: number;
 }
 
 export interface TreeLevel {
@@ -554,6 +559,7 @@ export interface SnapshotDelta {
 
 export interface SnapshotComparisonRow {
   readonly keys: readonly string[];
+  readonly isOther?: boolean;
   readonly values: readonly SnapshotDelta[];
   readonly total: SnapshotDelta;
 }
@@ -614,6 +620,7 @@ export interface RecipeGroup {
   readonly metrics: readonly AnalysisMetric[];
   readonly sort: string;
   readonly top: number;
+  readonly topOther?: boolean;
   readonly precision: number;
   readonly chart: string;
   readonly chartMetric: number;

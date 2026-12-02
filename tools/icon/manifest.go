@@ -127,7 +127,7 @@ func verifyExecutable(path string, expected []byte) error {
 	}
 	directory := header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_RESOURCE]
 	if directory.VirtualAddress == 0 || directory.Size == 0 {
-		return errors.New("Windows executable has no resources")
+		return errors.New("executable has no Windows resources")
 	}
 	resources, err := readRVA(directory.VirtualAddress, directory.Size)
 	if err != nil {

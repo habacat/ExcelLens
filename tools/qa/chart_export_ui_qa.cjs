@@ -61,7 +61,7 @@ async function compare(p){return p.run(async()=>{
   await p.run(()=>{const n=document.querySelectorAll('#analysisMetricEditor .analysis-metric-row')[1],fields=n.querySelectorAll('select');fields[0].value='C4';fields[0].dispatchEvent(new Event('change',{bubbles:true}));});
   await choose(p,'analysisTop','0');await choose(p,'analysisSort','label_asc');const completed=await analyze(p);assert.equal(completed.result.rows.length,80);assert.equal(completed.result.columnKeys.length,14);await choose(p,'analysisChartMetric','1');
   const modes=await p.run(()=>Array.from(document.querySelector('#analysisChartSelect').options,o=>o.value));
-  assert.equal(new Set(modes).size,15);
+  assert.equal(new Set(modes).size,17);
   await p.click('#analysisChartLabelsToggle');
   await choose(p,'analysisChartRefMode','mean');
   for(const mode of modes){
@@ -74,7 +74,7 @@ async function compare(p){return p.run(async()=>{
     const pixels=await compare(p);assert(pixels.unionPixels>500,JSON.stringify(pixels));assert(pixels.differenceRatio<.35,mode+' '+JSON.stringify(pixels));assert(pixels.meanRGBError<3,mode+' '+JSON.stringify(pixels));report.matrix.push({mode,...pixels,scope:svg.json.chart.drawing});
     if(mode==='bar')await shot(p,'chart-export-desktop');await p.click('#chartExportClose');
   }
-  report.checks.push('all 15 analysis chart modes export real PNG and vector SVG through the UI; native image decode, strict native SVG DOM, bounded plot pixel comparison and full exact JSON with 80 accepted categories/14 series pass without an extra source query; real PNG/SVG/ZIP downloads land on disk with the declared filename and exactly match the accepted image/package bytes');
+  report.checks.push('all 17 analysis chart modes export real PNG and vector SVG through the UI; native image decode, strict native SVG DOM, bounded plot pixel comparison and full exact JSON with 80 accepted categories/14 series pass without an extra source query; real PNG/SVG/ZIP downloads land on disk with the declared filename and exactly match the accepted image/package bytes');
   await choose(p,'analysisChartSelect','bar');await openMain(p);await picture(p,'svg');const original=await p.evaluate('document.getElementById("chartExportDownload").href');await choose(p,'chartExportType','png');await p.run(()=>window.chartQA.fail=true);await p.click('#chartExportBuild');await p.wait('document.getElementById("chartExportStatus").textContent.includes("模拟图片编码失败")');assert.equal(await p.evaluate('document.getElementById("chartExportDownload").href'),original);
   await choose(p,'chartExportType','png');await p.run(()=>window.chartQA.holdEncoder=true);await p.click('#chartExportBuild');await p.wait('window.chartQA.held.length===1');const encodedCalls=await p.evaluate('window.chartQA.rasterCalls');await p.click('#chartExportCancel');await p.click('#chartExportBuild');await pause(80);assert.equal(await p.evaluate('window.chartQA.rasterCalls'),encodedCalls);await p.run(()=>window.chartQA.held.shift()());await p.wait(built);assert.equal(await p.evaluate('window.chartQA.rasterCalls'),encodedCalls+1);await packageFile(p,'cancel-retry-png');
   await p.call('Emulation.setDeviceMetricsOverride',{width:420,height:860,deviceScaleFactor:1,mobile:false});await shot(p,'chart-export-420');assert.equal(await reachableControls(p),true);

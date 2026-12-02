@@ -82,6 +82,7 @@ type Query struct {
 	SortMetric       int                `json:"sortMetric,omitempty"`
 	ColumnSort       string             `json:"columnSort,omitempty"`
 	Top              int                `json:"top,omitempty"`
+	TopOther         bool               `json:"topOther,omitempty"`
 	Precision        int                `json:"precision,omitempty"`
 	Chart            string             `json:"chart,omitempty"`
 	ChartMetric      int                `json:"chartMetric,omitempty"`
@@ -100,6 +101,8 @@ type ResultRow struct {
 	MetricValues [][]Cell `json:"metricValues,omitempty"`
 	MetricTotals []Cell   `json:"metricTotals,omitempty"`
 	Count        int64    `json:"count"`
+	IsOther      bool     `json:"isOther,omitempty"`
+	OtherCount   int      `json:"otherCount,omitempty"`
 }
 type Result struct {
 	RowFields            []string    `json:"rowFields"`
@@ -178,6 +181,9 @@ func Validate(q Query, fields []Field) error {
 	}
 	if q.Top < 0 || q.Top > 1000 || q.Precision < 0 || q.Precision > 10 {
 		return fmt.Errorf("显示参数无效")
+	}
+	if q.TopOther && (q.Top <= 0 || q.Layout == "tree") {
+		return fmt.Errorf("合并「其他」仅适用于非层级模式的 TopN 查询")
 	}
 	switch q.FilterLogic {
 	case "", "and", "or":
@@ -347,6 +353,22 @@ func QueryUsesV7(q Query) bool {
 	for _, t := range q.Transforms {
 		switch t.Op {
 		case "quarter", "week", "day", "weekday", "hour", "split", "substr", "coalesce", "bucket", "expr":
+			return true
+		}
+	}
+	return false
+}
+
+// QueryUsesV8 identifies analytics features introduced in workspace format v8
+// (Top-N "Other" rollup and within-parent ranking) so older versions never
+// silently drop them on load.
+func QueryUsesV8(q Query) bool {
+	if q.TopOther {
+		return true
+	}
+	for _, m := range queryMetrics(q) {
+		switch m.Comparison {
+		case "rank_parent", "rank_parent_asc":
 			return true
 		}
 	}

@@ -55,6 +55,7 @@ import {
 } from './dashboard.ts';
 import { AnalysisDrafts, type AnalysisDraftRecord } from './drafts.ts';
 import { WorkspaceQueryControls } from './workspace-query-controls.ts';
+import { renderFieldProfileCard } from './workspace-profile.ts';
 import { AnalysisIssues } from './issues.ts';
 import {
   AnalysisPivotView,
@@ -789,6 +790,7 @@ export class AnalysisWorkspace {
       sortMetric: 0,
       columnSort: '',
       top: 30,
+      topOther: false,
       precision: 2,
       chart: 'bar',
       chartMetric: 0,
@@ -1362,75 +1364,23 @@ export class AnalysisWorkspace {
         decodeAnalysisProfileResponse,
       );
       if (!current()) return;
-      host.replaceChildren();
-      const head = document.createElement('div');
-      head.className = 'analysis-profile-head';
-      const title = document.createElement('strong');
-      title.textContent = field.name;
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.textContent = '×';
-      closeBtn.title = localize('ui.workspace.collapseFieldStatistics');
-      closeBtn.setAttribute('aria-label', localize('ui.workspace.collapseFieldStatistics'));
-      closeBtn.onclick = (): void => {
-        controller.abort();
-        host.hidden = true;
-      };
-      head.append(title, closeBtn);
-      host.append(head);
-
       const canCluster =
         !this.state.query?.composition &&
         (this.state.source.startsWith('scratch:') ||
           Boolean(this.formats.sources[this.state.sourceFormat]?.textClustering));
-      if (canCluster) {
-        const candidates = document.createElement('button');
-        candidates.type = 'button';
-        candidates.className = 'analysis-quiet-button';
-        candidates.textContent = localize('ui.workspace.suspectedDuplication');
-        candidates.dataset.clusterField = field.id;
-        candidates.addEventListener('click', () => {
+      renderFieldProfileCard({
+        host,
+        field,
+        info,
+        canCluster,
+        onClose: () => {
+          controller.abort();
+          host.hidden = true;
+        },
+        onCluster: () => {
           if (current()) this.clusters.open(field);
-        });
-        host.append(candidates);
-      }
-
-      const stats = document.createElement('div');
-      stats.className = 'analysis-profile-stat';
-      const profilePairs: readonly (readonly [string, number])[] = [
-        [localize('ui.workspace.totalLines'), info.rows],
-        [localize('ui.workspace.nullValues'), info.empty],
-        [localize('ui.workspace.uniqueValue', { detail: info.uniqueTruncated ? localize('ui.workspace.atLeast') : '' }), info.unique],
-        [localize('ui.common.numericalValues'), info.numeric],
-      ];
-      for (const [label, value] of profilePairs) {
-        const box = document.createElement('div');
-        const top = document.createElement('strong');
-        const bot = document.createElement('div');
-        top.textContent = formatCountNumber(value);
-        bot.textContent = label;
-        box.append(top, bot);
-        stats.append(box);
-      }
-      host.append(stats);
-      if (info.minNumber !== '' && info.maxNumber !== '') {
-        const range = document.createElement('p');
-        range.className = 'analysis-profile-range';
-        range.textContent = localize('ui.workspace.valueRange', { minNumber: info.minNumber, maxNumber: info.maxNumber });
-        host.append(range);
-      }
-      const caption = document.createElement('p');
-      caption.className = 'analysis-profile-range';
-      caption.textContent = localize('ui.workspace.commonValuesClickUseAs');
-      host.append(caption);
-      for (const item of info.frequent) {
-        const row = document.createElement('div');
-        row.className = 'analysis-profile-item';
-        const select = document.createElement('button');
-        select.type = 'button';
-        select.textContent = item.value || localize('ui.common.empty');
-        select.title = item.value;
-        select.onclick = (): void => {
+        },
+        onAddFilterValue: (value) => {
           if (!current() || !this.state.query) return;
           if (this.state.query.filters.length >= 8) {
             this.toast(localize('ui.workspace.maximumFilteringConditions'), 'warning');
@@ -1438,23 +1388,14 @@ export class AnalysisWorkspace {
           }
           this.state.query.filters.push({
             field: field.id,
-            op: item.value === '' ? 'blank' : 'eq',
-            value: item.value,
+            op: value === '' ? 'blank' : 'eq',
+            value,
           });
           this.queryEditor.renderRules();
           this.queryControls.changed();
           this.toast(localize('ui.workspace.filtersAdded', { name: field.name }), 'success');
-        };
-        const count = document.createElement('span');
-        count.textContent = formatCountNumber(item.count);
-        row.append(select, count);
-        host.append(row);
-      }
-      if (info.missingFormulaCaches) {
-        const warning = document.createElement('p');
-        warning.textContent = localize('ui.workspace.formulasLackCachedValues', { formatCountNumber: formatCountNumber(info.missingFormulaCaches) });
-        host.append(warning);
-      }
+        },
+      });
     } catch (err: unknown) {
       if (current() && !isAbortError(err)) {
         const msg = errorMessage(err);

@@ -219,7 +219,7 @@ func (c pivotCube) lines(ctx context.Context, root *pivotNode, axis []int, rows,
 	if err := visit(root); err != nil {
 		return nil, err
 	}
-	if grand && !(len(axis) == 1 && valuesDepth == 0) {
+	if grand && (len(axis) != 1 || valuesDepth != 0) {
 		appendLine(root, "grand", true)
 	}
 	return lines, nil

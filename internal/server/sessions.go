@@ -33,7 +33,7 @@ func validSessionID(id string) bool {
 		return false
 	}
 	for _, c := range id {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && c != '-' && c != '_' {
 			return false
 		}
 	}
@@ -169,7 +169,7 @@ func (s *browserSession) retained(now time.Time) bool {
 func (a *App) pageCountLocked(now time.Time) int {
 	count := 0
 	for _, s := range a.sessions {
-		if s.saved == nil && !(s.lease.Idle(now) && s.retained(now)) {
+		if s.saved == nil && (!s.lease.Idle(now) || !s.retained(now)) {
 			count++
 		}
 	}

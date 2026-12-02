@@ -221,7 +221,8 @@ func TestMultipleTabsSameWorkbookAnalysisRevisionIsAtomic(t *testing.T) {
 		}(i, sid)
 	}
 	wg.Wait()
-	if !((results[0] == 200 && results[1] == 409) || (results[1] == 200 && results[0] == 409)) {
+	oneWon := (results[0] == 200 && results[1] == 409) || (results[1] == 200 && results[0] == 409)
+	if !oneWon {
 		t.Fatalf("concurrent edits overwrote one another: %v", results)
 	}
 	cell := sessionCall(t, root, sid2, "GET", "/api/analysis/sheet?id="+sheet.ID, "")

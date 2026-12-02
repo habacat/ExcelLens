@@ -123,7 +123,7 @@ func formatTemplate(tmpl string, values Args) string {
 			if j < len(tmpl) && tmpl[j] == '}' {
 				if value, ok := values[tmpl[i+1:j]]; ok {
 					out.WriteString(tmpl[pos:i])
-					out.WriteString(fmt.Sprint(value))
+					fmt.Fprint(&out, value)
 					pos = j + 1
 					i = pos
 					continue

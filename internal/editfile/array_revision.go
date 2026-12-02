@@ -60,7 +60,7 @@ func (b *CalculationBook) ArrayChange(ctx context.Context, doc *editdoc.Document
 					tag = sourceFormulaTag{kind: "array", dynamic: true, area: anchorRect(c.Address)}
 				}
 				if t, _ := b.source.layout.tableAt(c.Address); t != nil && tag.dynamic {
-					return nil, fmt.Errorf("Excel 表格内不能输入溢出数组，请选择表格外的单元格")
+					return nil, fmt.Errorf("当前 Excel 表格内不能输入溢出数组，请选择表格外的单元格")
 				}
 				explicit[c.Address] = tag
 				next.Raw = form.ArrayStorageFormula()

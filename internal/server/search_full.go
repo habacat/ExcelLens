@@ -131,7 +131,7 @@ func (a *App) handleSearchResults(w http.ResponseWriter, r *http.Request) {
 	j.mu.RUnlock()
 	download := r.URL.Path == "/api/search/export"
 	if download && !tokensEqual(q.Get("ticket"), ticket) {
-		http.Error(w, "Forbidden", 403)
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 	if !ready || set == nil {

@@ -197,7 +197,8 @@ func TestNamedViewConcurrentPagesUseOneFileRevision(t *testing.T) {
 		}(i)
 	}
 	group.Wait()
-	if !((codes[0] == 200 && codes[1] == 409) || (codes[1] == 200 && codes[0] == 409)) {
+	oneWon := (codes[0] == 200 && codes[1] == 409) || (codes[1] == 200 && codes[0] == 409)
+	if !oneWon {
 		t.Fatal("two concurrent stale writers both committed", codes)
 	}
 	store := namedViewCatalog(t, a)

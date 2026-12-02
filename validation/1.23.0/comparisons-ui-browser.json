@@ -1,0 +1,25 @@
+{
+  "version": "1.23.0",
+  "result": "PASS",
+  "checks": [
+    "actual per-metric controls produce six independent exact comparisons on the captured visible source; native text/cache warnings and leading-zero labels persist; changing the builder does not relabel the completed table or saved query; workspace v4 backup/restore preserves all modes and axes",
+    "Top-N leaves whole-scope denominators unchanged; saved report reopens all metric choices; actual CSV and 19-column XLSX use exact ratios/states, and the real XLSX adapter reopens 0.12 as a numeric cell displayed as 12.00%",
+    "real tree expansion recomputes parent-range ratios, aligns column keys and keeps the exact child fractions; source drill still selects the current group; cancelled held starts cannot overwrite an immediate retry",
+    "version-3 analysis plan captures, previews and replays cumulative ratios through actual controls; 420px comparison controls fit their panel; cancelling numeric totals yield explicit zero-denominator states rather than 0%"
+  ],
+  "errors": [],
+  "screenshots": [
+    "validation/1.23.0/private/analysis-comparisons-ui/comparison-flat.png",
+    "validation/1.23.0/private/analysis-comparisons-ui/comparison-tree.png",
+    "validation/1.23.0/private/analysis-comparisons-ui/comparison-420.png",
+    "validation/1.23.0/private/analysis-comparisons-ui/comparison-controls-420.png"
+  ],
+  "desktopManualAcceptance": false,
+  "officeWpsAcceptance": false,
+  "assetSHA256": {
+    "app.js": "2604c8404fc613d740fe7953099d3e02b452367793a300aee5eb3cd8153952bd",
+    "analytics.css": "de877d6b4e27f8e29f65568e434e982d5799e6ff5172994029dbac813fa7d039"
+  },
+  "sourceSHA256": "271e9f6211e1a7a1ed7f7d63185133801433d234622e820135c9cc7854ec82bc",
+  "sourceUnchanged": true
+}

@@ -269,7 +269,7 @@ func (v selectionRowView) plan(row1, row2, visual1, visual2 int) (selectionRowPl
 		default:
 			lo, hi = min(visual1, visual2), max(visual1, visual2)
 		}
-		if !(pinned1 && pinned2) && (lo < 1 || hi < lo || hi > v.count()) {
+		if (!pinned1 || !pinned2) && (lo < 1 || hi < lo || hi > v.count()) {
 			return empty, i18n.Error("service.selectionRows.selectionFilterViewBecomeInvalid")
 		}
 	}

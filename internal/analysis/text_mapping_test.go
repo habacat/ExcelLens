@@ -91,7 +91,7 @@ func TestTextMappingWorkspaceVersionFiveRejectsDowngradesAndPreservesOldFile(t *
 	if err != nil || loaded.Version != 5 || !reflect.DeepEqual(loaded.Reports[0].Query.Transforms, q.Transforms) || ValidateWorkspace(loaded) != nil {
 		t.Fatal(loaded, err)
 	}
-	for _, version := range []int{1, 2, 3, 4, 8} {
+	for _, version := range []int{1, 2, 3, 4, 9} {
 		bad := loaded
 		bad.Version = version
 		data, _ := json.Marshal(bad)

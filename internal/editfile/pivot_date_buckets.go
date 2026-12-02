@@ -158,7 +158,7 @@ func (g pivotDateLevel) buckets(minimum, maximum string, english bool) (dateBuck
 	}
 	b.values = append(b.values, pivotValue{"s", ">" + nativeDateLabel(b.end, english)})
 	// Preserve the producing Excel locale for existing calendar captions.
-	if len(g.old) == len(b.values) && (b.Unit != "years" && !(b.Unit == "days" && b.Interval > 1) || b.Start == g.rule.Start && b.End == g.rule.End) {
+	if len(g.old) == len(b.values) && (b.Unit != "years" && (b.Unit != "days" || b.Interval <= 1) || b.Start == g.rule.Start && b.End == g.rule.End) {
 		for i := 1; i < len(b.values)-1; i++ {
 			b.values[i].raw = g.old[i].V
 		}

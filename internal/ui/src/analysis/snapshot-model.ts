@@ -170,7 +170,7 @@ function assertSnapshot(
     ) {
       failInvalid();
     }
-    const k = JSON.stringify(row.keys);
+    const k = `${row.isOther === true ? 'O:' : 'R:'}${JSON.stringify(row.keys)}`;
     if (keys.has(k)) failInvalid();
     keys.add(k);
     for (const v of row.values) validateCell(v);

@@ -62,7 +62,7 @@ func AssembleResume(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 		if _, err := io.Copy(file, NewPartReader(source)); err != nil {
 			return err
 		}
-		var styles io.Writer = io.Discard
+		var styles = io.Discard
 		if count == len(selections)-1 {
 			styles, err = zw.Create("xl/styles.xml")
 			if err != nil {

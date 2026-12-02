@@ -146,7 +146,7 @@ func scanPrintGeometryXML(ctx context.Context, input io.Reader, total int64, b *
 			b.index.columns.defaultSpec = id
 			return nil
 		}
-		if depth != 3 || !(kind == "sheetData" && name == "row" || kind == "cols" && name == "col") {
+		if depth != 3 || ((kind != "sheetData" || name != "row") && (kind != "cols" || name != "col")) {
 			return nil
 		}
 		node, err := printSettingsHeader([][]byte{root, container}, tag)

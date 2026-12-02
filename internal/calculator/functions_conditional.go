@@ -151,7 +151,7 @@ func conditionalFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 		}
 		count := int64(rows * cols)
 		err = visitSparse(e, v, func(_ int, x FormulaValue) error {
-			if x.Kind != "blank" && !(x.Kind == "text" && x.Text == "") {
+			if x.Kind != "blank" && (x.Kind != "text" || x.Text != "") {
 				count--
 			}
 			return nil

@@ -33,17 +33,19 @@ func relativeDateBounds(kind string, today time.Time) (time.Time, time.Time, boo
 	months, days := 0, 0
 	switch kind {
 	case "yesterday", "today", "tomorrow":
-		if kind == "yesterday" {
+		switch kind {
+		case "yesterday":
 			start = day.AddDate(0, 0, -1)
-		} else if kind == "tomorrow" {
+		case "tomorrow":
 			start = day.AddDate(0, 0, 1)
 		}
 		days = 1
 	case "lastWeek", "thisWeek", "nextWeek":
 		start = day.AddDate(0, 0, -int(day.Weekday()))
-		if kind == "lastWeek" {
+		switch kind {
+		case "lastWeek":
 			start = start.AddDate(0, 0, -7)
-		} else if kind == "nextWeek" {
+		case "nextWeek":
 			start = start.AddDate(0, 0, 7)
 		}
 		days = 7

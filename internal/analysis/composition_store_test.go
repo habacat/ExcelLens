@@ -32,7 +32,7 @@ func TestCompositionReportsRequireWorkspaceSixAndPreserveDescriptor(t *testing.T
 	if err := ValidateWorkspace(loaded); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []int{1, 2, 3, 4, 5, 8} {
+	for _, version := range []int{1, 2, 3, 4, 5, 9} {
 		bad := loaded
 		bad.Version = version
 		data, _ := json.Marshal(bad)

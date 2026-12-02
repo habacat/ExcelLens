@@ -488,11 +488,12 @@ func (a *App) handleExportFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		cmd = exec.Command("explorer.exe", dir)
-	} else if runtime.GOOS == "darwin" {
+	case "darwin":
 		cmd = exec.Command("open", dir)
-	} else {
+	default:
 		cmd = exec.Command("xdg-open", dir)
 	}
 	if err := cmd.Start(); err != nil {

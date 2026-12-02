@@ -29,7 +29,7 @@ func TestTSVLedgerCrossesExcelRowLimit(t *testing.T) {
 	const dataRows = 1048581
 	for i := 1; i <= dataRows; i++ {
 		if i == dataRows {
-			_, err = bw.WriteString(fmt.Sprintf("%012d\t1234567890.123456\tEND_OF_LONG_LEDGER\n", i))
+			_, err = fmt.Fprintf(bw, "%012d\t1234567890.123456\tEND_OF_LONG_LEDGER\n", i)
 		} else {
 			_, err = bw.WriteString("000000001234\t1.23\t普通凭证\n")
 		}

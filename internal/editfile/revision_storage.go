@@ -12,7 +12,7 @@ import (
 	"excellens/internal/formats"
 )
 
-var revisionFilename = regexp.MustCompile("^r[1-9][0-9]*\\.(xlsx|xlsm)$")
+var revisionFilename = regexp.MustCompile(`^r[1-9][0-9]*\.(xlsx|xlsm)$`)
 
 func reserveRevision(ctx context.Context, doc *editdoc.Document, dir, next string) error {
 	entries, err := os.ReadDir(dir)

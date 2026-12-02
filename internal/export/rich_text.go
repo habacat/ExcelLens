@@ -175,9 +175,10 @@ func htmlCellStyle(v workbook.VisualStyle, valueColor string, rich bool) string 
 	case "left", "center", "right", "justify":
 		fmt.Fprintf(&b, "text-align:%s;", v.Horizontal)
 	}
-	if v.Vertical == "top" || v.Vertical == "bottom" {
+	switch v.Vertical {
+	case "top", "bottom":
 		fmt.Fprintf(&b, "vertical-align:%s;", v.Vertical)
-	} else if v.Vertical == "center" {
+	case "center":
 		b.WriteString("vertical-align:middle;")
 	}
 	if v.Wrap {

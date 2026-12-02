@@ -299,15 +299,16 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 				}
 				kind := ""
 				cache := c.Raw
-				if c.Type == "e" {
+				switch c.Type {
+				case "e":
 					kind = ` t="e"`
-				} else if c.Type == "b" {
+				case "b":
 					kind = ` t="b"`
 					cache = "0"
 					if strings.EqualFold(c.Raw, "TRUE") || c.Raw == "1" {
 						cache = "1"
 					}
-				} else if c.Type == "str" || c.Type == "s" || c.Type == "inlineStr" {
+				case "str", "s", "inlineStr":
 					kind = ` t="str"`
 				}
 				if _, err := fmt.Fprintf(out, `<c r="%s"%s%s><f%s>%s</f>`, ref, style, kind, formulaAttrs, xmlText(f)); err != nil {

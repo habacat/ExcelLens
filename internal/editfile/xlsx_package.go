@@ -226,7 +226,12 @@ func (p *xlsxPackage) types(ctx context.Context) error {
 		switch e.local() {
 		case "Default":
 			ext := attribute(el, "", "Extension")
-			if defs[ext] != "" || ext != "rels" && ext != "xml" && !(ext == "png" && mime == "image/png") && !((ext == "jpg" || ext == "jpeg") && mime == "image/jpeg") && !(ext == "vml" && mime == vmlMIME) && !(ext == "bin" && (mime == printerMIME || mime == vbaMIME)) {
+			validDefault := ext == "rels" || ext == "xml" ||
+				(ext == "png" && mime == "image/png") ||
+				((ext == "jpg" || ext == "jpeg") && mime == "image/jpeg") ||
+				(ext == "vml" && mime == vmlMIME) ||
+				(ext == "bin" && (mime == printerMIME || mime == vbaMIME))
+			if defs[ext] != "" || !validDefault {
 				return ErrXLSX
 			}
 			defs[ext] = mime

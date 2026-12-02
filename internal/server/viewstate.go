@@ -116,9 +116,10 @@ func (a *App) handleView(w http.ResponseWriter, r *http.Request) {
 	}
 	var sheet string
 	var requested freezeSettings
-	if r.Method == http.MethodGet {
+	switch r.Method {
+	case http.MethodGet:
 		sheet = r.URL.Query().Get("sheet")
-	} else if r.Method == http.MethodPost {
+	case http.MethodPost:
 		var input struct {
 			Sheet string `json:"sheet"`
 			Rows  int    `json:"rows"`
@@ -134,7 +135,7 @@ func (a *App) handleView(w http.ResponseWriter, r *http.Request) {
 			writeMessage(w, http.StatusBadRequest, "service.viewstate.maximumNumberFrozenRowsMaximum")
 			return
 		}
-	} else {
+	default:
 		methodNotAllowed(w)
 		return
 	}

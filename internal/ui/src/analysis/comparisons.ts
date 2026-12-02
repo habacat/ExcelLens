@@ -22,6 +22,8 @@ export const COMPARISON_MODES: readonly (readonly [ComparisonMode, string])[] = 
   ['rank', localize('ui.comparisons.rank')] as const,
   ['rank_asc', localize('ui.comparisons.rankAsc')] as const,
   ['dense_rank', localize('ui.comparisons.denseRank')] as const,
+  ['rank_parent', localize('ui.comparisons.rankParent')] as const,
+  ['rank_parent_asc', localize('ui.comparisons.rankParentAsc')] as const,
   ['diff_prev', localize('ui.comparisons.diffPrev')] as const,
   ['pct_change_prev', localize('ui.comparisons.pctChangePrev')] as const,
   ['yoy_diff', localize('ui.comparisons.yoyDiff')] as const,

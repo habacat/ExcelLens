@@ -215,11 +215,12 @@ func sheetSelectionPatches(ctx context.Context, source io.Reader, index int, act
 		}
 	}
 	if nodes != "" {
-		if group.to == 0 {
+		switch group.to {
+		case 0:
 			ps = append(ps, xmlPatch{insert, insert, `<sheetViews xmlns="` + mainNS + `">` + nodes + "</sheetViews>"})
-		} else if group.to == groupEnd.to {
+		case groupEnd.to:
 			ps = append(ps, xmlPatch{group.to - 2, group.to, ">" + nodes + closingTag(prefix.Bytes()[group.from:group.to])})
-		} else {
+		default:
 			ps = append(ps, xmlPatch{groupEnd.from, groupEnd.from, nodes})
 		}
 	}

@@ -67,9 +67,10 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 				return nil, e
 			}
 			state := ""
-			if data[4]&3 == 1 {
+			switch data[4] & 3 {
+			case 1:
 				state = "hidden"
-			} else if data[4]&3 == 2 {
+			case 2:
 				state = "veryHidden"
 			}
 			g.sheets = append(g.sheets, xlsSheet{name: name, offset: int64(xlsUint32(data, 0)), state: state})
@@ -185,7 +186,7 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 		v.BorderBottom = biffBorder(int((border1>>12)&15), uint16((border2>>7)&0x7f), customPalette)
 		pattern := int((border2 >> 26) & 63)
 		if pattern != 0 {
-			v.Background = biffPaletteColor(uint16(xlsUint16(xf, 18)&0x7f), customPalette)
+			v.Background = biffPaletteColor(xlsUint16(xf, 18)&0x7f, customPalette)
 		}
 		v.NumFmtID = int(xlsUint16(xf, 2))
 		g.visual = append(g.visual, v)

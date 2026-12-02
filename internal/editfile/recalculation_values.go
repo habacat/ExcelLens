@@ -336,7 +336,7 @@ func (s *calcRevision) rangeValue(r calculator.WorksheetReference, failure func(
 			return nil
 		})
 		if total.Sum.SetFloat64(sum) == nil && total.Fault == nil {
-			total.Fault = errors.New("#NUM!")
+			total.Fault = calculator.ErrExcelNum
 		}
 		if err == nil && (rows > 1 || cols > 1) && len(s.aggregates) < 4096 {
 			if s.aggregates == nil {
@@ -359,7 +359,7 @@ func (s *calcRevision) rangeValue(r calculator.WorksheetReference, failure func(
 				}
 			}
 			if !dynamic {
-				return calculator.RangeValue{}, errors.New("#REF!")
+				return calculator.RangeValue{}, calculator.ErrExcelRef
 			}
 			ref := calculator.WorksheetReference{Sheet: r.Sheet, Top: area.firstRow, Left: area.firstCol, Bottom: area.lastRow, Right: area.lastCol}
 			return s.rangeValue(ref, failure), nil

@@ -72,7 +72,7 @@ func (e *formulaEval) worksheetSubtotal(n *formulaNode) (FormulaValue, error) {
 	}
 	number, _ := v.Float64()
 	if number < 1 || number >= 112 {
-		return FormulaValue{}, errors.New("#VALUE!")
+		return FormulaValue{}, ErrExcelValue
 	}
 	fn := int(number) // Excel truncates a fractional function number.
 	hidden := fn > 100
@@ -80,7 +80,7 @@ func (e *formulaEval) worksheetSubtotal(n *formulaNode) (FormulaValue, error) {
 		fn -= 100
 	}
 	if fn < 1 || fn > 11 {
-		return FormulaValue{}, errors.New("#VALUE!")
+		return FormulaValue{}, ErrExcelValue
 	}
 	var count, nonempty int
 	var sum, least, most, mean, m2 float64
@@ -90,7 +90,7 @@ func (e *formulaEval) worksheetSubtotal(n *formulaNode) (FormulaValue, error) {
 			if arg.kind == "value" && arg.value.Kind == "error" {
 				return arg.value, nil
 			}
-			return FormulaValue{}, errors.New("#VALUE!")
+			return FormulaValue{}, ErrExcelValue
 		}
 		r, err := e.get(arg.ref)
 		if err != nil {
@@ -132,7 +132,7 @@ func (e *formulaEval) worksheetSubtotal(n *formulaNode) (FormulaValue, error) {
 	switch fn {
 	case 1:
 		if count == 0 {
-			return FormulaValue{}, errors.New("#DIV/0!")
+			return FormulaValue{}, ErrExcelDiv0
 		}
 		result = sum / float64(count)
 	case 2:
@@ -155,7 +155,7 @@ func (e *formulaEval) worksheetSubtotal(n *formulaNode) (FormulaValue, error) {
 			divisor--
 		}
 		if divisor <= 0 {
-			return FormulaValue{}, errors.New("#DIV/0!")
+			return FormulaValue{}, ErrExcelDiv0
 		}
 		result = m2 / float64(divisor)
 		if fn == 7 || fn == 8 {

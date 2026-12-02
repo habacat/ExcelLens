@@ -24,9 +24,10 @@ func (w *Workbook) resolveCell(c xmlCell, col int, anchors map[string]SharedForm
 	case "inlineStr":
 		raw = c.Inline
 	case "b":
-		if c.Value == "1" {
+		switch c.Value {
+		case "1":
 			raw = "TRUE"
-		} else if c.Value == "0" {
+		case "0":
 			raw = "FALSE"
 		}
 	}

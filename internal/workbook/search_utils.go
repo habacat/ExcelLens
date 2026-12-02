@@ -55,7 +55,7 @@ func newSearchTextQuery(lower string) searchTextQuery {
 
 func literalSearchRune(r rune) bool {
 	if r < 128 {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
 	}
 	return r >= 0x4e00 && r <= 0x9fff
 }

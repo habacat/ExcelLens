@@ -4,15 +4,11 @@
  */
 import { joinClauses, t as localize } from '../core/i18n.ts';
 import type {
-  AnalysisAggregateKind,
   AnalysisCell,
   AnalysisField,
-  AnalysisFilter,
   AnalysisMetric,
-  AnalysisQuery,
   AnalysisResult,
   AnalysisSortOrder,
-  AnalysisTransform,
   AnalysisWorkspaceResponse,
   DrillRow,
 } from '../contracts/analysis.ts';
@@ -39,9 +35,21 @@ import {
   type ChartRenderOptions,
   type ChartResultLike,
 } from './charts.ts';
-import { comparisonLabel, comparisonScope, comparisonTitle } from './comparisons.ts';
+import { comparisonScope, comparisonTitle } from './comparisons.ts';
 import type { AnalysisIssues } from './issues.ts';
 import { formatAnalysisNumber } from './numbers.ts';
+import {
+  AGGREGATIONS,
+  effectiveMetrics,
+  formatCountNumber,
+  metricLabel,
+  queryScopeCaption,
+  restoreReportQuery,
+  type EditableAnalysisQuery,
+  type PivotAlertOp,
+  type PivotConditionalStyle,
+  type RestorableAnalysisQuery,
+} from './pivot-query.ts';
 import {
   metricCell,
   projectChartResult,
@@ -49,53 +57,20 @@ import {
   type WorkspaceAnalysisQuery,
 } from './results.ts';
 import type { SnapshotsController } from './snapshots.ts';
-import { sourceScopeCaption } from './sources.ts';
 import type { AnalysisTree, AnalysisTreeRenderer } from './tree.ts';
 import { decodeDrillResult } from '../core/http-decoders.generated.ts';
 
-export const AGGREGATIONS: readonly (readonly [AnalysisAggregateKind, string])[] = Object.freeze([
-  ['sum', localize('ui.common.sum')] as const,
-  ['count', localize('ui.common.count')] as const,
-  ['average', localize('ui.common.average')] as const,
-  ['min', localize('ui.common.minimum')] as const,
-  ['max', localize('ui.common.maximum')] as const,
-  ['distinct', localize('ui.pivotView.deductionDuplicateCounts')] as const,
-  ['median', localize('ui.queryEditor.aggMedian')] as const,
-  ['p25', localize('ui.queryEditor.aggP25')] as const,
-  ['p75', localize('ui.queryEditor.aggP75')] as const,
-  ['p90', localize('ui.queryEditor.aggP90')] as const,
-  ['p95', localize('ui.queryEditor.aggP95')] as const,
-  ['stddev', localize('ui.queryEditor.aggStddev')] as const,
-  ['formula', localize('ui.queryEditor.aggFormula')] as const,
-]);
-
-export type PivotConditionalStyle = 'none' | 'bars' | 'heat' | 'sign';
-
-export interface EditableAnalysisQuery extends WorkspaceAnalysisQuery {
-  source: string;
-  headerRow: number;
-  rows: string[];
-  columns: string[];
-  value: string;
-  aggregate: AnalysisAggregateKind;
-  metrics: AnalysisMetric[];
-  filters: AnalysisFilter[];
-  filterLogic?: '' | 'and' | 'or';
-  having?: AnalysisFilter[];
-  transforms: AnalysisTransform[];
-  sort: AnalysisSortOrder;
-  sortMetric?: number;
-  columnSort?: AnalysisSortOrder;
-  top: number;
-  precision: number;
-  chart: string;
-  chartMetric: number;
-  layout: '' | 'tree';
-}
-
-export type RestorableAnalysisQuery = Partial<Omit<WorkspaceAnalysisQuery, 'rows'>> & {
-  readonly rows?: readonly string[] | null;
-  readonly source: string;
+export {
+  AGGREGATIONS,
+  effectiveMetrics,
+  formatCountNumber,
+  metricLabel,
+  queryScopeCaption,
+  restoreReportQuery,
+  type EditableAnalysisQuery,
+  type PivotAlertOp,
+  type PivotConditionalStyle,
+  type RestorableAnalysisQuery,
 };
 
 export interface ChartCaptureState {
@@ -158,33 +133,6 @@ export interface AnalysisPivotViewDeps {
   readonly onSortChange?: (sort: AnalysisSortOrder, sortMetric?: number) => void;
 }
 
-const VALID_AGGREGATES = new Set<string>([
-  'sum',
-  'count',
-  'average',
-  'min',
-  'max',
-  'distinct',
-  'median',
-  'p25',
-  'p75',
-  'p90',
-  'p95',
-  'stddev',
-  'formula',
-]);
-const VALID_SORTS = new Set<string>(['', 'value_desc', 'value_asc', 'label_asc', 'label_desc']);
-
-function parseAggregateOrDefault(value: string | undefined): AnalysisAggregateKind {
-  if (value && VALID_AGGREGATES.has(value)) return value as AnalysisAggregateKind;
-  return 'count';
-}
-
-function parseSortOrDefault(value: string | undefined): AnalysisSortOrder {
-  if (value && VALID_SORTS.has(value)) return value as AnalysisSortOrder;
-  return 'value_desc';
-}
-
 function requireCanvas(id: string): HTMLCanvasElement {
   const node = requireEl(id);
   if (!(node instanceof HTMLCanvasElement)) {
@@ -197,82 +145,11 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
-export function formatCountNumber(n: unknown): string {
-  const num = Number(n);
-  if (!Number.isFinite(num)) {
-    if (n === null || n === undefined) return '—';
-    return typeof n === 'string' || typeof n === 'number' || typeof n === 'boolean'
-      ? String(n)
-      : '—';
-  }
-  const text = String(num);
-  return formatAnalysisNumber({ exact: text, display: text });
-}
-
-export function effectiveMetrics(
-  q: Pick<AnalysisQuery, 'metrics' | 'value' | 'aggregate'> | null | undefined,
-): [AnalysisMetric, ...AnalysisMetric[]] {
-  const metrics = q?.metrics;
-  if (metrics?.length) {
-    const [first, ...rest] = metrics;
-    if (first) return [first, ...rest];
-  }
-  return [{ field: q?.value || '', aggregate: q?.aggregate ?? 'count', name: '' }];
-}
-
-export function metricLabel(m: AnalysisMetric, lookup: (id: string) => string): string {
-  const aggLabel = AGGREGATIONS.find((a) => a[0] === m.aggregate)?.[1] ?? m.aggregate;
-  const base =
-    m.name ||
-    (m.aggregate === 'formula'
-      ? m.formula?.trim() || aggLabel
-      : `${m.field ? lookup(m.field) : localize('ui.common.numberRecords')} · ${aggLabel}`);
-  return m.comparison ? `${base} · ${comparisonLabel(m)}` : base;
-}
-
-export function queryScopeCaption(q: Pick<AnalysisQuery, 'composition' | 'sourceScope'>): string {
-  return q.composition
-    ? localize('ui.common.sourceCount', { count: q.composition.inputs.length })
-    : sourceScopeCaption(q.sourceScope);
-}
-
-export function restoreReportQuery(query: RestorableAnalysisQuery): EditableAnalysisQuery {
-  const raw = structuredClone(query);
-  const rows = [...(raw.rows ?? [])];
-  const columns = Array.isArray(raw.columns) ? [...raw.columns] : [];
-  const metrics = Array.isArray(raw.metrics) ? raw.metrics.map((m) => ({ ...m })) : [];
-  const filters = Array.isArray(raw.filters) ? raw.filters.map((f) => ({ ...f })) : [];
-  const having = Array.isArray(raw.having) ? raw.having.map((f) => ({ ...f })) : [];
-  const transforms = Array.isArray(raw.transforms) ? raw.transforms.map((t) => ({ ...t })) : [];
-  // Go omits zero-valued scalar settings. A saved precision/top of zero
-  // must survive restoration instead of adopting new-query defaults.
-  return {
-    ...raw,
-    source: raw.source,
-    rows,
-    columns,
-    metrics,
-    filters,
-    filterLogic: raw.filterLogic === 'or' ? 'or' : raw.filterLogic === 'and' ? 'and' : '',
-    having,
-    transforms,
-    value: raw.value ?? '',
-    aggregate: parseAggregateOrDefault(raw.aggregate),
-    top: raw.top ?? 0,
-    precision: raw.precision ?? 0,
-    headerRow: raw.composition ? 0 : raw.headerRow || 1,
-    chart: raw.chart || 'bar',
-    chartMetric: raw.chartMetric ?? 0,
-    sort: parseSortOrDefault(raw.sort),
-    sortMetric: raw.sortMetric ?? 0,
-    columnSort: raw.columnSort && VALID_SORTS.has(raw.columnSort) ? raw.columnSort : '',
-    layout: raw.layout === 'tree' ? 'tree' : '',
-  };
-}
-
 export class AnalysisPivotView {
   private readonly d: AnalysisPivotViewDeps;
   public pivotStyle: PivotConditionalStyle = 'none';
+  public pivotAlertOp: PivotAlertOp = 'gt';
+  public pivotAlertValue = '';
   public pivotSearch = '';
   public chartDrillPath: string[] = [];
 
@@ -338,19 +215,40 @@ export class AnalysisPivotView {
       });
     }
     const pivotStyleGroup = byId('analysisPivotStyle');
+    const alertBar = byId('analysisPivotAlertBar');
+    const alertOp = byId('analysisPivotAlertOp');
+    const alertVal = byId('analysisPivotAlertValue');
     pivotStyleGroup?.addEventListener('click', (e: MouseEvent) => {
       const btn =
         e.target instanceof Element
           ? e.target.closest<HTMLButtonElement>('button[data-pivot-style]')
           : null;
       const st = btn?.dataset.pivotStyle;
-      if (st !== 'none' && st !== 'bars' && st !== 'heat' && st !== 'sign') return;
+      if (st !== 'none' && st !== 'bars' && st !== 'heat' && st !== 'sign' && st !== 'alert') return;
       this.pivotStyle = st;
       pivotStyleGroup
         .querySelectorAll<HTMLButtonElement>('button[data-pivot-style]')
         .forEach((b) => b.classList.toggle('is-active', b.dataset.pivotStyle === st));
+      if (alertBar) alertBar.hidden = st !== 'alert';
       this.renderPivot();
     });
+    if (alertOp instanceof HTMLSelectElement) {
+      alertOp.addEventListener('change', () => {
+        const v = alertOp.value;
+        if (v === 'gt' || v === 'gte' || v === 'lt' || v === 'lte') {
+          this.pivotAlertOp = v;
+          if (this.pivotStyle === 'alert') this.renderPivot();
+        }
+      });
+    }
+    if (alertVal instanceof HTMLInputElement) {
+      const updateAlertValue = (): void => {
+        this.pivotAlertValue = alertVal.value;
+        if (this.pivotStyle === 'alert') this.renderPivot();
+      };
+      alertVal.addEventListener('input', updateAlertValue);
+      alertVal.addEventListener('change', updateAlertValue);
+    }
     queryButton('analysisPivotCopy')?.addEventListener('click', () => {
       void this.copyPivotTable();
     });
@@ -753,9 +651,17 @@ export class AnalysisPivotView {
     table.append(head);
 
     const search = this.pivotSearch.trim().toLocaleLowerCase();
+    const rowDisplayLabel = (row: (typeof result.rows)[number]): string =>
+      row.isOther
+        ? row.otherCount
+          ? localize('ui.pivotView.otherCategoryCount', { count: row.otherCount })
+          : localize('ui.pivotView.otherCategory')
+        : '';
     const filteredRows = search
       ? result.rows.filter((row) =>
-          row.keys.some((k) => (k || localize('ui.common.empty')).toLocaleLowerCase().includes(search)),
+          row.isOther
+            ? rowDisplayLabel(row).toLocaleLowerCase().includes(search)
+            : row.keys.some((k) => (k || localize('ui.common.empty')).toLocaleLowerCase().includes(search)),
         )
       : result.rows;
     if (search) {
@@ -795,6 +701,10 @@ export class AnalysisPivotView {
       return maxAbs;
     });
 
+    const alertRaw = this.pivotAlertValue.trim();
+    const alertThreshold =
+      this.pivotStyle === 'alert' && alertRaw !== '' ? Number(alertRaw) : Number.NaN;
+    const alertActive = this.pivotStyle === 'alert' && Number.isFinite(alertThreshold);
     const body = document.createElement('tbody');
     const addValue = (
       tr: HTMLTableRowElement,
@@ -825,6 +735,16 @@ export class AnalysisPivotView {
           } else if (this.pivotStyle === 'sign') {
             if (num > 0) td.classList.add('is-pos-val');
             else if (num < 0) td.classList.add('is-neg-val');
+          } else if (alertActive) {
+            const matched =
+              this.pivotAlertOp === 'gt'
+                ? num > alertThreshold
+                : this.pivotAlertOp === 'gte'
+                  ? num >= alertThreshold
+                  : this.pivotAlertOp === 'lt'
+                    ? num < alertThreshold
+                    : num <= alertThreshold;
+            if (matched) td.classList.add('has-alert-cell');
           }
         }
       }
@@ -846,22 +766,28 @@ export class AnalysisPivotView {
 
     for (const row of visible) {
       const tr = document.createElement('tr');
+      if (row.isOther) tr.classList.add('is-other-row');
       const keys = q.rows.length ? row.keys : [localize('ui.common.all')];
-      for (const k of keys) {
+      keys.forEach((k, idx) => {
         const td = document.createElement('td');
         td.className = 'analysis-dim-col';
-        td.textContent = k || localize('ui.common.empty');
+        td.textContent = row.isOther
+          ? idx === 0
+            ? rowDisplayLabel(row)
+            : ''
+          : k || localize('ui.common.empty');
         tr.append(td);
-      }
+      });
+      const allowDrill = !row.isOther;
       if (withColumns) {
         result.columnKeys.forEach((colKey, j) => {
           measures.forEach((_, k) => {
-            addValue(tr, metricCell(result, row, j, k), row.keys, colKey, true, k, true);
+            addValue(tr, metricCell(result, row, j, k), row.keys, colKey, allowDrill, k, true);
           });
         });
       }
       measures.forEach((_, k) => {
-        addValue(tr, metricCell(result, row, 0, k, true), row.keys, '', !withColumns, k, true);
+        addValue(tr, metricCell(result, row, 0, k, true), row.keys, '', allowDrill && !withColumns, k, true);
       });
       body.append(tr);
     }

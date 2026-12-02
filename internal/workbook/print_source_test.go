@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -137,7 +138,7 @@ func TestPrintBreakSchemaDefaultsRetainAbsentSourceAttributes(t *testing.T) {
 	if _, found := item.Attributes["max"]; found {
 		t.Fatal("schema default injected into source attributes")
 	}
-	if !bytes.Contains([]byte(index.Snapshot().Definitions[0].RawXML), []byte(`<brk id="10" man="1"/>`)) {
+	if !strings.Contains(index.Snapshot().Definitions[0].RawXML, `<brk id="10" man="1"/>`) {
 		t.Fatal("source definition changed")
 	}
 }

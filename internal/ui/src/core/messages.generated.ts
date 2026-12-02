@@ -315,12 +315,15 @@ export interface MessageArguments {
   'ui.charts.invalidChartType': [];
   'ui.charts.modeCombo': [];
   'ui.charts.modeFunnel': [];
+  'ui.charts.modePareto': [];
   'ui.charts.modeRadar': [];
   'ui.charts.modeStacked100': [];
+  'ui.charts.modeTreemap': [];
   'ui.charts.modeWaterfall': [];
   'ui.charts.modeXyScatter': [];
   'ui.charts.negativeNumbersPieChartOnly': [];
   'ui.charts.nonPlottableValues': [];
+  'ui.charts.paretoCumulative': [];
   'ui.charts.plotPositiveValueCategoriesTotal': [values: { count: unknown; count2: unknown }];
   'ui.charts.radarNeedThreeCategories': [];
   'ui.charts.recommended': [];
@@ -566,6 +569,8 @@ export interface MessageArguments {
   'ui.comparisons.percentageCalculationsUseFullRange': [];
   'ui.comparisons.rank': [];
   'ui.comparisons.rankAsc': [];
+  'ui.comparisons.rankParent': [];
+  'ui.comparisons.rankParentAsc': [];
   'ui.comparisons.totalOccupiedRows': [];
   'ui.comparisons.totalPercentageRange': [];
   'ui.comparisons.unknownComparisonMethod': [];
@@ -1549,6 +1554,8 @@ export interface MessageArguments {
   'ui.pivotView.onlyTopNItemsDisplayed': [];
   'ui.pivotView.originalLineNumber': [];
   'ui.pivotView.originalUnits': [];
+  'ui.pivotView.otherCategory': [];
+  'ui.pivotView.otherCategoryCount': [values: { count: unknown }];
   'ui.pivotView.participatingRecords': [];
   'ui.pivotView.percentage': [];
   'ui.pivotView.perspectiveResultRow': [];
@@ -2671,6 +2678,8 @@ export interface MessageArguments {
   'ui.templates.multiDimensionalCrossStatisticalBusiness': [];
   'ui.templates.numberCategoryRecords': [];
   'ui.templates.observeProportionDifferentCategories': [];
+  'ui.templates.paretoConcentration': [];
+  'ui.templates.paretoConcentrationDesc': [];
   'ui.templates.personnelBusinessDistribution': [];
   'ui.templates.portfolioDistribution': [];
   'ui.templates.problemClassificationStatistics': [];
@@ -2688,6 +2697,8 @@ export interface MessageArguments {
   'ui.templates.summarizeNumberRecordsCategory': [];
   'ui.templates.summarizeValuesDueYear': [];
   'ui.templates.trackExpenditureFluctuationsMonthly': [];
+  'ui.templates.treemapStructure': [];
+  'ui.templates.treemapStructureDesc': [];
   'ui.templates.yieldComparison': [];
   'ui.toolbar.expandRibbon': [];
   'ui.toolbar.foldFunctionBar': [];

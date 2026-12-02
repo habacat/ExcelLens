@@ -121,7 +121,7 @@ func (a *App) startEdit(ctx context.Context, store *checkpoint.Store, book strin
 		return editdoc.Key{}, checkpoint.ErrBinding
 	}
 	format := formats.EditExtension(filepath.Ext(wb.Path))
-	if format == "" || (wb.Format != format && !(wb.Format == "xlsx" && formats.EditOOXML(format))) || wb.SourceInfo.Incomplete || wb.ArchiveOrigin != nil {
+	if format == "" || (wb.Format != format && (wb.Format != "xlsx" || !formats.EditOOXML(format))) || wb.SourceInfo.Incomplete || wb.ArchiveOrigin != nil {
 		return editdoc.Key{}, i18n.Error("service.editSession.currentSourceDoesNotSupport")
 	}
 	entries, err := listTaskCheckpoints(ctx, store)

@@ -289,7 +289,7 @@ func newSearchMatcher(sheetName, query, mode string) (searchMatcher, error) {
 	// substring. Only a function token ending in '(' is invariant under fill.
 	function, call := strings.CutSuffix(query, "(")
 	m.relativeDependent = !call || function == "" || strings.IndexFunc(function, func(c rune) bool {
-		return !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '.')
+		return (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_' && c != '.'
 	}) >= 0
 	if mode != "reference" {
 		return m, nil

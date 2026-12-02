@@ -60,7 +60,7 @@ func ValidateWorkspace(w Workspace) error {
 }
 
 func validateWorkspaceScopes(w Workspace) error {
-	if w.Version < 1 || w.Version > 7 {
+	if w.Version < 1 || w.Version > 8 {
 		return fmt.Errorf("分析工作区格式版本不支持")
 	}
 	if w.DashboardConfig != nil {
@@ -74,6 +74,9 @@ func validateWorkspaceScopes(w Workspace) error {
 	for _, report := range w.Reports {
 		if err := ValidateSource(report.Query); err != nil {
 			return err
+		}
+		if QueryUsesV8(report.Query) && w.Version < 8 {
+			return fmt.Errorf("合并「其他」或组内排名报表要求分析工作区版本8，原文件已保留")
 		}
 		if QueryUsesV7(report.Query) && w.Version < 7 {
 			return fmt.Errorf("高级指标、表达式或筛选报表要求分析工作区版本7，原文件已保留")

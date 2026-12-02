@@ -3,6 +3,7 @@ import { t as localize } from '../core/i18n.ts';
 import type { ChartDrawContext, ChartPaintResult, ChartRenderOptions, ChartResultLike, ChartTheme } from './chart-types.ts';
 import { createChartPainter, type ChartPainter } from './chart-painter.ts';
 import { paintPie, paintFunnel, paintWaterfall, paintRadar } from './chart-paint-category.ts';
+import { paintPareto, paintTreemap } from './chart-paint-advanced.ts';
 import { paintScatter } from './chart-paint-scatter.ts';
 import { paintHeatmap, paintHorizontal, paintCombo, paintCartesian } from './chart-paint-cartesian.ts';
 
@@ -12,6 +13,8 @@ function paintSeries(painter: ChartPainter): ChartPaintResult['status'] {
     case 'donut': return paintPie(painter);
     case 'funnel': return paintFunnel(painter);
     case 'waterfall': return paintWaterfall(painter);
+    case 'pareto': return paintPareto(painter);
+    case 'treemap': return paintTreemap(painter);
     case 'xy_scatter': return paintScatter(painter);
     case 'radar': return paintRadar(painter);
     case 'heatmap':

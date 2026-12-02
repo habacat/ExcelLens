@@ -134,7 +134,7 @@ func (w *workbookExtensions) resolveNames(ctx context.Context) error {
 					return fmt.Errorf("%w：筛选定义范围或隐藏属性无效", ErrXLSX)
 				}
 			case "_XLNM.PRINT_TITLES":
-				if !(area.Row == 1 && area.EndRow == formats.ExcelRows || area.Col == 1 && area.EndCol == formats.ExcelColumns) {
+				if (area.Row != 1 || area.EndRow != formats.ExcelRows) && (area.Col != 1 || area.EndCol != formats.ExcelColumns) {
 					return fmt.Errorf("%w：打印标题需要完整的行或列", ErrXLSX)
 				}
 			}

@@ -237,7 +237,7 @@ func makeSortValue(cell CellData, mode string) sortValue {
 	}
 	var n float64
 	var numeric bool
-	if mode != "text" && mode != "natural" && !(mode == "" && isTextCell(cell)) {
+	if mode != "text" && mode != "natural" && (mode != "" || !isTextCell(cell)) {
 		n, numeric = parseFilterNumber(value)
 	}
 	if numeric && strings.HasSuffix(strings.TrimSpace(value), "%") {

@@ -100,7 +100,7 @@ func (e *formulaEval) eval(n *formulaNode) (FormulaValue, error) {
 		return FormulaValue{}, fmt.Errorf("#NAME? %s", n.op)
 	case "ref":
 		if n.ref.start == "#REF!" {
-			return FormulaValue{}, errors.New("#REF!")
+			return FormulaValue{}, ErrExcelRef
 		}
 		rv, err := e.get(n.ref)
 		if err != nil {
@@ -129,7 +129,7 @@ func (e *formulaEval) eval(n *formulaNode) (FormulaValue, error) {
 				return FormulaValue{}, err
 			}
 			if r.Spill == nil {
-				return FormulaValue{}, errors.New("#REF!")
+				return FormulaValue{}, ErrExcelRef
 			}
 			spill, err := r.Spill()
 			return FormulaValue{Kind: "range", Range: &spill}, err

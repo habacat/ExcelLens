@@ -119,7 +119,7 @@ func (a *App) handleCompositionStart(w http.ResponseWriter, r *http.Request) {
 	} else {
 		choice := *req.Choice
 		wb := a.resolveReconcileBook(choice.Book)
-		if wb == nil || len(choice.Source) > 512 || choice.HeaderRow < 0 || choice.HeaderRow > formats.ExternalRows || !(strings.HasPrefix(choice.Source, "wb:") && len(choice.Source) > 3 || strings.HasPrefix(choice.Source, "scratch:") && len(choice.Source) > 8) {
+		if wb == nil || len(choice.Source) > 512 || choice.HeaderRow < 0 || choice.HeaderRow > formats.ExternalRows || ((!strings.HasPrefix(choice.Source, "wb:") || len(choice.Source) <= 3) && (!strings.HasPrefix(choice.Source, "scratch:") || len(choice.Source) <= 8)) {
 			writeMessage(w, 400, "service.compositionTasks.fieldSourceOrHeaderInvalid")
 			return
 		}

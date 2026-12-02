@@ -222,7 +222,7 @@ func (p pivotPlan) calculatedRows(ctx context.Context, r pivotRecords, dims map[
 		return r.rows, nil
 	}
 	if p.aggregation == "average" {
-		return nil, errors.New("Excel 不支持含计算项目的平均值汇总")
+		return nil, errors.New("当前 Excel 透视表不支持含计算项目的平均值汇总")
 	}
 	records := slices.Clone(r.rows)
 	for _, field := range append(slices.Clone(p.rows), p.cols...) {

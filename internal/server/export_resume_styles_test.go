@@ -1,10 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	excelExport "excellens/internal/export"
@@ -57,7 +57,7 @@ func TestExportResumeMultiSheetRestoresConditionalPaletteWithoutDuplicatingStyle
 			compareResumedOutput(t, format, got, want, m.Created)
 			if format == "xlsx" {
 				parts := exportCheckpointParts(t, got)
-				if !bytes.Contains([]byte(parts["xl/styles.xml"]), []byte(`cellXfs count="3"`)) || !bytes.Contains([]byte(parts["xl/workbook.xml"]), []byte(`date1904="1"`)) {
+				if !strings.Contains(parts["xl/styles.xml"], `cellXfs count="3"`) || !strings.Contains(parts["xl/workbook.xml"], `date1904="1"`) {
 					t.Fatal("palette did not preserve source/derived style IDs and date system", parts["xl/styles.xml"])
 				}
 			}

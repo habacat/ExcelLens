@@ -585,7 +585,7 @@ func XLSXCalendarFormats(data []byte) (map[string]CalendarNumberFormat, error) {
 				continue
 			}
 			code = section
-		} else if !(id >= 14 && id <= 22 || id >= 27 && id <= 36 || id >= 45 && id <= 47 || id >= 50 && id <= 58) {
+		} else if (id < 14 || id > 22) && (id < 27 || id > 36) && (id < 45 || id > 47) && (id < 50 || id > 58) {
 			continue
 		}
 		out[strconv.Itoa(i)] = CalendarNumberFormat{ID: id, Code: code}

@@ -74,7 +74,7 @@ func (w *Workbook) readPrintNames(ctx context.Context, meta SheetMeta, reader *c
 			if !strings.EqualFold(area.Sheet, meta.Name) {
 				item.Status, item.Reason = "unresolved", "打印名称引用了其他工作表，未改作当前表范围"
 			}
-			if kind == "titles" && !(area.Col == 1 && area.EndCol == source.MaxColumns || area.Row == 1 && area.EndRow == source.MaxRows) {
+			if kind == "titles" && ((area.Col != 1 || area.EndCol != source.MaxColumns) && (area.Row != 1 || area.EndRow != source.MaxRows)) {
 				item.Status, item.Reason = "unresolved", "打印重复标题不是完整行或列，原定义保留"
 			}
 		}

@@ -59,7 +59,7 @@ func resolve(source *workbook.PrintSource, o Options) (*resolved, error) {
 		r.notice(text)
 	}
 	format, _ := formats.Lookup(source.Format())
-	if !s.NamesComplete && (o.RepeatRows == nil || o.RepeatColumns == nil) && !(o.Areas != nil && len(o.Areas) == 0) {
+	if !s.NamesComplete && (o.RepeatRows == nil || o.RepeatColumns == nil) && (o.Areas == nil || len(o.Areas) != 0) {
 		return nil, errors.New("源名称列表不完整，请明确设置或清除预览重复标题")
 	}
 	if len(o.Areas) > formats.PrintPaginationAreas {

@@ -197,7 +197,7 @@ func checkLocalFormula(node *formulaNode, body string, sheet func(string) bool, 
 			raw = raw[i+1:]
 		}
 		if raw == "#REF!" {
-			node.kind, node.value = "value", errorValue(errors.New("#REF!"))
+			node.kind, node.value = "value", errorValue(ErrExcelRef)
 			return nil
 		}
 		first, last, pair := strings.Cut(raw, ":")

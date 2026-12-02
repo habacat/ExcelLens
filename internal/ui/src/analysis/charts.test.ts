@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import { paintChart } from './chart-paint.ts';
 import { chartHitAt } from './chart-interaction.ts';
 import { describeChart } from './chart-data.ts';
+import { scatterTrend, squarifyTreemap } from './chart-layout.ts';
 import assert from 'node:assert/strict';
 import type { AnalysisCell } from '../contracts/analysis.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
@@ -682,6 +683,144 @@ test('all combo series can be hidden and restored through their legends', () => 
       const visible = paintChart(ctx, 480, 300, data, mode, {}, undefined, { hiddenSeries: new Set([0]) });
       assert.deepEqual(visible.hit.filter(b => !b.legend).map(b => b.col), [1]);
     }
+  } finally {
+    h.restore();
+  }
+});
+
+test('scatterTrend clips regression line against plot rectangle without distorting slope', () => {
+  // Four normalized points whose exact OLS slope is 15/13 (~1.15384615), passing through (0.5, 0.5).
+  // Clamping y(0) and y(1) independently used to distort the rendered slope to 1.0.
+  const four = [
+    { x: 0.2, y: 0.1 },
+    { x: 0.3, y: 0.35 },
+    { x: 0.7, y: 0.65 },
+    { x: 0.8, y: 0.9 },
+  ];
+  const expectedSlope = 15 / 13;
+  const line = scatterTrend(four);
+  assert.ok(line);
+  assert.ok(Math.abs(line.y0 - 0) < 1e-12);
+  assert.ok(Math.abs(line.y1 - 1) < 1e-12);
+  assert.ok(Math.abs(line.x0 - 1 / 15) < 1e-12);
+  assert.ok(Math.abs(line.x1 - 14 / 15) < 1e-12);
+  const drawnSlope = (line.y1 - line.y0) / (line.x1 - line.x0);
+  assert.ok(Math.abs(drawnSlope - expectedSlope) < 1e-12, `slope ${drawnSlope} != ${expectedSlope}`);
+
+  // Steep negative slope (-2 through (0.5, 0.5)) clips top/bottom at x = 0.25 and x = 0.75.
+  const neg = scatterTrend([
+    { x: 0.3, y: 0.9 },
+    { x: 0.5, y: 0.5 },
+    { x: 0.7, y: 0.1 },
+  ]);
+  assert.ok(neg);
+  assert.ok(Math.abs(neg.x0 - 0.25) < 1e-12 && Math.abs(neg.y0 - 1) < 1e-12);
+  assert.ok(Math.abs(neg.x1 - 0.75) < 1e-12 && Math.abs(neg.y1 - 0) < 1e-12);
+
+  // One-sided clip: enters bottom edge at x = 0.4 and exits right edge at y = 0.8 (slope = 4/3).
+  const oneSide = scatterTrend([
+    { x: 0.55, y: 0.2 },
+    { x: 0.7, y: 0.4 },
+    { x: 0.85, y: 0.6 },
+  ]);
+  assert.ok(oneSide);
+  assert.ok(Math.abs(oneSide.x0 - 0.4) < 1e-12 && Math.abs(oneSide.y0 - 0) < 1e-12);
+  assert.ok(Math.abs(oneSide.x1 - 1) < 1e-12 && Math.abs(oneSide.y1 - 0.8) < 1e-12);
+
+  // Horizontal line preserves constant y across [0, 1] and leaves r2 null.
+  const flat = scatterTrend([
+    { x: 0.1, y: 0.3 },
+    { x: 0.5, y: 0.3 },
+    { x: 0.9, y: 0.3 },
+  ]);
+  assert.ok(flat);
+  assert.deepEqual(flat, { x0: 0, y0: 0.3, x1: 1, y1: 0.3, r2: null });
+
+  // Out-of-bounds regression line missing [0, 1]^2 returns null.
+  assert.equal(
+    scatterTrend([
+      { x: 2, y: 2 },
+      { x: 3, y: 2 },
+      { x: 4, y: 2 },
+    ]),
+    null,
+  );
+});
+
+test('squarifyTreemap conserves area without overlap and survives extreme 1e308 magnitudes', () => {
+  const bounds = { x: 10, y: 20, w: 400, h: 200 };
+  const boxes = squarifyTreemap(
+    [
+      { index: 0, value: 1e308 },
+      { index: 1, value: 5e307 },
+      { index: 2, value: 3e307 },
+      { index: 3, value: 2e307 },
+    ],
+    bounds,
+  );
+  assert.equal(boxes.length, 4);
+  const totalArea = boxes.reduce((sum, b) => sum + b.w * b.h, 0);
+  assert.ok(Math.abs(totalArea - bounds.w * bounds.h) < 1e-6);
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i];
+    if (!a) throw new Error('missing treemap box');
+    assert.ok(a.x >= bounds.x - 1e-9 && a.y >= bounds.y - 1e-9);
+    assert.ok(a.x + a.w <= bounds.x + bounds.w + 1e-9 && a.y + a.h <= bounds.y + bounds.h + 1e-9);
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j];
+      if (!b) throw new Error('missing treemap box');
+      const overlapX: number = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const overlapY: number = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      assert.equal(overlapX <= 1e-9 || overlapY <= 1e-9, true, 'treemap tiles must not overlap');
+    }
+  }
+});
+
+test('pareto and treemap render interactive shapes and block false drill clicks on synthetic Other rows', () => {
+  const h = setup();
+  try {
+    const picked: (readonly string[])[] = [];
+    const data: ChartResultLike = {
+      columnKeys: ['金额'],
+      rows: [
+        { keys: ['A'], values: [makeCell('500')] },
+        { keys: ['B'], values: [makeCell('300')] },
+        { keys: ['C'], values: [makeCell('120')] },
+        { keys: ['其他'], values: [makeCell('80')], isOther: true, otherCount: 4 },
+      ],
+    };
+    const ctx = h.canvas.getContext('2d');
+    assert.ok(ctx);
+
+    const pareto = paintChart(ctx, 640, 300, data, 'pareto', {}, undefined, { showLabels: true });
+    assert.equal(pareto.status, 'ok');
+    assert.equal(pareto.hit.length, 4);
+    assert.ok(h.text.some((t) => t.value === '80%'));
+    assert.ok(h.text.some((t) => t.value === '100%'));
+
+    drawChart(h.canvas, data, 'treemap', (keys) => picked.push(keys));
+    const drawn = paintChart(ctx, 640, 300, data, 'treemap', {}, undefined, { showLabels: true });
+    assert.equal(drawn.status, 'ok');
+    assert.equal(drawn.hit.length, 4);
+    const otherHit = drawn.hit.find((box) => !box.pie && !box.legend && box.row === 3);
+    assert.ok(otherHit && !otherHit.pie && !otherHit.legend);
+    assert.ok(otherHit.tipText?.includes('4'));
+
+    // Clicking the synthetic Other tile must not trigger false source drill-through.
+    const ev = new Event('click') as PointerEvent;
+    Object.defineProperty(ev, 'clientX', { value: otherHit.x + otherHit.w / 2 });
+    Object.defineProperty(ev, 'clientY', { value: otherHit.y + otherHit.h / 2 });
+    h.canvas.onclick?.(ev);
+    assert.deepEqual(picked, []);
+
+    // Clicking a regular category tile still drills normally.
+    const firstHit = drawn.hit.find((box) => !box.pie && !box.legend && box.row === 0);
+    assert.ok(firstHit && !firstHit.pie && !firstHit.legend);
+    const evFirst = new Event('click') as PointerEvent;
+    Object.defineProperty(evFirst, 'clientX', { value: firstHit.x + firstHit.w / 2 });
+    Object.defineProperty(evFirst, 'clientY', { value: firstHit.y + firstHit.h / 2 });
+    h.canvas.onclick?.(evFirst);
+    assert.deepEqual(picked, [['A']]);
   } finally {
     h.restore();
   }

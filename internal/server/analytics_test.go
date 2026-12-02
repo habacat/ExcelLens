@@ -78,12 +78,7 @@ func awaitAnalysis(t *testing.T, a *App, id string) analysis.Result {
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		out := analysisRequest(t, a, "GET", "/api/analysis/query/status?id="+id, "")
-		var status struct {
-			Status string          `json:"status"`
-			Error  string          `json:"error"`
-			Result analysis.Result `json:"result"`
-		}
-		status = decodeResponse[struct {
+		status := decodeResponse[struct {
 			Status string          `json:"status"`
 			Error  string          `json:"error"`
 			Result analysis.Result `json:"result"`

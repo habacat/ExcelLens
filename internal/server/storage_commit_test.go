@@ -76,8 +76,8 @@ func TestStorageCancellationAtPublication(t *testing.T) {
 				response := sessionCall(t, app, "", "POST", "/api/storage/jobs?id="+job.ID, "{}")
 				close(proceed)
 				app.storageMu.Lock()
-				app.storageMu.Unlock()
 				final := decodeResponse[storageJob](t, featureCall(t, app, "GET", "/api/storage/jobs?id="+job.ID, ""))
+				app.storageMu.Unlock()
 				published := false
 				if action == "backup" {
 					entries, e := os.ReadDir(parent)

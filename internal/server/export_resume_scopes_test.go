@@ -31,9 +31,10 @@ func TestExportResumeQueuedVisibleAndVisualSelectionOwnRowsAfterClearingView(t *
 			releaseSlots()
 			got := string(exportResumeDownload(t, a, job))
 			want := "001,1.10\r\n,9007199254740993.31\r\n,\r\n,7.70\r\n"
-			if scope == "selection" {
+			switch scope {
+			case "selection":
 				want = "1.10\r\n7.70\r\n9007199254740993.31\r\n"
-			} else if scope == "filtered" {
+			case "filtered":
 				want = ",7.70\r\n,2.20\r\n001,1.10\r\n,5.50\r\n,9007199254740993.31\r\n,3.30\r\n"
 			}
 			if got != want || printScaleHash(t, file) != before {

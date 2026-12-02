@@ -56,6 +56,8 @@ export const ANALYSIS_TEMPLATES: readonly AnalysisTemplate[] = [
   makeTemplate('general', localize('ui.templates.averageComparison'), 'chart-horizontal', localize('ui.templates.comparingAverageLevelsEachGroup'), 'horizontal', 'average', ['类型', '机构', '部门'], ['金额', '价格', '费率']),
   makeTemplate('general', localize('ui.templates.maximumValueComparison'), 'chart-bar', localize('ui.templates.identifyMaximumValueEachGroup'), 'bar', 'max', ['类型', '分类', '机构'], ['金额', '余额']),
   makeTemplate('general', localize('ui.templates.minimumValueComparison'), 'chart-bar', localize('ui.templates.identifyMinimumValueEachGroup'), 'bar', 'min', ['类型', '分类', '机构'], ['金额', '余额']),
+  makeTemplate('general', localize('ui.templates.paretoConcentration'), 'chart-pareto', localize('ui.templates.paretoConcentrationDesc'), 'pareto', 'sum', ['客户', '产品', '类别', '机构'], ['金额', '收入', '余额', '规模'], [], 20),
+  makeTemplate('general', localize('ui.templates.treemapStructure'), 'chart-treemap', localize('ui.templates.treemapStructureDesc'), 'treemap', 'sum', ['类别', '部门', '地区', '渠道'], ['金额', '余额', '收入', '规模'], [], 24),
   makeTemplate('audit', localize('ui.templates.institutionAmountConcentration'), 'chart-horizontal', localize('ui.templates.identifyDegreeConcentrationAmountsBetween'), 'horizontal', 'sum', ['机构', '分公司', '中支'], ['余额', '金额', '规模'], [], 30),
   makeTemplate('audit', localize('ui.templates.concentrationCounterparties'), 'chart-horizontal', localize('ui.templates.calculateCounterpartyExposure'), 'horizontal', 'sum', ['交易对手', '对手', '发行人', '融资人', '主体'], ['余额', '金额'], [], 25),
   makeTemplate('audit', localize('ui.templates.handlerSBusinessVolume'), 'chart-bar', localize('ui.templates.countRecordsHandler'), 'bar', 'count', ['经办人', '操作人', '制单人', '申请人'], []),

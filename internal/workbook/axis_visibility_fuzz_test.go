@@ -74,12 +74,12 @@ func FuzzAxisVisibilityMatchesLiteralSheet(f *testing.F) {
 			if b&128 != 0 {
 				continue
 			}
-			layout.RowStates = append(layout.RowStates, SourceAxisRange{Min: n, Max: n, Level: uint8((b >> 2) % 4), HiddenSet: b&2 != 0, Hidden: b&1 != 0, Collapsed: b&32 != 0, ZeroSize: b&64 != 0, PositiveSize: b&16 != 0 && b&64 == 0})
+			layout.RowStates = append(layout.RowStates, SourceAxisRange{Min: n, Max: n, Level: (b >> 2) % 4, HiddenSet: b&2 != 0, Hidden: b&1 != 0, Collapsed: b&32 != 0, ZeroSize: b&64 != 0, PositiveSize: b&16 != 0 && b&64 == 0})
 		}
 		groups := literalAxisGroups(layout.RowStates, maximum, after)
 		settings := AxisViewSettings{Mode: []string{"original", "show-all", "hide-all"}[get(0)%3]}
 		if get(0)&8 != 0 {
-			depth := uint8(get(1) % 8)
+			depth := get(1) % 8
 			settings.Depth = &depth
 		}
 		if get(0)&16 != 0 {

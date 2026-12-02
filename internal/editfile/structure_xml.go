@@ -323,7 +323,7 @@ func (a axisEdit) editPart(ctx context.Context, data []byte, role, sheet string,
 					}
 					continue
 				}
-				if !target || !(k == "r" && local == "c" || k == "ref" && local != "worksheetSource" || k == "sqref" || k == "activeCell" || k == "topLeftCell") {
+				if !target || ((k != "r" || local != "c") && (k != "ref" || local == "worksheetSource") && k != "sqref" && k != "activeCell" && k != "topLeftCell") {
 					continue
 				}
 				items := strings.Fields(v)

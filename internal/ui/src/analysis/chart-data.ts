@@ -188,17 +188,21 @@ export function prepareChart(
     mode === 'pie' ||
     mode === 'donut' ||
     mode === 'waterfall' ||
-    mode === 'funnel';
+    mode === 'funnel' ||
+    mode === 'pareto' ||
+    mode === 'treemap';
   const limit =
-    mode === 'horizontal'
+    mode === 'horizontal' || mode === 'pareto'
       ? 24
-      : mode === 'heatmap'
-        ? 28
-        : mode === 'waterfall'
-          ? 20
-          : mode === 'funnel' || mode === 'radar'
-            ? 12
-            : 60;
+      : mode === 'treemap'
+        ? 36
+        : mode === 'heatmap'
+          ? 28
+          : mode === 'waterfall'
+            ? 20
+            : mode === 'funnel' || mode === 'radar'
+              ? 12
+              : 60;
   const points = allRows.slice(0, limit);
   const series = allSeries.slice(0, single ? 1 : 12);
   const percent = points.some((row) =>
@@ -215,7 +219,13 @@ export function prepareChart(
       positive.push({ v, i });
     }
   }
-  const pie = positive.slice(0, mode === 'funnel' ? 12 : 16);
+  const rankedPositive =
+    mode === 'pareto' || mode === 'treemap'
+      ? [...positive].sort((a, b) => b.v - a.v || a.i - b.i)
+      : positive;
+  const pieLimit =
+    mode === 'funnel' ? 12 : mode === 'pareto' ? 24 : mode === 'treemap' ? 36 : 16;
+  const pie = rankedPositive.slice(0, pieLimit);
   return { allRows, allSeries, points, series, values, percent, compared, positive, pie, mode };
 }
 
@@ -316,7 +326,12 @@ export function describeChart(
   mode = 'bar',
 ): ChartDescription {
   const p = prepareChart(result, mode);
-  const isPositiveOnly = p.mode === 'pie' || p.mode === 'donut' || p.mode === 'funnel';
+  const isPositiveOnly =
+    p.mode === 'pie' ||
+    p.mode === 'donut' ||
+    p.mode === 'funnel' ||
+    p.mode === 'pareto' ||
+    p.mode === 'treemap';
   const rowIndices = isPositiveOnly ? p.pie.map((x) => x.i) : p.points.map((_, i) => i);
   const seriesIndices = p.series.map((_, i) => i);
   let drawableCells = rowIndices.reduce(

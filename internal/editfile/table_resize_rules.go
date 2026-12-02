@@ -83,7 +83,8 @@ func (m tableResize) resizeRules(ctx context.Context, raw []byte) ([]byte, error
 		switch t := e.token.(type) {
 		case xml.StartElement:
 			if e.local() == "dataValidation" || e.local() == "conditionalFormatting" {
-				if t.Name.Space == mainNS {
+				switch t.Name.Space {
+				case mainNS:
 					refs := attribute(t, "", "sqref")
 					next, err := m.ruleRefs(refs)
 					if err != nil {
@@ -94,7 +95,7 @@ func (m tableResize) resizeRules(ctx context.Context, raw []byte) ([]byte, error
 						ps = append(ps, more...)
 						return err
 					}
-				} else if t.Name.Space == x14NS {
+				case x14NS:
 					node = len(e.stack)
 				}
 			}

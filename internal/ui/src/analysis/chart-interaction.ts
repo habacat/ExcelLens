@@ -90,7 +90,7 @@ export function bindChartInteraction(
     }
     const point = points[p.row];
     const seriesName = series[p.col] ?? '';
-    if (point && onPick) {
+    if (point && !point.isOther && onPick) {
       onPick(point.keys, seriesName);
     }
   };

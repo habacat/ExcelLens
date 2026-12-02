@@ -76,13 +76,13 @@ func TestRealXLSXAccountingZeroFormatWithAlignmentCharacters(t *testing.T) {
 	var styles strings.Builder
 	styles.WriteString(`<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="3">`)
 	for i, format := range formats {
-		styles.WriteString(fmt.Sprintf(`<numFmt numFmtId="%d" formatCode="`, 164+i))
+		fmt.Fprintf(&styles, `<numFmt numFmtId="%d" formatCode="`, 164+i)
 		xml.EscapeText(&styles, []byte(format))
 		styles.WriteString(`"/>`)
 	}
 	styles.WriteString(`</numFmts><cellXfs count="5"><xf numFmtId="0"/>`)
 	for i := range formats {
-		styles.WriteString(fmt.Sprintf(`<xf numFmtId="%d"/>`, 164+i))
+		fmt.Fprintf(&styles, `<xf numFmtId="%d"/>`, 164+i)
 	}
 	styles.WriteString(`<xf numFmtId="2"/></cellXfs></styleSheet>`)
 	var row strings.Builder
@@ -97,7 +97,7 @@ func TestRealXLSXAccountingZeroFormatWithAlignmentCharacters(t *testing.T) {
 		if i%3 == 2 {
 			raw = "-0.0000E+0"
 		}
-		row.WriteString(fmt.Sprintf(`<c r="%s" s="%d"><f>`, cell, 1+i%3))
+		fmt.Fprintf(&row, `<c r="%s" s="%d"><f>`, cell, 1+i%3)
 		xml.EscapeText(&row, []byte(fx))
 		row.WriteString(`</f><v>` + raw + `</v></c>`)
 	}

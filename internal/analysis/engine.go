@@ -464,10 +464,89 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		}
 		return slices.Compare(a.Keys, b.Keys) < 0
 	})
-	if err := applyComparisons(ctx, q, &result, groups, colTotals, grand, plan, &distinctUsed, memory); err != nil {
+	var otherGroup *metricGroup
+	if q.Top > 0 && q.TopOther && len(result.Rows) > q.Top {
+		tail := result.Rows[q.Top:]
+		otherGroup = &metricGroup{
+			buckets: make(map[string][]accumulator),
+			total:   make([]accumulator, stateCount),
+		}
+		otherDistinct := 0
+		for _, tailRow := range tail {
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+			g := groups[groupKey(tailRow.Keys)]
+			if g == nil {
+				continue
+			}
+			otherGroup.count += g.count
+			if err := mergeMetrics(ctx, otherGroup.total, g.total, fullNeeds, &otherDistinct, memory); err != nil {
+				return Result{}, err
+			}
+			for _, col := range g.columns {
+				bucket := otherGroup.buckets[col]
+				if bucket == nil {
+					if err := memory.reserve(int64(stateCount)*128 + 64); err != nil {
+						return Result{}, err
+					}
+					bucket = make([]accumulator, stateCount)
+					otherGroup.buckets[col] = bucket
+					otherGroup.columns = append(otherGroup.columns, col)
+				}
+				if err := mergeMetrics(ctx, bucket, g.buckets[col], fullNeeds, &otherDistinct, memory); err != nil {
+					return Result{}, err
+				}
+			}
+		}
+		otherKeys := make([]string, len(rowFields))
+		if len(otherKeys) > 0 {
+			otherKeys[0] = "其他"
+		}
+		otherRow := ResultRow{
+			Keys:         otherKeys,
+			Count:        otherGroup.count,
+			IsOther:      true,
+			OtherCount:   len(tail),
+			Values:       make([]Cell, len(result.ColumnKeys)),
+			MetricValues: make([][]Cell, len(result.ColumnKeys)),
+			MetricTotals: make([]Cell, count),
+		}
+		for i, m := range metrics {
+			otherRow.MetricTotals[i], err = plan.evalMetric(ctx, i, m, otherGroup.total, q.Precision)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		if err := memory.reserve(cellTextBytes(otherRow.MetricTotals)); err != nil {
+			return Result{}, err
+		}
+		otherRow.Total = otherRow.MetricTotals[0]
+		for j, col := range result.ColumnKeys {
+			otherRow.MetricValues[j] = make([]Cell, count)
+			if a, ok := otherGroup.buckets[col]; ok {
+				for i, m := range metrics {
+					otherRow.MetricValues[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
+					if err != nil {
+						return Result{}, err
+					}
+				}
+			}
+			if err := memory.reserve(cellTextBytes(otherRow.MetricValues[j])); err != nil {
+				return Result{}, err
+			}
+			otherRow.Values[j] = otherRow.MetricValues[j][0]
+		}
+		rolled := make([]ResultRow, q.Top+1)
+		copy(rolled, result.Rows[:q.Top])
+		rolled[q.Top] = otherRow
+		clear(result.Rows[q.Top:])
+		result.Rows = rolled
+	}
+	if err := applyComparisons(ctx, q, &result, groups, otherGroup, colTotals, grand, plan, &distinctUsed, memory); err != nil {
 		return Result{}, err
 	}
-	if q.Top > 0 && len(result.Rows) > q.Top {
+	if q.Top > 0 && !q.TopOther && len(result.Rows) > q.Top {
 		clear(result.Rows[q.Top:])
 		result.Rows = result.Rows[:q.Top:q.Top]
 		result.Truncated = true

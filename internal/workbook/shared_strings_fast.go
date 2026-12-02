@@ -160,7 +160,7 @@ func fastSimpleTextBytes(part []byte) ([]byte, bool) {
 }
 
 func fastXMLTextBytes(contents []byte) bool {
-	if bytes.IndexAny(contents, "<&\r") >= 0 || bytes.Contains(contents, []byte("]]>")) {
+	if bytes.ContainsAny(contents, "<&\r") || bytes.Contains(contents, []byte("]]>")) {
 		return false
 	}
 	for _, c := range contents {

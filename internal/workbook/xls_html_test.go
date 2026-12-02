@@ -26,9 +26,10 @@ func TestOfficeHTMLXLSMergedCoordinatesTextAndReadOnlyCache(t *testing.T) {
 	for _, encoding := range []string{"utf8", "utf8bom", "utf16be"} {
 		t.Run(encoding, func(t *testing.T) {
 			data := []byte(officeHTMLFixture)
-			if encoding == "utf8bom" {
+			switch encoding {
+			case "utf8bom":
 				data = append([]byte{0xef, 0xbb, 0xbf}, data...)
-			} else if encoding == "utf16be" {
+			case "utf16be":
 				data = []byte{0xfe, 0xff}
 				for _, unit := range utf16.Encode([]rune(officeHTMLFixture)) {
 					data = binary.BigEndian.AppendUint16(data, unit)

@@ -36,7 +36,7 @@ func (t pivotTableXML) dateFilters(fields int, date1904 bool) ([]pivotDateFilter
 				if i > 0 {
 					want = ops.second
 				}
-				if op.Op != want && !(op.Op == "" && want == "equal") {
+				if op.Op != want && (op.Op != "" || want != "equal") {
 					return nil, ErrXLSX
 				}
 				n, err := strconv.ParseFloat(op.Value, 64)

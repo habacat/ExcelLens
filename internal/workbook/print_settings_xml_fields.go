@@ -212,7 +212,8 @@ func isPrintHeaderText(name string) bool {
 func readPrintText(ctx context.Context, d *xml.Decoder, start xml.StartElement, depth int) (string, bool, error) {
 	valid := true
 	for _, attr := range start.Attr {
-		if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !(attr.Name.Space == "http://www.w3.org/XML/1998/namespace" && attr.Name.Local == "space" && (attr.Value == "preserve" || attr.Value == "default")) {
+		isXMLSpace := attr.Name.Space == "http://www.w3.org/XML/1998/namespace" && attr.Name.Local == "space" && (attr.Value == "preserve" || attr.Value == "default")
+		if attr.Name.Space != "xmlns" && attr.Name.Local != "xmlns" && !isXMLSpace {
 			valid = false
 		}
 	}

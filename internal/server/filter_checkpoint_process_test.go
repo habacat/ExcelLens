@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,5 +182,5 @@ func TestFilterCheckpointMillionActualCSVAndExternalSort(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Log(fmt.Sprintf("actual million data rows; confirmed=%d; fully checked sorted positions=%d; journal=%d bytes", cursor.Next, position, final.DataBytes))
+	t.Logf("actual million data rows; confirmed=%d; fully checked sorted positions=%d; journal=%d bytes", cursor.Next, position, final.DataBytes)
 }

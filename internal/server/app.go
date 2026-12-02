@@ -186,10 +186,10 @@ func (a *App) Serve(ln net.Listener) error {
 func (a *App) cancelBackgroundTasks() {
 	a.mu.Lock()
 	a.cancelAllLocked()
-	a.queryController.cancelLocked()
+	a.cancelLocked()
 	a.exports.cancelAllLocked()
 	a.mu.Unlock()
-	a.analysisController.cancelAll()
+	a.cancelAll()
 	a.cancelReconciliations()
 	a.cancelRecipeCaptures()
 	a.archiveMu.Lock()

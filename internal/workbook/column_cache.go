@@ -104,7 +104,7 @@ func (w *Workbook) cacheColumn(idx *SheetIndex, col int, v *cachedColumn) {
 	}
 	for c.size+v.bytes > columnCacheBudget && len(c.items) > 0 {
 		var oldest columnCacheKey
-		var tick uint64 = ^uint64(0)
+		var tick = ^uint64(0)
 		for k, item := range c.items {
 			if item.used < tick {
 				oldest = k
@@ -230,15 +230,16 @@ func cacheCell(v *cachedColumn, row int) (CellData, bool) {
 		return CellData{}, false
 	}
 	cell := CellData{Display: v.valueAt(row)}
-	if v.kind[row] == 2 {
+	switch v.kind[row] {
+	case 2:
 		cell.Type = "s"
-	} else if v.kind[row] == 3 {
+	case 3:
 		cell.Type = "n"
 		cell.Raw = cell.Display
 		if raw, ok := v.raw[row]; ok {
 			cell.Raw = raw
 		}
-	} else {
+	default:
 		cell.Type = "cachedValue"
 	}
 	return cell, true

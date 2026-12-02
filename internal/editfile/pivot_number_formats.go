@@ -94,7 +94,7 @@ func (p *xlsxPackage) applyPivotFormats(ctx context.Context, sheet string, plans
 				}
 				before := styles.number(base)
 				wanted, explicit := plan.formats.output[a]
-				if !explicit && !(old.contains(a.Row, a.Col) && plan.formats.previous[before] && edits[a].Style == "") {
+				if !explicit && (!old.contains(a.Row, a.Col) || !plan.formats.previous[before] || edits[a].Style != "") {
 					continue
 				}
 				if before == wanted {
