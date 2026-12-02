@@ -1,0 +1,126 @@
+{
+  "version": "1.23.1",
+  "result": "PASS",
+  "sourceCommit": "5204812e78f59591ba0f8578ea9147ad05492ced",
+  "tag": "v1.23.1",
+  "releaseURL": "https://github.com/habacat/ExcelLens/releases/tag/v1.23.1",
+  "publishedAtUTC": "2026-12-02T16:05:29Z",
+  "releaseId": 466560808,
+  "windowsPackage": {
+    "version": "1.23.1",
+    "result": "PASS",
+    "packagedFilesVerified": 124,
+    "exeBytes": 12457472,
+    "exeSHA256": "5260ad586a46ce6cc66df7970e0f4a0b6a9911f1eae725513311ff2ca209532c",
+    "zipSHA256": "1fc8f390e540d28730eedfc6e42fabc207f3ca4127f42c983eda73bb5b8f5cea",
+    "checks": [
+      "ZIP CRC",
+      "every file equals the release directory",
+      "EXE SHA-256 and PE header",
+      "version"
+    ]
+  },
+  "sourcePackage": {
+    "version": "1.23.1",
+    "result": "PASS",
+    "commit": "5204812e78f59591ba0f8578ea9147ad05492ced",
+    "filesVerified": 3889,
+    "zipSHA256": "285ef2d3c7fa9c8f5fc19e9d0b098b58d834c02aca228ed90935020e8210d5d5",
+    "checks": [
+      "ZIP CRC",
+      "exact Git file set",
+      "every Git blob",
+      "private fixtures excluded"
+    ]
+  },
+  "offlineRebuild": {
+    "result": "PASS",
+    "version": "ExcelLens 1.23.1",
+    "sha256": "5260ad586a46ce6cc66df7970e0f4a0b6a9911f1eae725513311ff2ca209532c",
+    "bytes": 12457472,
+    "emptyBuildCache": true,
+    "emptyModuleCache": true,
+    "goProxy": "off",
+    "cgo": false,
+    "nodeModules": false
+  },
+  "publicDownloadVerification": {
+    "result": "PASS",
+    "anonymous": true,
+    "manifestMatches": true,
+    "method": "HTTPS anonymous byte ranges, exact Content-Range-sized bodies assembled and matched to asset and local SHA-256",
+    "publicAssets": [
+      {
+        "name": "ExcelLens_1.23.1_Performance.json",
+        "bytes": 63576,
+        "sha256": "1110a5cf0ce25b36362c586a9a4aae0fcf6ac6bb42e615237e2b99bbfab1fd6a"
+      },
+      {
+        "name": "ExcelLens_1.23.1_SHA256SUMS.txt",
+        "bytes": 303,
+        "sha256": "c89448deb256c60a86669bf7d1ce566bc05de838e6205db72437954e2096d5d7"
+      },
+      {
+        "name": "ExcelLens_1.23.1_Source_Full.zip",
+        "bytes": 16807463,
+        "sha256": "285ef2d3c7fa9c8f5fc19e9d0b098b58d834c02aca228ed90935020e8210d5d5"
+      },
+      {
+        "name": "ExcelLens_1.23.1_Windows_x64_Full.zip",
+        "bytes": 12919333,
+        "sha256": "1fc8f390e540d28730eedfc6e42fabc207f3ca4127f42c983eda73bb5b8f5cea"
+      }
+    ],
+    "url": "https://github.com/habacat/ExcelLens/releases/tag/v1.23.1",
+    "publishedAt": "2026-12-02T16:05:29Z",
+    "releaseId": 466560808
+  },
+  "sourceAndTagCI": [
+    {
+      "databaseId": 46920349299,
+      "headBranch": "main",
+      "headSha": "5204812e78f59591ba0f8578ea9147ad05492ced",
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/46920349299",
+      "jobs": [
+        {
+          "name": "check (ubuntu-latest)",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "check (windows-latest)",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "databaseId": 46921965570,
+      "headBranch": "v1.23.1",
+      "headSha": "5204812e78f59591ba0f8578ea9147ad05492ced",
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/46921965570",
+      "jobs": [
+        {
+          "name": "check (ubuntu-latest)",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "check (windows-latest)",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "darwinArm64": {
+    "crossCompiled": true,
+    "desktopRun": false
+  },
+  "desktopManualAcceptance": false,
+  "uiChartCleanup": "One Windows QA temporary directory removal returned EPERM after functional verification; the chart QA command exited non-zero."
+}
