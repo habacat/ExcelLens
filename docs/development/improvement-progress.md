@@ -4,7 +4,7 @@
 
 ### 1.23.0 散点趋势线裁剪与数据分析升级
 
-1.23.0 完成散点图趋势线矩形裁剪修复、FineBI 对标数据分析能力升级、前端子模块解耦与真实数据峰值内存压力观测。[版本说明](../releases/1.23.0.md) · [专项收据](../../validation/1.23.0/workflow-verification.json)
+1.23.0 已于 2026-12-02 公开发布，标签 `v1.23.0` 指向 `b8e14fd`。Windows 包的 122 项、源码包的 3,852 项、独立离线复建（UPX 压缩 EXE `12,056,064 B`，SHA-256 逐字节一致）与四件公开附件的匿名下载摘要均通过核验。主线与标签的四个 Windows/Ubuntu 作业全部通过。[发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.23.0) · [发布核验](../../validation/1.23.0/github-release.json) · [性能矩阵](../../validation/1.23.0/performance-baseline.json) · [版本说明](../releases/1.23.0.md) · [专项收据](../../validation/1.23.0/workflow-verification.json)
 
 - `scatterTrend()` 改用单位绘图矩形 Liang-Barsky 直线求交裁剪，修复端点独立截断纵坐标引起的斜率偏差。
 - 分析图表由 15 种扩展至 17 种（新增帕累托 ABC 80/20 图与矩形树图，内置模板增至 38 项），支持 TopN 精确累加器合并「其他」、组内排名（工作区 v8 / 分析方案 v6）与透视表零重查阈值预警高亮，六语言目录同步扩充至 5,200 条。
