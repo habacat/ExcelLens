@@ -17,6 +17,9 @@ import (
 // MaterializeStructure runs while the document lease is held. A confirmed
 // revision never shares a filename with a later branch of its undo history.
 func MaterializeStructure(ctx context.Context, dir string, doc *editdoc.Document, layout Layout, src *workbook.EditSourceFile, op editdoc.Structure) (string, error) {
+	if layout.Text != nil {
+		return materializeTextRecords(ctx, dir, doc, *layout.Text, src, op)
+	}
 	write := func(prior *xlsxPackage) (string, error) {
 		return materializeRevision(ctx, dir, doc, layout, src, doc.Snapshot(), doc.ColumnFormulas(), func(w io.Writer, source *workbook.EditSourceFile) (opc.Receipt, error) {
 			return rewriteStructureFrom(ctx, w, source, op, prior)

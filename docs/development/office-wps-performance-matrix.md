@@ -1,4 +1,14 @@
-# ExcelLens 1.23.0 与 Office Excel、WPS 表格性能对比矩阵
+# ExcelLens、Excel 和 WPS 性能测量
+
+## 1.24.0
+
+本版保留 A1 至 I4 共 25 个场景。原生应用使用独立 COM 进程和源文件的只读副本。遇到超时，测试程序按已登记的进程号和创建时间回收测试进程，再记录超时和跳过的重开测量。Windows 上将工作进程的输出写入临时文件，使超时后仍可读取进程归属记录。
+
+H1 的历史下载指标从服务确认生成文件起，计至客户端收完数据并写入本机文件。本版另外记录 HTTP 接收与客户端写盘耗时。进程工作集以 MiB 计。浏览器的进程工作集之和可能重复计入共享页。配对回归与完整场景分别采样，各用自身的测试起点。
+
+使用 `tools/bench/compare_office_wps.py` 运行三款应用，`--excellens-only` 用于复测当前 ExcelLens 程序。`--include-fortest` 的四份实表由 `EXCELLENS_BENCH_I1` 至 `EXCELLENS_BENCH_I4` 指定。合成样本可由脚本生成。汇总、输入摘要和精度核对见[本版性能记录](../../validation/1.24.0/workflow-verification.json)，首页对比表由 `tools/bench/readme_matrix.py` 从公开记录生成。
+
+## 1.23.0 的对照记录
 
 2026-12-02 在同一台 Windows 机器上，对 **ExcelLens 1.23.0**（含 1.23.0 原始基线与两轮系统性能优化及全仓审计修复后的工作树两套实测）、**Microsoft Office Excel** 与 **WPS 表格** 进行了覆盖 9 个测试类别、25 个实测场景（另附同机 1.23.0 发行基准参考）的性能、内存占用与数据保真度对比测试。
 

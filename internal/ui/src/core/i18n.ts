@@ -48,8 +48,10 @@ export function parseMessageCatalog(text: string): Messages {
 
 function readLocalization(): Localization {
   const locale = document.documentElement.lang || fallbackLocale;
-  const source = document.getElementById('languageMessages')?.textContent;
+  const element = document.getElementById('languageMessages');
+  const source = element?.textContent;
   const messages = source ? parseMessageCatalog(source) : {};
+  if (element) element.textContent = '';
   return createLocalization(locale, messages);
 }
 

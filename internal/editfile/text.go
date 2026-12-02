@@ -246,6 +246,10 @@ func (d *recordDigest) sum() (value [32]byte) {
 // each record's field count and line ending, and verifies each consumed byte
 // against the fixed original digest before the caller can publish the copy.
 func WriteText(ctx context.Context, dst io.Writer, source *workbook.EditSourceFile, l TextLayout, proof string, edits map[editdoc.Address]editdoc.Value, options TextOptions) (TextResult, error) {
+	return writeTextRecords(ctx, dst, source, l, proof, edits, options, nil)
+}
+
+func writeTextRecords(ctx context.Context, dst io.Writer, source *workbook.EditSourceFile, l TextLayout, proof string, edits map[editdoc.Address]editdoc.Value, options TextOptions, change *editdoc.Structure) (TextResult, error) {
 	var result TextResult
 	if !l.Valid() || source.Size() != l.Size {
 		return result, ErrBinding
@@ -275,9 +279,13 @@ func WriteText(ctx context.Context, dst io.Writer, source *workbook.EditSourceFi
 	reader := newTextReader(in, int64(l.MarkBytes), l)
 	digest := recordDigest{h: sha256.New()}
 	seen, rows := 0, 0
-	err = scanText(ctx, reader, func(row int, rec textRecord) error {
+	lineEnding := "\r\n"
+	lastSourceEnding := ""
+	deleted := 0
+	written := 0
+	emit := func(row int, rec textRecord, deleting bool) error {
 		for i, field := range rec.fields {
-			if i > 0 {
+			if i > 0 && !deleting {
 				if err := buf.WriteByte(l.Delimiter); err != nil {
 					return err
 				}
@@ -288,6 +296,9 @@ func WriteText(ctx context.Context, dst io.Writer, source *workbook.EditSourceFi
 				}
 				field = v.Raw
 				seen++
+			}
+			if deleting {
+				continue
 			}
 			if options.Protect {
 				changed := separated.ProtectText(field)
@@ -304,11 +315,41 @@ func WriteText(ctx context.Context, dst io.Writer, source *workbook.EditSourceFi
 				return err
 			}
 		}
+		if deleting {
+			return nil
+		}
 		digest.add(rec)
-		rows = row
+		if rec.fields != nil {
+			written++
+		}
 		_, err := buf.WriteString(rec.ending)
 		return err
+	}
+
+	err = scanText(ctx, reader, func(row int, rec textRecord) error {
+		rows = row
+		lastSourceEnding = rec.ending
+		if rec.ending != "" {
+			lineEnding = rec.ending
+		}
+		if change != nil && change.Kind == "deleteRecords" && rec.fields != nil && deleted < len(change.TargetRows) && row == change.TargetRows[deleted] {
+			deleted++
+			return emit(row, rec, true)
+		}
+		if change != nil && change.Kind == "appendRecord" && rec.fields != nil && row == l.Rows && rec.ending == "" {
+			rec.ending = lineEnding
+		}
+		return emit(row, rec, false)
 	})
+	if err == nil && change != nil {
+		if change.Kind == "appendRecord" {
+			err = emit(l.Rows+1, textRecord{fields: append([]string(nil), change.Record...), ending: lastSourceEnding}, false)
+		}
+		if change.Kind == "deleteRecords" && deleted != len(change.TargetRows) {
+			return result, ErrTarget
+		}
+	}
+	result.Layout.Rows = written
 	if err != nil {
 		return result, err
 	}

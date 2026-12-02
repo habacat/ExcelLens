@@ -458,7 +458,7 @@ func (d *Document) validTransaction(tx transaction) bool {
 	switch tx.Action {
 	case "structure":
 		b := tx.NextBase
-		return len(tx.Patches) == 0 && tx.Rule == nil && formats.EditOOXML(d.Base.Source.Format) &&
+		return len(tx.Patches) == 0 && tx.Rule == nil && (formats.EditOOXML(d.Base.Source.Format) || formats.EditDelimited(d.Base.Source.Format)) &&
 			b.Name == d.Base.Name && b.Source.Format == d.Base.Source.Format && b.Source.Path != "" &&
 			b.Source.Book != d.Base.Source.Book && hexString(b.Source.Book, 32) &&
 			b.Source.Stamp != "" && json.Valid(b.Layout)
@@ -559,7 +559,8 @@ func (d *Document) commit(ctx context.Context, op Operation, prepare func([]Chan
 	}
 	switch op.Action {
 	case "structure":
-		if materialize == nil || len(op.Changes) != 0 || op.Rule != nil || !formats.EditOOXML(d.Base.Source.Format) {
+		textOp := formats.EditDelimited(d.Base.Source.Format) && (op.Structure.Kind == "appendRecord" || op.Structure.Kind == "deleteRecords")
+		if materialize == nil || len(op.Changes) != 0 || op.Rule != nil || (!formats.EditOOXML(d.Base.Source.Format) && !textOp) {
 			return 0, ErrInvalid
 		}
 		base, err := materialize(*op.Structure)

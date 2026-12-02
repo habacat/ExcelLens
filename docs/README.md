@@ -4,6 +4,8 @@
 
 | 目录 / 文件 | 用途 |
 | --- | --- |
+| [user/sql.md](user/sql.md) | 工作表查询、编辑副本和在线浏览 |
+| [releases/1.24.0.md](releases/1.24.0.md) | SQL 与浏览器性能 |
 | [user/editing.md](user/editing.md) | 网格编辑、公式、保护表及透视布局 |
 | [development/xlsx-grid-editing.md](development/xlsx-grid-editing.md) | 工作表写出、计算与结构编辑设计 |
 | [releases/1.11.0.md](releases/1.11.0.md) | 填充柄、跨簿粘贴、公式补全、工作表管理与历史压缩 |

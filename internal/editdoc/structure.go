@@ -9,6 +9,7 @@ type ReviewNote struct {
 }
 
 type Structure struct {
+	Record         []string             `json:"record,omitempty"`
 	Notes          []ReviewNote         `json:"notes,omitempty"`
 	Kind           string               `json:"kind"`
 	Sheet          string               `json:"sheet"`

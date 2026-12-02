@@ -20,6 +20,7 @@ import {
 
 export interface DatabasePanelOptions {
   readonly api: ApiClient;
+  readonly onLive: (config: DBConfig, table: {schema: string; name: string}) => void;
   readonly onOpened: (status: DBImportProgress) => Promise<void>;
 }
 
@@ -122,6 +123,12 @@ export class DatabasePanel {
     requireButton('databaseNext').addEventListener('click', () => this.changePage(1));
     requireButton('databaseImport').addEventListener('click', () => {
       void this.importTables();
+    });
+    requireButton('databaseLive').addEventListener('click', () => {
+      const [table] = this.selected;
+      if (table && this.selected.size === 1 && this.credentials && !this.busy) {
+        options.onLive(this.credentials, {schema: table.schema, name: table.name});
+      }
     });
     requireButton('databaseBack').addEventListener('click', () => this.back());
     requireButton('databaseCancel').addEventListener('click', () => this.cancel());
@@ -366,6 +373,9 @@ export class DatabasePanel {
     connectBtn.hidden = tables;
     connectBtn.disabled = this.busy || !this.options;
     const importBtn = requireButton('databaseImport');
+    const liveBtn = requireButton('databaseLive');
+    liveBtn.hidden = !tables;
+    liveBtn.disabled = this.busy || this.selected.size !== 1;
     importBtn.hidden = !tables;
     importBtn.disabled = this.busy || this.selected.size === 0;
 

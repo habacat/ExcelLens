@@ -108,6 +108,7 @@ import { FormulaInspector, parseFormula } from '../features/formula-inspector.ts
 import { SelectionInspector } from '../features/inspect.ts';
 import { MultiSort } from '../features/multi-sort.ts';
 import { NamedViews } from '../features/named-views.ts';
+import { SQLPanel } from '../features/sheet-sql.ts';
 import { DatabasePanel } from '../features/online-database.ts';
 import { Printing } from '../features/printing.ts';
 import { ProfileCenter } from '../features/profile.ts';
@@ -144,6 +145,7 @@ import { decodeOpenResult, decodeWorkbookStatus } from '../core/workbook-respons
 const MAX_BROWSER_SCROLL_PIXELS = 15_000_000;
 
 const WORKBOOK_COMMANDS: readonly string[] = [
+  'sheetSqlBtn',
   'copyMenuBtn',
   'selectionQuickBtn',
   'transposeOpenBtn',
@@ -643,7 +645,7 @@ function bootstrap(): void {
       return requireBound(databaseSnapshotsRef, 'databaseSnapshots');
     },
     get snapshots() {
-      return analyticsRef?.snapshots ?? null;
+      return getAnalytics().snapshots;
     },
   };
 
@@ -1623,47 +1625,54 @@ function bootstrap(): void {
   });
   transposeCenterRef = transposeCenter;
 
-  const analytics = new AnalysisWorkspace(requireEl('analysisRoot'), {
-    api,
-    post: transport.post,
-    session,
-    activity,
-    formats: fileFormats,
-    getSourceContext: gridSourceContext,
-    exportIssues: (jobId, protectCSV) => {
-      void exportCenter.startGenerated(
-        '/api/analysis/issues/export',
-        { jobId, protectCSV },
-        localize('ui.main.exceptionVerificationListComplete'),
-      );
-    },
-    exportClusters: (jobId, protectCSV) => {
-      void exportCenter.startGenerated(
-        '/api/analysis/clusters/export',
-        { jobId, protectCSV },
-        localize('ui.main.suspectedDuplicateCandidatesCompleteCount'),
-      );
-    },
-    onNavigate: (sheet, ref) => {
-      nav.navigateToCell(sheet, ref).catch((err: unknown) => toast(errorMessage(err), 'error'));
-    },
-    onOpen: () => {
-      getGridControls().hideCellMenu();
-      autoFilterUI.hide();
-      readingMode.close();
-      highlightMode.close();
-    },
-    workbookReady: new Promise<void>((resolve) => {
-      queueMicrotask(() => {
-        void workbookReady.then(resolve);
-      });
-    }),
-  });
-  analyticsRef = analytics;
+  function getAnalytics(): AnalysisWorkspace {
+    if (analyticsRef) return analyticsRef;
+    analyticsRef = new AnalysisWorkspace(requireEl('analysisRoot'), {
+      openButtonBound: true,
+      api,
+      post: transport.post,
+      session,
+      activity,
+      formats: fileFormats,
+      getSourceContext: gridSourceContext,
+      exportIssues: (jobId, protectCSV) => {
+        void exportCenter.startGenerated(
+          '/api/analysis/issues/export',
+          { jobId, protectCSV },
+          localize('ui.main.exceptionVerificationListComplete'),
+        );
+      },
+      exportClusters: (jobId, protectCSV) => {
+        void exportCenter.startGenerated(
+          '/api/analysis/clusters/export',
+          { jobId, protectCSV },
+          localize('ui.main.suspectedDuplicateCandidatesCompleteCount'),
+        );
+      },
+      onNavigate: (sheet, ref) => {
+        nav.navigateToCell(sheet, ref).catch((err: unknown) => toast(errorMessage(err), 'error'));
+      },
+      onOpen: () => {
+        getGridControls().hideCellMenu();
+        autoFilterUI.hide();
+        readingMode.close();
+        highlightMode.close();
+      },
+      workbookReady: new Promise<void>((resolve) => {
+        queueMicrotask(() => {
+          void workbookReady.then(resolve);
+        });
+      }),
+    });
+    analyticsRef.bookChanged(S.workbookKey, S.book);
+    return analyticsRef;
+  }
+  requireButton('analysisOpenBtn').addEventListener('click', () => { void getAnalytics().open(); });
+  if (new URLSearchParams(window.location.search).has('analysisSheet')) getAnalytics();
 
   exposeAnalyticsDiagnosticsBridge({
-    diagnostics: () => analytics.diagnostics(),
-    refresh: () => analytics.refresh(),
+    diagnostics: () => getAnalytics().diagnostics(),
+    refresh: () => getAnalytics().refresh(),
   });
 
   const reconcileCenter = new Reconcile({
@@ -1672,8 +1681,8 @@ function bootstrap(): void {
     toast,
     colName: columnName,
     navigate: (sheet, ref) => nav.navigateToCell(sheet, ref),
-    navigateAnalysis: (sheet, row, col) => analytics.navigateSheet(sheet, row, col),
-    closeAnalysis: () => analytics.close(),
+    navigateAnalysis: (sheet, row, col) => getAnalytics().navigateSheet(sheet, row, col),
+    closeAnalysis: () => analyticsRef?.close(),
     onExport: (jobId, protectCSV, label, options = {}) =>
       exportCenter.startGenerated('/api/reconcile/export', { jobId, protectCSV, ...options }, label),
     onAuditExport: (path, payload, label) => exportCenter.startGenerated(path, payload, label),
@@ -1688,8 +1697,8 @@ function bootstrap(): void {
     formats: fileFormats,
     fieldLimits: fileFormats.composition,
     navigate: (sheet, ref) => nav.navigateToCell(sheet, ref),
-    navigateAnalysis: (sheet, row, col) => analytics.navigateSheet(sheet, row, col),
-    closeAnalysis: () => analytics.close(),
+    navigateAnalysis: (sheet, row, col) => getAnalytics().navigateSheet(sheet, row, col),
+    closeAnalysis: () => analyticsRef?.close(),
     canRun: () => workbookIO.canOpenWorkbook(),
     context: () => ({
       bookKey: S.workbookKey,
@@ -1879,6 +1888,7 @@ function bootstrap(): void {
     ),
     buttonCommand(localize('ui.main.databaseSnapshots'), 'databaseSnapshotsBtn', localize('ui.main.solidificationSavingVerificationDatabase')),
     buttonCommand(localize('ui.common.search'), 'searchOpenBtn', localize('ui.main.searchFormulaOrValueSearch'), 'Ctrl+F'),
+    buttonCommand(localize('ui.sql.title'), 'sheetSqlBtn', 'SQL'),
     buttonCommand(localize('ui.main.filter'), 'filterOpenBtn', localize('ui.main.automaticFilteringHeaderDropdown'), 'Ctrl+Shift+L'),
     buttonCommand(localize('ui.common.clearFilters'), 'clearFilterBtn', localize('ui.main.clearFilterRestoreOriginalOrder')),
     buttonCommand(localize('ui.main.sort'), 'multiSortBtn', localize('ui.main.multiLevelCustomSortingMulti')),
@@ -2030,13 +2040,32 @@ function bootstrap(): void {
       state: S,
       toast,
       adoptTask: (start, item) => sheetController.adoptRecoveredTask(start, item),
-      analysis: (job, status) => analytics.reopenJob(job, status),
+      analysis: (job, status) => getAnalytics().reopenJob(job, status),
       reconcile: (job, status) => reconcileCenter.reopenJob(job, status),
       workbookReady: () => workbookReady,
     }),
   });
 
+  const sqlPanel = new SQLPanel({
+    api,
+    source: () => {
+      if (!S.opened || !S.sheet) return null;
+      const doc = editCopy?.grid.active ? editCopy.data?.document : null;
+      return { book: S.book, sheet: S.sheet, columns: S.maxCol,
+        document: doc ? { id: doc.id, binding: doc.binding } : undefined, revision: doc?.revision };
+    },
+    apply: async (plan) => {
+      if (!editCopy?.grid.active || editCopy.pending || editCopy.abort) return false;
+      const applied = plan.structure
+        ? await editCopy.commit('structure', undefined, { structure: plan.structure, direct: true })
+        : await editCopy.commit('change', plan.changes, { direct: true });
+      if (!applied) throw new Error(requireEl('editCopyStatus').textContent || localize('ui.sql.changed'));
+      return true;
+    },
+    locate: (sheet, row) => { void nav.navigateToCell(sheet, `A${row}`); },
+  });
   const databasePanel = new DatabasePanel({
+    onLive: (config, table) => sqlPanel.openLive(config, table),
     api,
     onOpened: async (result) => {
       const current = await api('/api/status', undefined, decodeWorkbookStatus);

@@ -101,7 +101,11 @@ async function launch({errors=[],duration='8m',exe=process.env.QA_UIPROBE||path.
     if (!nativeScale) await harness.page.call('Emulation.setDeviceMetricsOverride',{width:1600,height:1050,deviceScaleFactor:1,mobile:false});
     await harness.page.call('Page.navigate',{url:harness.address});
     await harness.page.wait('document.readyState==="complete"&&!!window.ExcelLensSession');await harness.page.evaluate('window.ExcelLensSession.ready');return harness;
-  }catch(error){await harness.close();throw error;}
+  } catch (error) {
+    try { await harness.close(); }
+    catch (cleanup) { throw new AggregateError([error,cleanup], 'Browser launch and cleanup failed'); }
+    throw error;
+  }
 }
 // Reopen an actual exported file through a separate real application session.
 // The original tab keeps its workbook/result; this checks adapter data/types,

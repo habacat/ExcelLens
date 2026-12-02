@@ -248,3 +248,24 @@ func TestSparseTextMillion(t *testing.T) {
 		t.Logf("edits=%d sparse-read=%s commit-undo-redo=%s restore=%s journal=%d bytes write-and-verify=%s", count, took, commitTime, restoreTime, journal.Size(), time.Since(start))
 	}
 }
+
+func TestAppendedTextRecordPreservesFinalLineEnding(t *testing.T) {
+	isolateEditFileStorage(t)
+	for _, ending := range []string{"", "\n", "\r\n"} {
+		f := filepath.Join(t.TempDir(), "data.csv")
+		original := "id,value\r\n1,one" + ending
+		if err := os.WriteFile(f, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		source, layout, proof := openTextFixture(t, f)
+		var out bytes.Buffer
+		_, err := writeTextRecords(t.Context(), &out, source, layout, proof, nil, TextOptions{Encoding: "source"}, &editdoc.Structure{Kind: "appendRecord", Sheet: layout.Sheet, Record: []string{"2", "two"}})
+		sep := ending
+		if sep == "" {
+			sep = "\r\n"
+		}
+		if want := "id,value\r\n1,one" + sep + "2,two" + ending; err != nil || out.String() != want {
+			t.Fatalf("ending %q: got %q, want %q (%v)", ending, out.String(), want, err)
+		}
+	}
+}

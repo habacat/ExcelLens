@@ -33,6 +33,20 @@ func newAxisEdit(op editdoc.Structure, layout XLSXLayout) (axisEdit, error) {
 		}
 	}
 	op.Sheet = a.Sheet
+	if op.Kind == "deleteRecords" {
+		if len(op.TargetRows) == 0 || len(op.TargetRows) > formats.EditBatchCells {
+			return a, ErrTarget
+		}
+		previous := 0
+		for _, row := range op.TargetRows {
+			if row <= previous || row > formats.ExcelRows {
+				return a, ErrTarget
+			}
+			previous = row
+		}
+		a.rows, a.limit, a.action = true, formats.ExcelRows, "delete"
+		return a, nil
+	}
 	if op.Kind == "renameSheet" {
 		a.action = "rename"
 		if op.Name == "" || len(utf16.Encode([]rune(op.Name))) > 31 || strings.TrimSpace(op.Name) == "" ||
@@ -71,6 +85,13 @@ func newAxisEdit(op editdoc.Structure, layout XLSXLayout) (axisEdit, error) {
 
 // point maps a stored coordinate. Zero denotes a deleted member.
 func (a axisEdit) point(x int) int {
+	if a.Kind == "deleteRecords" {
+		before, deleted := slices.BinarySearch(a.TargetRows, x)
+		if deleted {
+			return 0
+		}
+		return x - before
+	}
 	end := a.At + a.Count
 	switch a.action {
 	case "insert":
@@ -104,6 +125,10 @@ func (a axisEdit) point(x int) int {
 // True when the operation changes the membership or order inside an object.
 // Moving all its columns or rows together carries the object intact.
 func (a axisEdit) changesMembers(lo, hi int) bool {
+	if a.Kind == "deleteRecords" {
+		first, _ := slices.BinarySearch(a.TargetRows, lo)
+		return first < len(a.TargetRows) && a.TargetRows[first] <= hi
+	}
 	last := a.At + a.Count - 1
 	switch a.action {
 	case "insert":
@@ -134,6 +159,16 @@ func (a axisEdit) interval(lo, hi int) (int, int, error) {
 	// Entire-axis references stay entire when Excel inserts at a boundary.
 	if lo == 1 && hi == a.limit {
 		return lo, hi, nil
+	}
+	if a.Kind == "deleteRecords" {
+		// Subtract deleted positions strictly before each endpoint of the half-open range.
+		before, _ := slices.BinarySearch(a.TargetRows, lo)
+		through, _ := slices.BinarySearch(a.TargetRows, hi+1)
+		left, right := lo-before, hi-through
+		if right < left {
+			return 0, 0, nil
+		}
+		return left, right, nil
 	}
 	if a.action == "delete" {
 		end := a.At + a.Count - 1

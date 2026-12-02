@@ -159,12 +159,16 @@ def stop_owned_process(proc):
         return
     try:
         if proc.is_running():
-            for child in reversed(proc.children(recursive=True)):
+            children = proc.children(recursive=True)
+            for child in reversed(children):
                 try:
                     child.kill()
                 except psutil.NoSuchProcess:
                     pass
             proc.kill()
+            _, alive = psutil.wait_procs([proc, *children], timeout=10)
+            if alive:
+                raise RuntimeError("isolated Office process did not exit")
     except psutil.NoSuchProcess:
         pass
 
@@ -1031,44 +1035,35 @@ def run_com_worker(progid, task, timeout_s, kwargs):
     payload = {"progid": progid, "task": task, **kwargs}
     cmd = [sys.executable, str(Path(__file__).resolve()), "--worker-json", json.dumps(payload)]
     t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("WORKER_JSON:")]
-        if lines:
-            return json.loads(lines[-1][len("WORKER_JSON:"):])
-        return {
-            "status": "ERROR",
-            "error": f"Worker exited {proc.returncode}: {proc.stderr[-500:]}",
-            "wallMs": round((time.perf_counter() - t0) * 1000, 2),
-        }
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        for line in output.splitlines():
-            if line.startswith("WORKER_OWNER:"):
-                pid, created = json.loads(line[len("WORKER_OWNER:"):])
-                try:
-                    process = psutil.Process(pid)
-                    if process.create_time() == created:
-                        stop_owned_process(process)
-                except psutil.NoSuchProcess:
-                    pass
-        return {
-            "status": "TIMEOUT",
-            "timeoutSeconds": timeout_s,
-            "error": f"Timed out after {timeout_s}s",
-            "wallMs": round((time.perf_counter() - t0) * 1000, 2),
-        }
+    # A timed-out subprocess on Windows may return no partial pipe output.
+    # Keep the flushed ownership marker independently of the worker's lifetime.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as output:
+        try:
+            proc = subprocess.run(
+                cmd, stdout=output, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout_s,
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired:
+            output.seek(0)
+            for line in output:
+                if line.startswith("WORKER_OWNER:"):
+                    pid, created = json.loads(line[len("WORKER_OWNER:"):])
+                    try:
+                        process = psutil.Process(pid)
+                        if process.create_time() == created:
+                            stop_owned_process(process)
+                    except psutil.NoSuchProcess:
+                        pass
+            return {"status":"TIMEOUT", "timeoutSeconds":timeout_s, "error":f"Timed out after {timeout_s}s",
+                    "wallMs":round((time.perf_counter()-t0)*1000,2)}
+        output.seek(0)
+        for line in output:
+            if line.startswith("WORKER_JSON:"):
+                return json.loads(line[len("WORKER_JSON:"):])
+        return {"status":"ERROR", "error":f"Worker exited {proc.returncode}: {proc.stderr[-500:]}",
+                "wallMs":round((time.perf_counter()-t0)*1000,2)}
 
 
 # ---------------------------------------------------------------------------
@@ -1533,8 +1528,11 @@ def run_excellens_edit_save(uiprobe_exe: Path, file_path: Path, out_file: Path) 
                 sep = "&" if "?" in dl_route else "?"
                 dl_route += f"{sep}session={s.session_id}"
             data = s.download_bytes(dl_route, timeout=120)
+            received_at = time.perf_counter()
             out_file.write_bytes(data)
-            dl_ms = (time.perf_counter() - t_save) * 1000
+            written_at = time.perf_counter()
+            # Keep the original receive-and-save metric comparable across releases.
+            dl_ms = (written_at - t_save) * 1000
             mem = s.memory()
             verify_saved_ledger(file_path, out_file)
             return {
@@ -1545,6 +1543,8 @@ def run_excellens_edit_save(uiprobe_exe: Path, file_path: Path, out_file: Path) 
                 "editSaveVerifyMs": round((t_save - t_commit) * 1000, 2),
                 "editAndSaveMs": round(save_ms, 2),
                 "httpDownloadMs": round(dl_ms, 2),
+                "httpReceiveMs": round((received_at - t_save) * 1000, 2),
+                "clientWriteMs": round((written_at - received_at) * 1000, 2),
                 "totalMs": round(open_ms + save_ms, 2),
                 "totalWithHttpDownloadMs": round(open_ms + save_ms + dl_ms, 2),
                 "outBytes": len(data),
@@ -2113,7 +2113,7 @@ def main():
                 print(f"  R{r+1} EL: open={el_r[-1].get('openMs')}ms start={el_r[-1].get('editStartMs')}ms commit={el_r[-1].get('editCommitMs')}ms saveVerify={el_r[-1].get('editSaveVerifyMs')}ms editAndSave={el_r[-1].get('editAndSaveMs')}ms dl={el_r[-1].get('httpDownloadMs')}ms total={el_r[-1].get('totalMs')}ms peak={el_r[-1].get('peakWSetMB')}MB", flush=True)
         report["scenarios"]["H1"] = {
             "label": "Edit B3 & SaveAs Copy (100K rows, 2-sheet XLSX)",
-            "excellens": summarize_runs(el_r, ["openMs", "editStartMs", "editCommitMs", "editSaveVerifyMs", "editAndSaveMs", "httpDownloadMs", "totalMs", "totalWithHttpDownloadMs", "outBytes", "peakWSetMB"]),
+            "excellens": summarize_runs(el_r, ["openMs", "editStartMs", "editCommitMs", "editSaveVerifyMs", "editAndSaveMs", "httpDownloadMs", "httpReceiveMs", "clientWriteMs", "totalMs", "totalWithHttpDownloadMs", "outBytes", "peakWSetMB"]),
             "office": summarize_runs(of_r, ["openMs", "editAndSaveMs", "totalMs", "outBytes", "peakMainWSetMB", "peakTreeWSetMB"]) if run_desktop else prev.get("office", {"status": "SKIPPED"}),
             "wps": summarize_runs(wp_r, ["openMs", "editAndSaveMs", "totalMs", "outBytes", "peakMainWSetMB", "peakTreeWSetMB"]) if run_desktop else prev.get("wps", {"status": "SKIPPED"}),
         }

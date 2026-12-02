@@ -167,6 +167,7 @@
         <button id="searchOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.searchCtrlF`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>{{.T `html.main.search`}}</button>
         <button id="filterOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.filterCtrlShiftL`}}" aria-pressed="false"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-filter"/></svg>{{.T `html.main.filter`}}</button>
         <button id="clearFilterBtn" data-toolbar-priority="1" data-toolbar-when-enabled class="tool-button" type="button" disabled title="{{.T `html.main.clearFilters`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-filter-off"/></svg>{{.T `html.main.clearFilters`}}</button>
+        <button id="sheetSqlBtn" data-toolbar-priority="1" class="tool-button" type="button" disabled aria-haspopup="dialog" aria-controls="sqlDialog" title="{{.T `ui.sql.title`}}">SQL</button>
         <button id="multiSortBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.sort`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sort"/></svg>{{.T `html.main.sort`}}</button>
         <button id="freezeBtn" data-toolbar-priority="1" class="tool-button" type="button" disabled aria-haspopup="dialog" title="{{.T `html.main.freezePane`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-freeze"/></svg><span id="freezeBtnLabel">{{.T `html.main.freeze`}}</span></button>
         <span class="ribbon-sep" aria-hidden="true"></span>
@@ -1336,6 +1337,19 @@
     <div class="analysis-clusters-main"><section class="analysis-clusters-master" aria-label="{{.T `html.main.candidateGroups`}}"><div id="analysisClustersGroups" class="analysis-clusters-list"></div><div class="analysis-clusters-pager"><button id="analysisClustersPrev" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.previousPage`}}</button><span id="analysisClustersPage">{{.T `html.main.notYetChecked`}}</span><button id="analysisClustersNext" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.nextPage`}}</button></div></section><section class="analysis-clusters-detail" aria-label="{{.T `html.main.candidateOriginalText`}}"><h4 id="analysisClusterDetailTitle">{{.T `html.main.selectCandidateGroupsViewOriginal`}}</h4><div id="analysisClusterDetailKey" class="analysis-clusters-key"></div><div id="analysisClusterVariants" class="analysis-clusters-list"></div><div class="analysis-clusters-pager"><button id="analysisClusterVariantsPrev" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.previousPage`}}</button><span id="analysisClusterVariantsPage">{{.T `html.main.sourceLocationLimitedExample`}}</span><button id="analysisClusterVariantsNext" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.nextPage`}}</button></div></section></div>
     <div class="analysis-clusters-footer"><p id="analysisClustersStatus" class="analysis-clusters-status" role="status" aria-live="polite"></p><button id="analysisClustersConfirm" type="button" class="analysis-primary-button" disabled>{{.T `html.main.addTextMapping`}}</button><button id="analysisClustersExport" type="button" class="analysis-outline-button" disabled>{{.T `html.main.candidateCsvExport`}}</button><label><input id="analysisClustersCSVGuard" type="checkbox" checked>{{.T `html.main.csvTextProtection`}}</label></div>
   </dialog>
+  <dialog id="sqlDialog" class="float-dialog sql-dialog" aria-labelledby="sqlTitle">
+    <div class="dialog-head"><h2 id="sqlTitle" class="dialog-title">{{.T `ui.sql.title`}}</h2><span id="sqlSource"></span><button class="dialog-close" id="sqlClose" aria-label="{{.T `html.main.close`}}"></button></div>
+    <div class="dialog-body sql-body">
+      <div class="sql-controls"><label id="sqlHeaderLabel">{{.T `ui.sql.header`}} <input id="sqlHeader" type="number" min="1" required value="1"></label>
+        <select id="sqlExample" aria-label="{{.T `ui.sql.examples`}}"><option value="">{{.T `ui.sql.examples`}}</option><option value="select">SELECT *</option><option value="describe">DESCRIBE</option><option value="filter">{{.T `ui.sql.filter`}}</option><option value="group">{{.T `ui.sql.group`}}</option><option value="update">UPDATE</option><option value="insert">INSERT</option><option value="delete">DELETE</option></select></div>
+      <textarea id="sqlInput" rows="4" spellcheck="false" aria-label="SQL" maxlength="16384"></textarea>
+      <div class="sql-controls"><button type="button" id="sqlRun" class="primary-button compact" title="Ctrl+Enter">{{.T `ui.sql.run`}}</button><button type="button" id="sqlStop" class="mini-button" hidden>{{.T `ui.common.cancel`}}</button><button type="button" id="sqlApply" class="primary-button compact" hidden>{{.T `ui.sql.apply`}}</button><span id="sqlStatus" role="status"></span></div>
+      <div id="sqlResults" tabindex="0"></div>
+      <div class="sql-controls"><button id="sqlPrev" class="mini-button" disabled>{{.T `html.main.previousPage`}}</button><button id="sqlNext" class="mini-button" disabled>{{.T `html.main.nextPage`}}</button></div>
+      <details id="sqlViewTools"><summary>{{.T `ui.sql.view`}}</summary><div class="sql-controls"><select id="sqlViews" aria-label="{{.T `ui.sql.view`}}"></select><input id="sqlName" maxlength="100" placeholder="{{.T `ui.sql.name`}}" aria-label="{{.T `ui.sql.name`}}"><button id="sqlSave" class="mini-button">{{.T `ui.sql.save`}}</button><button id="sqlDelete" class="mini-button">{{.T `ui.sql.remove`}}</button></div></details>
+      <details><summary>{{.T `ui.sql.syntax`}}</summary><p>{{.T `ui.sql.instructions`}}</p><code>SELECT COUNT(*) AS n FROM sheet</code></details>
+    </div>
+  </dialog>
   <dialog id="databaseDialog" class="float-dialog database-dialog" aria-labelledby="databaseTitle">
     <div class="dialog-head">
       <h2 id="databaseTitle" class="dialog-title">{{.T `html.main.onlineDatabase`}}</h2>
@@ -1393,7 +1407,8 @@
         <button id="databaseBack" type="button" class="mini-button" hidden>{{.T `html.main.returnConnection`}}</button>
         <button id="databaseCancel" type="button" class="mini-button">{{.T `html.main.cancel`}}</button>
         <button id="databaseConnect" type="submit" form="databaseConnectionForm" class="primary-button compact">{{.T `html.main.readDirectory`}}</button>
-        <button id="databaseImport" type="button" class="primary-button compact" hidden disabled>{{.T `html.main.saveOpen`}}</button>
+        <button id="databaseLive" type="button" class="mini-button" hidden disabled>{{.T `ui.sql.live`}}</button>
+        <button id="databaseImport" type="button" class="primary-button compact" hidden disabled>{{.T `ui.sql.snapshot`}}</button>
       </div>
     </div>
   </dialog>

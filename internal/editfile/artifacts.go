@@ -209,7 +209,7 @@ func fileProof(ctx context.Context, file *os.File) (string, int64, error) {
 	}
 	h := sha256.New()
 	r := io.NewSectionReader(file, 0, info.Size())
-	buf := make([]byte, 256<<10)
+	buf := make([]byte, min(info.Size(), 256<<10))
 	var count int64
 	for {
 		if err := ctx.Err(); err != nil {

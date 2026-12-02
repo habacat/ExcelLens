@@ -192,6 +192,7 @@ export interface EditClipboard {
 }
 
 export interface EditStructure {
+  readonly record?: readonly string[];
   readonly notes?: readonly ReviewNote[];
   readonly kind: string;
   readonly sheet: string;

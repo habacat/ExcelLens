@@ -1,6 +1,7 @@
 package server
 
 import (
+	"io"
 	"net/http"
 
 	"excellens/internal/i18n"
@@ -12,6 +13,11 @@ type localizedResponse struct {
 }
 
 func (w localizedResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Preserve the HTTP writer's file-transfer path for verified downloads.
+func (w localizedResponse) ReadFrom(src io.Reader) (int64, error) {
+	return io.Copy(w.ResponseWriter, src)
+}
 
 func responseLocale(w http.ResponseWriter) i18n.Locale {
 	for w != nil {

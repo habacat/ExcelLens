@@ -61,7 +61,14 @@ func TestOnlineDatabaseRealReadOnlyWorkflow(t *testing.T) {
 			if len(metadata.Engines) != 5 {
 				t.Fatal(metadata.Engines)
 			}
-			catalogue := decodeResponse[onlinedb.Catalogue](t, reconcilePost(t, app, "/api/database/connect", cfg))
+			connected := reconcilePost(t, app, "/api/database/connect", cfg)
+			contract := decodeResponse[struct {
+				Truncated *bool `json:"truncated"`
+			}](t, connected)
+			if contract.Truncated == nil {
+				t.Fatal("catalogue response omitted its truncation status")
+			}
+			catalogue := decodeResponse[onlinedb.Catalogue](t, connected)
 			if len(catalogue.Tables) != 3 || catalogue.Truncated {
 				t.Fatal(catalogue)
 			}
@@ -74,6 +81,34 @@ func TestOnlineDatabaseRealReadOnlyWorkflow(t *testing.T) {
 				}
 				t.Fatal("missing table", name, catalogue)
 				return onlinedb.TableRef{}
+			}
+			// Live SELECT must return typed NULL independently of empty text and
+			// leave the session without a workbook or a new snapshot.
+			liveRequest := map[string]any{"connection": cfg, "table": get("ledger"), "sql": "SELECT * FROM sheet LIMIT 1"}
+			live := decodeResponse[sqlPage](t, reconcilePost(t, app, "/api/database/query", liveRequest))
+			if len(live.Rows) != 1 || len(live.Columns) < 7 || len(live.Rows[0].Values) != len(live.Columns) || live.More || app.currentWorkbook() != nil {
+				t.Fatal("live page or source binding", live)
+			}
+			// Bind a text identifier discovered in metadata and read only one
+			// row. This distinguishes a database NULL from an empty string.
+			key := `"` + strings.ReplaceAll(live.Columns[0], `"`, `""`) + `"`
+			liveRequest["sql"] = "SELECT * FROM sheet WHERE " + key + " = '00001' ORDER BY " + key
+			selected := decodeResponse[sqlPage](t, reconcilePost(t, app, "/api/database/query", liveRequest))
+			if len(selected.Rows) != 1 {
+				t.Fatal(selected)
+			}
+			cells := selected.Rows[0].Values
+			if cells[0] == nil || *cells[0] != "00001" || cells[1] == nil || *cells[1] != "9007199254740993.3100" || cells[2] != nil || cells[3] == nil || *cells[3] != "" {
+				t.Fatal("live precision or NULL changed", selected)
+			}
+			liveRequest["sql"] = "SELECT COUNT(*) AS n FROM sheet"
+			counted := decodeResponse[sqlPage](t, reconcilePost(t, app, "/api/database/query", liveRequest))
+			if len(counted.Rows) != 1 || counted.Rows[0].Values[0] == nil || *counted.Rows[0].Values[0] != "2" {
+				t.Fatal("live count", counted)
+			}
+			liveRequest["sql"] = "DELETE FROM sheet WHERE id=1"
+			if resp := reconcilePost(t, app, "/api/database/query", liveRequest); resp.Code == 200 {
+				t.Fatal("live query accepted a write")
 			}
 			job := submitDatabaseFixture(t, app, databaseImportRequest{cfg, []onlinedb.TableRef{get("ledger"), get("ledger_view")}})
 			if result := job.status(); result.Status != "done" || result.Rows != 2 || result.WorkbookKey == "" {

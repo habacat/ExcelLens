@@ -204,6 +204,14 @@ func parseExactSeq[S byteSeq](input S, trimUnicode func(S) S, allowAccounting bo
 	if rejectLeadingZero && len(s) > 1 && c0 == '0' && s[1] >= '0' && s[1] <= '9' {
 		return ExactNum{}, false
 	}
+	// Bank amounts and identifiers admitted above commonly contain only a
+	// sign, integral digits and a short fractional part. Two base-10 limbs
+	// avoid repeated 128-bit multiplication in the general grammar.
+	if len(s) <= 37 {
+		if value, ok := plainFixed(s, neg); ok {
+			return value, true
+		}
+	}
 	if len(s) >= maxSourceNumberBytes {
 		length := len(s)
 		if signed {
@@ -407,6 +415,50 @@ func parseExactSeq[S byteSeq](input S, trimUnicode func(S) S, allowAccounting bo
 		mant = s[:expIdx]
 	}
 	return buildFallbackRat(mant, neg, dec-exponent)
+}
+
+// plainFixed accepts up to 36 digits, so the signed mantissa always fits.
+func plainFixed[S byteSeq](s S, neg bool) (ExactNum, bool) {
+	var upper, lower uint64
+	digits, dot := 0, -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' && dot < 0 {
+			dot = digits
+			continue
+		}
+		if c < '0' || c > '9' {
+			return ExactNum{}, false
+		}
+		if digits == 18 {
+			upper, lower = lower, 0
+		}
+		lower = lower*10 + uint64(c-'0')
+		digits++
+	}
+	if digits == 0 || digits > 36 {
+		return ExactNum{}, false
+	}
+	scale := 0
+	if dot >= 0 {
+		scale = digits - dot
+		if scale > maxFixedScale {
+			return ExactNum{}, false
+		}
+	}
+	// Let the general path normalize trailing fractional zeroes.
+	if scale > 0 && s[len(s)-1] == '0' {
+		return ExactNum{}, false
+	}
+	var hi uint64
+	if digits > 18 {
+		var lo, carry uint64
+		hi, lo = bits.Mul64(upper, pow10[digits-18])
+		lower, carry = bits.Add64(lo, lower, 0)
+		hi += carry
+	}
+	lo, hi, _ := uint128ToSigned(lower, hi, neg)
+	return ExactNum{lo: lo, hi: hi, scale: uint8(scale)}, true
 }
 
 func parseExactFraction[S byteSeq](numStr, denStr S, neg bool) (ExactNum, bool) {

@@ -78,6 +78,8 @@
   "docs/development/improvement-progress.md",
   "docs/development/upstream-research.md",
   "docs/user/formats.md",
+  "docs/user/sql.md",
+  "validation/1.23.1/workflow-verification.json",
   "docs/user/interface.md",
   "docs/user/calculator.md",
   "docs/user/conversion.md",

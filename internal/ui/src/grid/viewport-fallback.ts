@@ -57,6 +57,7 @@ export interface ViewportFallbackDeps {
   readonly nextVisibleRow: (row: number) => number;
   readonly rowVisible: (row: number) => boolean;
   readonly activeMerge: (row: number, col: number) => MergeRange | null;
+  readonly domReady: () => boolean;
   readonly scheduleStylePaint: () => void;
 }
 
@@ -71,6 +72,7 @@ export class ViewportFallbackLayer {
   private readonly d: ViewportFallbackDeps;
   private palette: CanvasThemePalette | null = null;
   private readonly tiles = new Map<string, CachedCanvasTile>();
+  private idleRelease = 0;
   private identity = '';
   private lastStyles: readonly VisualStyle[] | null = null;
   private stylesVersion = 0;
@@ -114,6 +116,15 @@ export class ViewportFallbackLayer {
     }
   }
 
+  private releaseTiles(host: HTMLElement): void {
+    clearTimeout(this.idleRelease);
+    this.idleRelease = 0;
+    for (const { canvas } of this.tiles.values()) canvas.width = 0;
+    this.tiles.clear();
+    host.replaceChildren();
+    this.identity = '';
+  }
+
   paint(req: ViewportRequest | null): void {
     const {
       state: S,
@@ -142,22 +153,30 @@ export class ViewportFallbackLayer {
     if (!req) {
       cancelAnimationFrame(S.fallbackFrame);
       S.fallbackFrame = 0;
-      this.tiles.clear();
-      this.identity = '';
+      this.releaseTiles(host);
+      this.lastStyles = null;
       S.viewportActivity?.end();
       S.viewportActivity = null;
-      host.replaceChildren();
       host.hidden = true;
       return;
     }
     if (viewportCoversVisible(S.window, req)) {
       S.viewportActivity?.end();
       S.viewportActivity = null;
+      if (this.d.domReady() && S.renderedRows.size) {
+        host.hidden = true;
+        if (this.tiles.size && !this.idleRelease) {
+          this.idleRelease = window.setTimeout(() => this.releaseTiles(host), 250);
+        }
+        return;
+      }
     } else {
       S.viewportActivity ??= beginActivity(localize('ui.viewportPipeline.readingVisibleAreas'), {
         slot: 'viewportActivitySlot',
       });
     }
+    clearTimeout(this.idleRelease);
+    this.idleRelease = 0;
     const pos = req.position;
     const vw = pos?.w ?? 0;
     const vh = pos?.h ?? 0;
@@ -199,8 +218,7 @@ export class ViewportFallbackLayer {
       pixelH,
     ].join('|');
     if (this.identity !== identity) {
-      this.tiles.clear();
-      host.replaceChildren();
+      this.releaseTiles(host);
       this.identity = identity;
     }
     const lead = motion.predict(vw, vh, performance.now());
@@ -346,6 +364,7 @@ export class ViewportFallbackLayer {
         dirty: false,
       });
     }
+    for (const canvas of spares) canvas.width = 0;
     host.hidden = false;
     if (deferred) scheduleStylePaint();
   }

@@ -134,6 +134,7 @@ export interface AnalysisWorkspaceOptions {
   readonly onNavigate?: (sheet: string, ref: string) => void | Promise<void>;
   readonly onOpen?: () => void;
   readonly workbookReady?: Promise<void>;
+  readonly openButtonBound?: boolean;
   readonly askText?: (title: string, initial?: string, hint?: string) => Promise<string | null>;
   readonly downloadBlob?: (blob: Blob, filename: string) => void;
   readonly onToast?: (message: string, tone: ToastTone) => void;
@@ -709,6 +710,7 @@ export class AnalysisWorkspace {
       run: () => this.run(),
     });
 
+    if (!options.openButtonBound) byId('analysisOpenBtn')?.addEventListener('click', () => { void this.open(); });
     this.bind();
 
     const launchParams = new URLSearchParams(window.location.search);
@@ -1967,9 +1969,6 @@ export class AnalysisWorkspace {
   private bind(): void {
     requireButton('analysisCompositionOpen').addEventListener('click', () => {
       void this.composition.open();
-    });
-    byId('analysisOpenBtn')?.addEventListener('click', () => {
-      void this.open();
     });
     requireButton('analysisClose').addEventListener('click', () => this.close());
     this.root.querySelectorAll<HTMLElement>('[data-analysis-tab]').forEach((el) => {

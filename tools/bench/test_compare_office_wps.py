@@ -7,6 +7,24 @@ import compare_office_wps as bench
 
 
 class BenchmarkIntegrityTests(unittest.TestCase):
+    def test_timeout_reads_owned_pid_even_without_partial_stdout(self):
+        def timeout(command, **options):
+            options["stdout"].write('WORKER_OWNER:[99, 123.25]\n')
+            options["stdout"].flush()
+            raise bench.subprocess.TimeoutExpired(command, options["timeout"])
+        for creation_time in (123.25, 124.5):
+            process = Mock()
+            process.create_time.return_value = creation_time
+            with patch.object(bench.subprocess, "run", side_effect=timeout), \
+                 patch.object(bench.psutil, "Process", return_value=process), \
+                 patch.object(bench, "stop_owned_process") as stop:
+                result = bench.run_com_worker("Excel.Application", "open_only", 2, {})
+                self.assertEqual(result["status"], "TIMEOUT")
+                if creation_time == 123.25:
+                    stop.assert_called_once_with(process)
+                else:
+                    stop.assert_not_called()
+
     def test_partial_failure_is_visible(self):
         runs = [{"status": "PASS", "ms": 3}, {"status": "TIMEOUT", "error": "timeout"}]
         summary = bench.summarize_runs(runs, ["ms"])

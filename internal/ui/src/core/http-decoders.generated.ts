@@ -2652,6 +2652,15 @@ const isRowViewStatusResponse = /* @__PURE__ */ object({
   error: text,
   viewId: text,
 }, {});
+const isSQLView = /* @__PURE__ */ object({
+  name: text,
+  sheet: text,
+  sql: text,
+  header: numeric,
+}, {});
+const isSQLViewsResponse = /* @__PURE__ */ object({
+  views: /* @__PURE__ */ array(isSQLView),
+}, {});
 const isSaveReportResponse = /* @__PURE__ */ object({
   id: text,
 }, {});
@@ -2762,6 +2771,66 @@ const isSheetLayoutResponse = /* @__PURE__ */ object({}, {
 const isSheetRevisionResponse = /* @__PURE__ */ object({
   revision: numeric,
 }, {});
+const isSQLRow = /* @__PURE__ */ object({
+  values: /* @__PURE__ */ array(/* @__PURE__ */ oneOf(nil, text)),
+}, {
+  uncached: /* @__PURE__ */ array(numeric),
+  number: numeric,
+});
+const isReviewNote = /* @__PURE__ */ object({
+  sheet: text,
+  ref: text,
+  text: text,
+}, {});
+const isEditStructure = /* @__PURE__ */ object({
+  kind: text,
+  sheet: text,
+}, {
+  record: /* @__PURE__ */ array(text),
+  notes: /* @__PURE__ */ array(isReviewNote),
+  name: text,
+  at: numeric,
+  count: numeric,
+  before: numeric,
+  pivot: text,
+  rows: text,
+  columns: text,
+  data: text,
+  aggregate: text,
+  filter: text,
+  filterMode: text,
+  item: text,
+  calculatedItem: isPivotCalculatedItem,
+  valueFilter: isPivotValueFilter,
+  axes: isPivotAxes,
+  measures: /* @__PURE__ */ array(isPivotMeasure),
+  valuesAxis: isPivotValuesAxis,
+  labelFilter: isPivotLabelFilter,
+  dateFilter: isPivotDateFilter,
+  dateGroup: isPivotDateGroup,
+  paste: isPortableRange,
+  targetRows: /* @__PURE__ */ array(numeric),
+  pasteVisibleOnly: bool,
+  destinationSheet: text,
+  destination: text,
+  sourceRevision: text,
+  range: text,
+  formula: text,
+  replaceContents: bool,
+});
+const isSheetSQLResponse = /* @__PURE__ */ object({
+  columns: /* @__PURE__ */ array(text),
+  rows: /* @__PURE__ */ array(isSQLRow),
+  more: bool,
+}, {
+  notice: text,
+  orderRequired: bool,
+  missing: numeric,
+  matched: numeric,
+  command: text,
+  structure: isEditStructure,
+  changes: /* @__PURE__ */ array(isEditChange),
+});
 const isSourceNote = /* @__PURE__ */ object({
   ref: text,
   author: text,
@@ -3084,6 +3153,7 @@ export const decodeRowViewGroupsResponse = /* @__PURE__ */ decoder("RowViewGroup
 export const decodeRowViewStartResponse = /* @__PURE__ */ decoder("RowViewStartResponse", isRowViewStartResponse);
 export const decodeRowViewState = /* @__PURE__ */ decoder("RowViewState", isRowViewState);
 export const decodeRowViewStatusResponse = /* @__PURE__ */ decoder("RowViewStatusResponse", isRowViewStatusResponse);
+export const decodeSQLViewsResponse = /* @__PURE__ */ decoder("SQLViewsResponse", isSQLViewsResponse);
 export const decodeSaveReportResponse = /* @__PURE__ */ decoder("SaveReportResponse", isSaveReportResponse);
 export const decodeSearchHistoryApiResponse = /* @__PURE__ */ decoder("SearchHistoryApiResponse", isSearchHistoryApiResponse);
 export const decodeSearchPageApiResponse = /* @__PURE__ */ decoder("SearchPageApiResponse", isSearchPageApiResponse);
@@ -3093,6 +3163,7 @@ export const decodeSheetBatchResult = /* @__PURE__ */ decoder("SheetBatchResult"
 export const decodeSheetCreateResponse = /* @__PURE__ */ decoder("SheetCreateResponse", isSheetCreateResponse);
 export const decodeSheetLayoutResponse = /* @__PURE__ */ decoder("SheetLayoutResponse", isSheetLayoutResponse);
 export const decodeSheetRevisionResponse = /* @__PURE__ */ decoder("SheetRevisionResponse", isSheetRevisionResponse);
+export const decodeSheetSQLResponse = /* @__PURE__ */ decoder("SheetSQLResponse", isSheetSQLResponse);
 export const decodeSourceNotesResponse = /* @__PURE__ */ decoder("SourceNotesResponse", isSourceNotesResponse);
 export const decodeSourceTaskProgress = /* @__PURE__ */ decoder("SourceTaskProgress", isSourceTaskProgress);
 export const decodeSourceTaskResultEnvelope = /* @__PURE__ */ decoder("SourceTaskResultEnvelope", isSourceTaskResultEnvelope);

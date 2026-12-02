@@ -23,7 +23,7 @@ type Table struct {
 
 type Catalogue struct {
 	Tables    []Table `json:"tables"`
-	Truncated bool    `json:"truncated,omitempty"`
+	Truncated bool    `json:"truncated"`
 }
 
 type Column struct {
@@ -156,7 +156,11 @@ func (c *Connection) StreamTable(ctx context.Context, table TableRef, begin func
 		return i18n.Error("diagnostic.onlinedb.tables.invalidTableOrSchemaName")
 	}
 	query := "SELECT * FROM " + c.quote(table.Schema) + "." + c.quote(table.Name)
-	rows, err := c.db.QueryContext(c.readContext(ctx), query)
+	return c.streamQuery(ctx, query, nil, begin, emit)
+}
+
+func (c *Connection) streamQuery(ctx context.Context, query string, args []any, begin func(ReadDefinition) error, emit func([]Value) error) error {
+	rows, err := c.db.QueryContext(c.readContext(ctx), query, args...)
 	if err != nil {
 		return databaseError(err, "无法读取该表，请核对数据表权限或重新连接")
 	}

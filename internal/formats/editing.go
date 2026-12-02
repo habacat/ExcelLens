@@ -65,6 +65,8 @@ func EditExtension(ext string) string {
 	}
 }
 
+func EditDelimited(format string) bool { return format == "csv" || format == "tsv" }
+
 func EditOOXML(format string) bool { return format == "xlsx" || format == "xlsm" }
 
 type EditLimits struct {

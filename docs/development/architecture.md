@@ -17,6 +17,7 @@ internal/excelformula       两种 Excel 日期系统、精确十进制、精确
 internal/rowindex          高性能行偏移索引、mmap、临时查询文件配额、RowOrder/RowSet、行列显隐、RowProjection 与外部归并排序
 internal/styles            OOXML 样式表与主题色解析、差异样式与富文本字体、数字/会计/定点十进制/Excel 日期格式化及系统字体度量
 internal/workbook          格式适配、源值/布局、索引、缓存与查询
+internal/sheetsql          工作表及在线浏览共用的单表 SQL 语法和分页边界
 internal/onlinedb          数据库协议、只读目录、逐行类型转换
 internal/archives          容器目录、按需提取、完整性及缓存固定
 internal/analysis          精确十进制、透视、独立分析工作区
@@ -70,7 +71,8 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | styles | formats、excelformula |
 | taskmanager | Go 标准库（无内部依赖） |
 | workbook | zipread、conditional、excelformula、rowindex、styles、fileidentity、formats、localstore（快照暂存租约）、searchdsl、sourceview、searchresults |
-| onlinedb | formats、i18n |
+| sheetsql | Go 标准库 |
+| onlinedb | formats、i18n、sheetsql |
 | savedconfig | Go 标准库 |
 | transferjobs | localstore、savedconfig、i18n |
 | searchresults | formats、separated |

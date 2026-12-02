@@ -4,7 +4,15 @@ import type { PreviewResponse, SheetViewportResponse, StylesResponse } from '../
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { makeCellData, makeDefaultViewportPipelineDeps } from '../test-helpers/grid-fixture.ts';
 import { FrozenPanes } from './freeze.ts';
-import { ViewportPipeline } from './viewport-pipeline.ts';
+import { sameRenderedCell, ViewportPipeline } from './viewport-pipeline.ts';
+
+test('a reused cell repaints changed short-date formatting and hyperlink text', () => {
+  const cell = makeCellData(1, '45000', { display: '2023-03-15', shortDate: 'm/d', displayNumFmt: 14 });
+  assert.equal(sameRenderedCell(cell, { ...cell, shortDate: 'd/m' }), false);
+  assert.equal(sameRenderedCell(cell, { ...cell, displayNumFmt: 0 }), false);
+  const link = { kind: 'internal' as const, ref: 'A1', tooltip: 'First' };
+  assert.equal(sameRenderedCell({ ...cell, hyperlink: link }, { ...cell, hyperlink: { ...link, tooltip: 'Updated' } }), false);
+});
 
 test('ViewportPipeline.loadStylePalette tolerates Go null style slices, surfaces richTextNotice, and recovers from errors', async () => {
   const dom = installDom({ fromIndexHtml: true });
