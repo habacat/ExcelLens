@@ -4,6 +4,8 @@
 
 ### 1.22.1 分析计算与图表
 
+1.22.1 已于 2026-12-02 公开发布，标签 `v1.22.1` 指向 `d5d5db9`。Windows 包的 122 项、源码包的 3,834 项、独立离线复建与四件附件的匿名下载摘要均通过核验。主线与标签的四个 Windows/Ubuntu 作业通过。[发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.22.1) · [发布核验](../../validation/1.22.1/github-release.json) · [性能矩阵](../../validation/1.22.1/performance-baseline.json)
+
 - 数值计算采用有界精确中间值。601 位计算结果经过筛选、汇总、快照及 CSV/XLSX 导出后均保留，900 个互素分母的求和与独立整数通分一致。
 - 图表投影、布局、绘制和命中检测分离。15 种图表共 36 个导出包通过独立读回，窗口尺寸变化触发 0 次查询。
 - 标准 7 步、全仓竞态 8 步和 646 项前端测试通过。全仓静态分析 139 → 125 条，新增 0 条。三类真实只读样本的 5 项回归和两个无 CGO 交叉构建通过。桌面人工及原生 Office/WPS 实机对照未执行。[版本说明](../releases/1.22.1.md) · [专项收据](../../validation/1.22.1/workflow-verification.json)
