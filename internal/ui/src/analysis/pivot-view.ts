@@ -37,7 +37,11 @@ import {
 } from './charts.ts';
 import { comparisonScope, comparisonTitle } from './comparisons.ts';
 import type { AnalysisIssues } from './issues.ts';
-import { formatAnalysisNumber } from './numbers.ts';
+import {
+  formatAnalysisNumber,
+  matchesExactThreshold,
+  parseExactThreshold,
+} from './numbers.ts';
 import {
   AGGREGATIONS,
   effectiveMetrics,
@@ -702,9 +706,8 @@ export class AnalysisPivotView {
     });
 
     const alertRaw = this.pivotAlertValue.trim();
-    const alertThreshold =
-      this.pivotStyle === 'alert' && alertRaw !== '' ? Number(alertRaw) : Number.NaN;
-    const alertActive = this.pivotStyle === 'alert' && Number.isFinite(alertThreshold);
+    const alertThreshold = this.pivotStyle === 'alert' ? parseExactThreshold(alertRaw) : null;
+    const alertActive = this.pivotStyle === 'alert' && alertThreshold !== null;
     const body = document.createElement('tbody');
     const addValue = (
       tr: HTMLTableRowElement,
@@ -719,32 +722,28 @@ export class AnalysisPivotView {
       td.className = 'analysis-number';
       td.title = comparisonTitle(cell);
       if (allowStyle && this.pivotStyle !== 'none') {
-        const num = chartNumber(cell);
-        if (num !== null && Number.isFinite(num)) {
-          const maxAbs = metricMaxAbs[metricIdx] ?? 0;
-          if (this.pivotStyle === 'bars' && maxAbs > 0) {
-            const pct = Math.max(2, Math.min(100, (Math.abs(num) / maxAbs) * 100));
-            td.classList.add('has-data-bar');
-            if (num < 0) td.classList.add('is-neg');
-            td.style.setProperty('--bar-pct', `${pct.toFixed(1)}%`);
-          } else if (this.pivotStyle === 'heat' && maxAbs > 0) {
-            const alpha = Math.max(0.06, Math.min(0.42, (Math.abs(num) / maxAbs) * 0.42));
-            td.classList.add('has-heat-cell');
-            if (num < 0) td.classList.add('is-neg');
-            td.style.setProperty('--heat-alpha', alpha.toFixed(3));
-          } else if (this.pivotStyle === 'sign') {
-            if (num > 0) td.classList.add('is-pos-val');
-            else if (num < 0) td.classList.add('is-neg-val');
-          } else if (alertActive) {
-            const matched =
-              this.pivotAlertOp === 'gt'
-                ? num > alertThreshold
-                : this.pivotAlertOp === 'gte'
-                  ? num >= alertThreshold
-                  : this.pivotAlertOp === 'lt'
-                    ? num < alertThreshold
-                    : num <= alertThreshold;
-            if (matched) td.classList.add('has-alert-cell');
+        if (this.pivotStyle === 'alert') {
+          if (alertActive && matchesExactThreshold(cell, this.pivotAlertOp, alertThreshold)) {
+            td.classList.add('has-alert-cell');
+          }
+        } else {
+          const num = chartNumber(cell);
+          if (num !== null && Number.isFinite(num)) {
+            const maxAbs = metricMaxAbs[metricIdx] ?? 0;
+            if (this.pivotStyle === 'bars' && maxAbs > 0) {
+              const pct = Math.max(2, Math.min(100, (Math.abs(num) / maxAbs) * 100));
+              td.classList.add('has-data-bar');
+              if (num < 0) td.classList.add('is-neg');
+              td.style.setProperty('--bar-pct', `${pct.toFixed(1)}%`);
+            } else if (this.pivotStyle === 'heat' && maxAbs > 0) {
+              const alpha = Math.max(0.06, Math.min(0.42, (Math.abs(num) / maxAbs) * 0.42));
+              td.classList.add('has-heat-cell');
+              if (num < 0) td.classList.add('is-neg');
+              td.style.setProperty('--heat-alpha', alpha.toFixed(3));
+            } else if (this.pivotStyle === 'sign') {
+              if (num > 0) td.classList.add('is-pos-val');
+              else if (num < 0) td.classList.add('is-neg-val');
+            }
           }
         }
       }

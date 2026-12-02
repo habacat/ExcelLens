@@ -47,7 +47,6 @@ func (b *CalculationBook) calculateArrays(ctx context.Context, patches map[editd
 		if v.Kind == "" {
 			continue
 		}
-		cell := b.cells[addr]
 		if v.Kind != "formula" {
 			delete(specs, addr)
 			continue
@@ -56,7 +55,7 @@ func (b *CalculationBook) calculateArrays(ctx context.Context, patches map[editd
 		if formulaBytes > formats.EditCalcFormulaBytes {
 			return nil, ErrCalcCapacity
 		}
-		tag := cell.tag
+		tag := b.cellTag(addr)
 		if requested, ok := explicit[addr]; ok {
 			tag = requested
 		}
@@ -100,7 +99,7 @@ func (b *CalculationBook) calculateArrays(ctx context.Context, patches map[editd
 	oldMembers := map[editdoc.Address]bool{}
 	for addr, tag := range specs {
 		shapes[addr] = tag.area
-		if old := b.cells[addr].tag; old.kind == "array" {
+		if old := b.cellTag(addr); old.kind == "array" {
 			cells, err := old.area.addresses(addr.Sheet)
 			if err != nil {
 				return nil, ErrCalcCapacity
@@ -144,8 +143,9 @@ func (b *CalculationBook) calculateArrays(ctx context.Context, patches map[editd
 		if stable {
 			calc.ArrayMembers = make(map[editdoc.Address]editdoc.Value)
 			for a := range run.released {
-				if patches[a].Kind == "" && b.cells[a].value.Kind != "" {
-					calc.ArrayMembers[a] = editdoc.Value{Kind: "blank", Style: b.cells[a].value.Style}
+				base, _ := b.cellValue(a)
+				if patches[a].Kind == "" && base.Kind != "" {
+					calc.ArrayMembers[a] = editdoc.Value{Kind: "blank", Style: base.Style}
 				}
 			}
 			for anchor, result := range calc.Arrays {
@@ -155,8 +155,9 @@ func (b *CalculationBook) calculateArrays(ctx context.Context, patches map[editd
 						continue
 					}
 					a := editdoc.Address{Sheet: anchor.Sheet, Row: anchor.Row + i/width, Col: anchor.Col + i%width}
-					v.Style = b.cells[a].value.Style
-					if v != b.cells[a].value {
+					base, _ := b.cellValue(a)
+					v.Style = base.Style
+					if v != base {
 						calc.ArrayMembers[a] = v
 					}
 				}
@@ -172,7 +173,7 @@ func (p *arrayPass) seed(s *calcRevision, roots []editdoc.Address) []editdoc.Add
 	s.result.Arrays = map[editdoc.Address]arrayResult{}
 	for cell := range p.owners {
 		roots = append(roots, cell)
-		if _, exists := s.book.cells[cell]; !exists {
+		if !s.book.hasCell(cell) {
 			k := calcColumn{cell.Sheet, cell.Col}
 			s.added[k] = append(s.added[k], cell.Row)
 		}
@@ -291,7 +292,7 @@ func (s *calcRevision) spillBlocker(anchor editdoc.Address, target cellRect) int
 				}
 				// A newly reserved cell must still be checked against its source.
 			}
-			old := s.book.cells[anchor].tag
+			old := s.book.cellTag(anchor)
 			if old.kind == "array" && old.area.contains(row, col) && s.patches[a].Kind == "" || s.arrays.released[a] && s.patches[a].Kind == "" {
 				continue
 			}

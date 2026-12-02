@@ -186,7 +186,9 @@ func openPairRun(run *QueryFile) (*pairReader, error) {
 	if string(header[:8]) != pairRunMagic || info.Size() != int64(pairRunHeader)+int64(count)*8 || info.Size() != run.size {
 		return fail(errors.New("行序排序段头部或长度无效"))
 	}
-	return &pairReader{file: f, input: bufio.NewReaderSize(f, 64<<10), checksum: crc32.NewIEEE(), expected: binary.LittleEndian.Uint32(header[12:]), remaining: int(count)}, nil
+	checksum := crc32.NewIEEE()
+	section := io.NewSectionReader(f, pairRunHeader, int64(count)*8)
+	return &pairReader{file: f, input: bufio.NewReaderSize(io.TeeReader(section, checksum), 64<<10), checksum: checksum, expected: binary.LittleEndian.Uint32(header[12:]), remaining: int(count)}, nil
 }
 
 func (r *pairReader) next() (uint64, bool, error) {
@@ -200,7 +202,6 @@ func (r *pairReader) next() (uint64, bool, error) {
 	if _, err := io.ReadFull(r.input, raw[:]); err != nil {
 		return 0, false, err
 	}
-	_, _ = r.checksum.Write(raw[:])
 	value := binary.LittleEndian.Uint64(raw[:])
 	if r.started && value < r.previous {
 		return 0, false, errors.New("行序排序段次序无效")

@@ -225,8 +225,8 @@ func (b EditBatch) inheritEntryFormats(ctx context.Context, f *workbook.EditSour
 				}
 				a := editdoc.Address{Sheet: sheet, Row: h.Row, Col: h.Col}
 				if index := b.layout.index; index != nil {
-					if source, ok := index.cells[a]; ok {
-						return doc.ValueAt(a, source.value)
+					if source, ok := index.cellValue(a); ok {
+						return doc.ValueAt(a, source)
 					}
 				}
 				return doc.ValueAt(a, b.SourceValue(a))

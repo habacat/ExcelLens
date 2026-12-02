@@ -264,6 +264,7 @@ export interface WorkbookState {
   opening: boolean;
   sheets: SheetMeta[];
   styles: VisualStyle[];
+  stylesReady: Promise<void> | null;
   showStyles: boolean;
   showFormulas: boolean;
   fontOverride: string;
@@ -390,6 +391,7 @@ export function createInitialWorkbookState(maxRow: number, maxCol: number): Work
     opening: false,
     sheets: [],
     styles: [],
+    stylesReady: null,
     showStyles: true,
     showFormulas: false,
     fontOverride: '',

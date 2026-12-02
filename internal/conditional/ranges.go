@@ -259,8 +259,12 @@ func (e *Engine) CompileCriterion(v EvalValue) Criterion {
 		switch rhs.Kind {
 		case "number":
 			if x.Kind == "text" {
-				if d, ok := ParseDecimal(strings.TrimSpace(x.Text)); ok {
-					x = NumberValue(d)
+				if maybeNumericText(x.Text) {
+					if d, ok := parseDecimalFast(strings.TrimSpace(x.Text)); ok {
+						x = NumberValue(d)
+					} else {
+						return op == "<>", ""
+					}
 				} else {
 					return op == "<>", ""
 				}

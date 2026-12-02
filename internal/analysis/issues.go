@@ -33,24 +33,94 @@ type issueField struct {
 	id, name, source, input string
 	column                  int
 	step                    Transform
+	idSlot                  int
+	sourceSlot              int
+	inputSlot               int
 }
 
 type issuePlan struct {
-	metrics metricPlan
-	fields  map[string]issueField
-	steps   []Transform
+	metrics      metricPlan
+	fields       map[string]issueField
+	steps        []Transform
+	stepFields   []issueField
+	metricFields []issueField
 }
 
 func compileIssues(q Query, fields []Field, metrics metricPlan) issuePlan {
 	p := issuePlan{metrics: metrics, fields: make(map[string]issueField, len(fields)+len(q.Transforms)), steps: q.Transforms}
 	for _, f := range fields {
-		p.fields[f.ID] = issueField{id: f.ID, name: f.Name, source: f.ID, input: f.ID, column: f.Column}
+		p.fields[f.ID] = issueField{id: f.ID, name: f.Name, source: f.ID, input: f.ID, column: f.Column, idSlot: -1, sourceSlot: -1, inputSlot: -1}
 	}
 	for _, step := range q.Transforms {
 		src := p.fields[step.Source]
-		p.fields[step.ID] = issueField{id: step.ID, name: step.Name, source: src.source, input: step.Source, column: src.column, step: step}
+		p.fields[step.ID] = issueField{id: step.ID, name: step.Name, source: src.source, input: step.Source, column: src.column, step: step, idSlot: -1, sourceSlot: -1, inputSlot: -1}
 	}
 	return p
+}
+
+func (p *issuePlan) bindSlots(slotOf map[string]int) {
+	resolve := func(f issueField) issueField {
+		if f.id != "" {
+			if slot, ok := slotOf[f.id]; ok {
+				f.idSlot = slot
+			}
+		}
+		if f.source != "" {
+			if slot, ok := slotOf[f.source]; ok {
+				f.sourceSlot = slot
+			}
+		}
+		if f.input != "" {
+			if slot, ok := slotOf[f.input]; ok {
+				f.inputSlot = slot
+			}
+		}
+		return f
+	}
+	if len(p.steps) > 0 {
+		p.stepFields = make([]issueField, len(p.steps))
+		for i, step := range p.steps {
+			p.stepFields[i] = resolve(p.fields[step.ID])
+		}
+	}
+	if len(p.metrics.fields) > 0 {
+		p.metricFields = make([]issueField, len(p.metrics.fields))
+		for i, field := range p.metrics.fields {
+			if field.id != "" {
+				p.metricFields[i] = resolve(p.fields[field.id])
+			}
+		}
+	}
+}
+
+func conversionIssueReason(step Transform, upstreamFailed bool) string {
+	if upstreamFailed {
+		return "前序转换失败，请先核对上游计算列"
+	}
+	switch step.Op {
+	case "number":
+		return "无法按显式数值规则转换，保留原文"
+	case "date", "time", "datetime", "year", "quarter", "month", "yearmonth", "week", "day", "weekday", "hour":
+		return "日期或时间与所选输入格式不匹配，保留原文"
+	case "divide":
+		return "除数为零、参数无效或输入不能参与除法，保留原文"
+	case "bucket":
+		return "数值分箱失败，源值不是有效数值，保留原文"
+	case "expr":
+		return "表达式求值失败或类型不匹配，保留原文"
+	default:
+		return "显式转换失败，转换列保留原文"
+	}
+}
+
+func numberIssueReason(v Value) string {
+	if v.ConversionFailed {
+		return "显式转换失败，未计入数值聚合"
+	}
+	if !v.Numeric {
+		return "源值为文本或其他非数值类型，未显式转为数值"
+	}
+	return "数值无法按精确数值规则解析，未计入数值聚合"
 }
 
 // Both aggregation and extraction use this exact scope: conversion events
@@ -62,24 +132,8 @@ func (p issuePlan) visit(values map[string]Value, inputs []metricInput, included
 		if !values[step.ID].ConversionFailed {
 			continue
 		}
-		reason := "显式转换失败，转换列保留原文"
-		if step.Source != "" && values[step.Source].ConversionFailed {
-			reason = "前序转换失败，请先核对上游计算列"
-		} else {
-			switch step.Op {
-			case "number":
-				reason = "无法按显式数值规则转换，保留原文"
-			case "date", "time", "datetime", "year", "quarter", "month", "yearmonth", "week", "day", "weekday", "hour":
-				reason = "日期或时间与所选输入格式不匹配，保留原文"
-			case "divide":
-				reason = "除数为零、参数无效或输入不能参与除法，保留原文"
-			case "bucket":
-				reason = "数值分箱失败，源值不是有效数值，保留原文"
-			case "expr":
-				reason = "表达式求值失败或类型不匹配，保留原文"
-			}
-		}
-		if err := emit("conversion", p.fields[step.ID], reason); err != nil {
+		upstreamFailed := step.Source != "" && values[step.Source].ConversionFailed
+		if err := emit("conversion", p.fields[step.ID], conversionIssueReason(step, upstreamFailed)); err != nil {
 			return err
 		}
 	}
@@ -95,19 +149,73 @@ func (p issuePlan) visit(values map[string]Value, inputs []metricInput, included
 			if err := emit("missing_cache", p.fields[field.id], "公式没有缓存结果，未参与该字段的统计"); err != nil {
 				return err
 			}
-		} else if field.needs.number && v.Text != "" && inputs[i].number == nil {
-			reason := "数值无法按精确数值规则解析，未计入数值聚合"
-			if v.ConversionFailed {
-				reason = "显式转换失败，未计入数值聚合"
-			} else if !v.Numeric {
-				reason = "源值为文本或其他非数值类型，未显式转为数值"
-			}
-			if err := emit("number", p.fields[field.id], reason); err != nil {
+		} else if field.needs.number && v.Text != "" && !inputs[i].hasNumber() {
+			if err := emit("number", p.fields[field.id], numberIssueReason(v)); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (p *issuePlan) visitSlots(values []Value, inputs []metricInput, included bool, emit func(kind string, field issueField, reason string) error) error {
+	for i, step := range p.steps {
+		sf := p.stepFields[i]
+		if sf.idSlot < 0 || sf.idSlot >= len(values) || !values[sf.idSlot].ConversionFailed {
+			continue
+		}
+		upstreamFailed := sf.inputSlot >= 0 && sf.inputSlot < len(values) && values[sf.inputSlot].ConversionFailed
+		if err := emit("conversion", sf, conversionIssueReason(step, upstreamFailed)); err != nil {
+			return err
+		}
+	}
+	if !included {
+		return nil
+	}
+	for i, field := range p.metrics.fields {
+		if field.id == "" {
+			continue
+		}
+		v := inputs[i].value
+		if v.MissingCache {
+			if err := emit("missing_cache", p.metricFields[i], "公式没有缓存结果，未参与该字段的统计"); err != nil {
+				return err
+			}
+		} else if field.needs.number && v.Text != "" && !inputs[i].hasNumber() {
+			if err := emit("number", p.metricFields[i], numberIssueReason(v)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func slotText(values []Value, slot int) string {
+	if slot >= 0 && slot < len(values) {
+		return values[slot].Text
+	}
+	return ""
+}
+
+func makeIssueSlots(rec SlotRecord, values []Value, kind string, f issueField, reason string, textLimit int) Issue {
+	original, a := issueText(slotText(values, f.sourceSlot), textLimit)
+	input, b := issueText(slotText(values, f.inputSlot), textLimit)
+	value, c := issueText(slotText(values, f.idSlot), textLimit)
+	nameLimit := 0
+	if textLimit > 0 {
+		nameLimit = 160
+	}
+	name, d := issueText(f.name, nameLimit)
+	column, sourceField := f.column, f.source
+	if rec.Origin != nil && column >= 1 && column <= len(rec.Origin.Columns) {
+		column = rec.Origin.Columns[column-1]
+		sourceField = ""
+		if column > 0 {
+			sourceField = "C" + strconv.Itoa(column)
+		}
+	}
+	return Issue{Kind: kind, Row: rec.Number, Field: f.id, FieldName: name, SourceField: sourceField, SourceColumn: column, Origin: rec.Origin, Sequence: rec.Sequence,
+		Original: original, Input: input, Value: value, Reason: reason, TextTruncated: a || b || c || d}
 }
 
 func issueText(text string, limit int) (string, bool) {

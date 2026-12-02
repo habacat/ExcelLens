@@ -13,9 +13,12 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"sync"
+	"sync/atomic"
 
 	"excellens/internal/formats"
 	"excellens/internal/rowindex"
+	"excellens/internal/zipread"
 )
 
 const (
@@ -55,6 +58,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 		return nil, fmt.Errorf("重新打开工作簿失败：%w", err)
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	if fingerprintZip(zr.File) != w.Fingerprint {
 		return nil, errors.New("工作簿文件在打开后发生了变化，请重新选择文件")
 	}
@@ -85,15 +89,17 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 			}
 			linkStart := int64(-1)
 			layout := SourceLayout{DefaultRow: 20, DefaultCol: defaultColumnPixels(8, w.normalDigitWidth()), digitWidth: w.normalDigitWidth(), catalogue: new(worksheetCatalogueSeed)}
-			rows, anchors, dim, maxRow, maxCol, scanErr := scanWorksheetWithSharedHint(io.TeeReader(f, hash), cached.Size(), cancel, progress, w.Shared, &linkStart, &layout)
+			direct := newDirectIndexBuilder(w.CacheDir, 4096, nil)
+			defer direct.Close()
+			_, usedCount, anchors, dim, maxRow, maxCol, scanErr := scanWorksheetDirect(io.TeeReader(f, hash), cached.Size(), cancel, progress, w.Shared, &linkStart, &direct, &layout)
 			_ = f.Close()
 			if scanErr == nil && hash.Sum32() == entry.CRC32 {
 				idx := &SheetIndex{
 					SheetPath: meta.Path, XMLPath: xmlPath, IndexPath: idxPath,
 					Dimension: dim, MaxRow: maxRow, MaxCol: maxCol,
-					XMLSize: cached.Size(), RowIndex: NewRowIndex(rows), SharedAnchors: anchors, HyperlinkStart: linkStart,
+					XMLSize: cached.Size(), SharedAnchors: anchors, HyperlinkStart: linkStart,
 				}
-				if err := saveIndex(idx); err != nil {
+				if err := direct.publish(idx, usedCount); err != nil {
 					return nil, err
 				}
 				w.rememberWorksheetCatalogue(meta, idx, layout.catalogue, entry.CRC32)
@@ -107,6 +113,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 				}
 				return idx, nil
 			}
+			direct.Close()
 			if scanErr != nil && cancel != nil {
 				select {
 				case <-cancel:
@@ -133,10 +140,9 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 		return nil, err
 	}
 
-	// For large worksheets, decompress/spool and scan concurrently. The pipe
-	// bounds buffering while the scanner still processes the exact same byte
-	// stream, keeping row offsets and ZIP CRC verification deterministic.
-	// Small sheets retain the lower-overhead synchronous path.
+	// For large worksheets, decompress/spool and scan concurrently via a
+	// bounded 1 MiB chunk channel so deflate, disk writes and XML scanning
+	// overlap without lockstep stalls or tiny write syscalls.
 	linkStart := int64(-1)
 	layout := SourceLayout{DefaultRow: 20, DefaultCol: defaultColumnPixels(8, w.normalDigitWidth()), digitWidth: w.normalDigitWidth(), catalogue: new(worksheetCatalogueSeed)}
 	limitedRC := &limitFailReader{
@@ -144,7 +150,9 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 		remaining: maxSheetXMLSize,
 		err:       fmt.Errorf("工作表解压后超过 %d GB 安全上限", maxSheetXMLSize>>30),
 	}
-	rows, anchors, dimension, maxRow, maxCol, scanErr := scanAndSpoolWorksheetHint(limitedRC, tmp, int64(entry.UncompressedSize64), cancel, progress, w.Shared, &linkStart, &layout)
+	direct := newDirectIndexBuilder(w.CacheDir, 4096, nil)
+	defer direct.Close()
+	_, usedCount, anchors, dimension, maxRow, maxCol, scanErr := scanAndSpoolWorksheetDirect(limitedRC, tmp, int64(entry.UncompressedSize64), cancel, progress, w.Shared, &linkStart, &direct, &layout)
 	if scanErr != nil {
 		_ = rc.Close()
 		_ = tmp.Close()
@@ -153,10 +161,6 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 	if err := rc.Close(); err != nil {
 		_ = tmp.Close()
 		return nil, fmt.Errorf("读取工作表时校验压缩数据失败：%w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
 		return nil, err
@@ -173,9 +177,9 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 	idx := &SheetIndex{
 		SheetPath: meta.Path, XMLPath: xmlPath, IndexPath: idxPath,
 		Dimension: dimension, MaxRow: maxRow, MaxCol: maxCol,
-		XMLSize: st.Size(), RowIndex: NewRowIndex(rows), SharedAnchors: anchors, HyperlinkStart: linkStart,
+		XMLSize: st.Size(), SharedAnchors: anchors, HyperlinkStart: linkStart,
 	}
-	if err := saveIndex(idx); err != nil {
+	if err := direct.publish(idx, usedCount); err != nil {
 		return nil, fmt.Errorf("保存行索引失败：%w", err)
 	}
 	w.rememberWorksheetCatalogue(meta, idx, layout.catalogue, entry.CRC32)
@@ -207,33 +211,176 @@ func scanAndSpoolWorksheet(rc io.Reader, dst io.Writer, size int64, cancel <-cha
 	return scanAndSpoolWorksheetHint(rc, dst, size, cancel, progress, shared, nil)
 }
 
+var errSpoolPipelineAborted = errors.New("spool pipeline aborted")
+
+type spoolChunk struct {
+	buf  []byte
+	data []byte
+	refs atomic.Int32
+}
+
+func readFullChunk(r io.Reader, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := r.Read(buf[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
 func scanAndSpoolWorksheetHint(rc io.Reader, dst io.Writer, size int64, cancel <-chan struct{}, progress func(int64, int64, string), shared []string, hyperlinkStart *int64, layouts ...*SourceLayout) ([]RowOffset, map[string]SharedFormulaAnchor, string, int, int, error) {
-	if size < 32<<20 {
-		return scanWorksheetWithSharedHint(io.TeeReader(rc, dst), size, cancel, progress, shared, hyperlinkStart, layouts...)
+	rows, _, anchors, dim, maxRow, maxCol, err := scanAndSpoolWorksheetCore(rc, dst, size, cancel, progress, shared, hyperlinkStart, nil, nil, layouts...)
+	return rows, anchors, dim, maxRow, maxCol, err
+}
+
+func scanAndSpoolWorksheetDirect(rc io.Reader, dst io.Writer, size int64, cancel <-chan struct{}, progress func(int64, int64, string), shared []string, hyperlinkStart *int64, direct *directIndexBuilder, layouts ...*SourceLayout) ([]RowOffset, int, map[string]SharedFormulaAnchor, string, int, int, error) {
+	return scanAndSpoolWorksheetCore(rc, dst, size, cancel, progress, shared, hyperlinkStart, nil, direct, layouts...)
+}
+
+func scanAndSpoolWorksheetCore(rc io.Reader, dst io.Writer, size int64, cancel <-chan struct{}, progress func(int64, int64, string), shared []string, hyperlinkStart *int64, builder *rowindex.RowOffsetBuilder, direct *directIndexBuilder, layouts ...*SourceLayout) ([]RowOffset, int, map[string]SharedFormulaAnchor, string, int, int, error) {
+	if size < 4<<20 {
+		bufSize := 1 << 20
+		if size > 0 && int(size) < bufSize {
+			bufSize = max(64<<10, int(size))
+		}
+		bw := bufio.NewWriterSize(dst, bufSize)
+		src := newReaderChunkSource(io.TeeReader(rc, bw), size)
+		rows, usedCount, anchors, dim, maxRow, maxCol, scanErr := scanWorksheetChunks(&src, size, cancel, progress, shared, hyperlinkStart, builder, direct, layouts...)
+		flushErr := bw.Flush()
+		if scanErr != nil {
+			return nil, 0, nil, "", 0, 0, scanErr
+		}
+		if flushErr != nil {
+			return nil, 0, nil, "", 0, 0, flushErr
+		}
+		return rows, usedCount, anchors, dim, maxRow, maxCol, nil
 	}
-	pr, pw := io.Pipe()
-	produced := make(chan error, 1)
+
+	const (
+		numChunks = 6
+		chunkSize = 1 << 20
+	)
+	freeCh := make(chan *spoolChunk, numChunks)
+	writeCh := make(chan *spoolChunk, numChunks)
+	scanCh := make(chan *spoolChunk, numChunks)
+	for range numChunks {
+		freeCh <- &spoolChunk{buf: make([]byte, chunkSize)}
+	}
+	abort := make(chan struct{})
+	var abortOnce sync.Once
+	closeAbort := func() { abortOnce.Do(func() { close(abort) }) }
+	defer closeAbort()
+
+	var prodErrMu sync.Mutex
+	var prodErrVal error
+	setProdErr := func(err error) {
+		prodErrMu.Lock()
+		prodErrVal = err
+		prodErrMu.Unlock()
+	}
+	getProdErr := func() error {
+		prodErrMu.Lock()
+		err := prodErrVal
+		prodErrMu.Unlock()
+		return err
+	}
+
+	prodErrCh := make(chan error, 1)
 	go func() {
-		// Limit transient buffer growth, and let the scanner independently
-		// saturate another CPU core while decompression runs.
-		_, err := io.CopyBuffer(io.MultiWriter(dst, pw), rc, make([]byte, 1<<20))
-		_ = pw.CloseWithError(err)
-		produced <- err
+		defer func() {
+			close(writeCh)
+			close(scanCh)
+		}()
+		for {
+			select {
+			case <-abort:
+				prodErrCh <- nil
+				return
+			default:
+			}
+			var c *spoolChunk
+			select {
+			case <-abort:
+				prodErrCh <- nil
+				return
+			case c = <-freeCh:
+			}
+			n, err := readFullChunk(rc, c.buf)
+			if n > 0 {
+				c.data = c.buf[:n]
+				c.refs.Store(2)
+				writeCh <- c
+				scanCh <- c
+			} else {
+				freeCh <- c
+			}
+			if err == io.EOF {
+				prodErrCh <- nil
+				return
+			}
+			if err != nil {
+				setProdErr(err)
+				prodErrCh <- err
+				return
+			}
+		}
 	}()
-	rows, anchors, dimension, maxRow, maxCol, scanErr := scanWorksheetWithSharedHint(pr, size, cancel, progress, shared, hyperlinkStart, layouts...)
+
+	writeErrCh := make(chan error, 1)
+	go func() {
+		for c := range writeCh {
+			select {
+			case <-abort:
+				if c.refs.Add(-1) == 0 {
+					freeCh <- c
+				}
+				writeErrCh <- nil
+				return
+			default:
+			}
+			_, err := dst.Write(c.data)
+			if c.refs.Add(-1) == 0 {
+				freeCh <- c
+			}
+			if err != nil {
+				closeAbort()
+				writeErrCh <- err
+				return
+			}
+		}
+		writeErrCh <- nil
+	}()
+
+	// Scan directly over spoolChunk.data slices with zero intermediate bufio copies.
+	chunkSrc := worksheetChunkSource{ch: scanCh, free: freeCh, abort: abort, errFn: getProdErr}
+	rows, usedCount, anchors, dimension, maxRow, maxCol, scanErr := scanWorksheetChunks(&chunkSrc, size, cancel, progress, shared, hyperlinkStart, builder, direct, layouts...)
+	chunkSrc.release()
 	if scanErr != nil {
-		_ = pr.CloseWithError(scanErr)
-	} else {
-		_ = pr.Close()
+		closeAbort()
 	}
-	copyErr := <-produced
+	prodErr := <-prodErrCh
+	writeErr := <-writeErrCh
 	if scanErr != nil {
-		return nil, nil, "", 0, 0, scanErr
+		if errors.Is(scanErr, errSpoolPipelineAborted) {
+			if writeErr != nil {
+				return nil, 0, nil, "", 0, 0, writeErr
+			}
+			if prodErr != nil {
+				return nil, 0, nil, "", 0, 0, fmt.Errorf("工作表解压与 CRC 校验失败：%w", prodErr)
+			}
+		}
+		return nil, 0, nil, "", 0, 0, scanErr
 	}
-	if copyErr != nil {
-		return nil, nil, "", 0, 0, fmt.Errorf("工作表解压与 CRC 校验失败：%w", copyErr)
+	if writeErr != nil {
+		return nil, 0, nil, "", 0, 0, writeErr
 	}
-	return rows, anchors, dimension, maxRow, maxCol, nil
+	if prodErr != nil {
+		return nil, 0, nil, "", 0, 0, fmt.Errorf("工作表解压与 CRC 校验失败：%w", prodErr)
+	}
+	return rows, usedCount, anchors, dimension, maxRow, maxCol, nil
 }
 
 type limitFailReader struct {
@@ -285,6 +432,33 @@ func writeIndex(idx *SheetIndex, count int, spill *os.File) error {
 			return err
 		}
 		idx.RowIndex = rows
+	} else if spill != nil && count > 0 && idx.RowCount() != count {
+		rows := make([]RowOffset, count)
+		if err := readSpilledRowOffsets(spill, rows); err != nil {
+			return err
+		}
+		idx.RowIndex = NewRowIndex(rows)
+	}
+	return nil
+}
+
+func readSpilledRowOffsets(spill *os.File, dst []RowOffset) error {
+	return readSectionRowOffsets(spill, 0, dst)
+}
+
+func readSectionRowOffsets(f *os.File, start int64, dst []RowOffset) error {
+	const chunkRows = 8192
+	chunkCap := min(len(dst), chunkRows)
+	buf := make([]byte, chunkCap*diskRowOffsetBytes)
+	r := io.NewSectionReader(f, start, int64(len(dst))*diskRowOffsetBytes)
+	for done := 0; done < len(dst); {
+		batch := min(len(dst)-done, chunkCap)
+		need := batch * diskRowOffsetBytes
+		if _, err := io.ReadFull(r, buf[:need]); err != nil {
+			return err
+		}
+		rowindex.DecodeRowOffsets(buf[:need], dst[done:done+batch])
+		done += batch
 	}
 	return nil
 }
@@ -292,6 +466,14 @@ func writeIndex(idx *SheetIndex, count int, spill *os.File) error {
 // A snapshot digests the exact encoded bytes, including the CRC footer.
 // It maps indexes only from their final directory after publication.
 func writeIndexFile(idx *SheetIndex, count int, spill *os.File, digest io.Writer) error {
+	var rawRows io.Reader
+	if spill != nil {
+		rawRows = io.NewSectionReader(spill, 0, int64(count)*diskRowOffsetBytes)
+	}
+	return writeIndexFileFromReader(idx, count, rawRows, digest)
+}
+
+func writeIndexFileFromReader(idx *SheetIndex, count int, rawRows io.Reader, digest io.Writer) error {
 	tmp, err := os.CreateTemp(filepathDir(idx.IndexPath), ".rows-*.idx")
 	if err != nil {
 		return err
@@ -324,17 +506,19 @@ func writeIndexFile(idx *SheetIndex, count int, spill *os.File, digest io.Writer
 	if err := writeU64(payload, uint64(count)); err != nil {
 		return fail(err)
 	}
-	if spill != nil {
+	if rawRows != nil {
 		size := int64(count) * diskRowOffsetBytes
-		if _, err := io.CopyN(payload, io.NewSectionReader(spill, 0, size), size); err != nil {
+		copyBuf := make([]byte, 1<<20)
+		n, err := io.CopyBuffer(payload, rawRows, copyBuf)
+		if err != nil {
 			return fail(err)
 		}
+		if n != size {
+			return fail(io.ErrUnexpectedEOF)
+		}
 	} else {
-		var record [diskRowOffsetBytes]byte
-		for _, row := range idx.RowOffsets() {
-			if err := rowindex.WriteRowOffset(payload, &record, row); err != nil {
-				return fail(err)
-			}
+		if err := idx.WriteOffsets(payload); err != nil {
+			return fail(err)
 		}
 	}
 	keys := make([]string, 0, len(idx.SharedAnchors))
@@ -368,8 +552,10 @@ func writeIndexFile(idx *SheetIndex, count int, spill *os.File, digest io.Writer
 	if err := bw.Flush(); err != nil {
 		return fail(err)
 	}
-	if err := tmp.Sync(); err != nil {
-		return fail(err)
+	if digest != nil {
+		if err := tmp.Sync(); err != nil {
+			return fail(err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -378,6 +564,389 @@ func writeIndexFile(idx *SheetIndex, count int, spill *os.File, digest io.Writer
 		return err
 	}
 	return nil
+}
+
+const directIndexBufBytes = 52428 * diskRowOffsetBytes // ~1 MiB exact multiple of 20 bytes
+
+// directIndexBuilder accumulates row offsets in memory up to maxResident and,
+// once exceeded, streams encoded 20-byte offsets and their running CRC32
+// directly into a staged XLIDX009 file (with a placeholder header at offset 0).
+// On publish, if the final Dimension length matches the reserved header, the
+// finalized header and CRC32 trailer are patched in place without copying the
+// 20-100 MiB offset array a second time.
+type directIndexBuilder struct {
+	dir                string
+	maxResident        int
+	dimLenHint         func() int
+	rows               []RowOffset
+	count              int
+	usedCount          int
+	file               *os.File
+	path               string
+	buf                []byte
+	bufLen             int
+	reservedDimLen     int
+	reservedHeaderSize int64
+	rowsCRC            uint32
+	usedCRC            uint32
+	crcOnEncode        bool
+}
+
+func newDirectIndexBuilder(dir string, initialCap int, dimLenHint func() int) directIndexBuilder {
+	return directIndexBuilder{
+		dir:         dir,
+		maxResident: MaxResidentRowOffsets,
+		dimLenHint:  dimLenHint,
+		rows:        make([]RowOffset, 0, initialCap),
+	}
+}
+
+func (b *directIndexBuilder) Close() {
+	if b.file != nil {
+		_ = b.file.Close()
+		b.file = nil
+	}
+	if b.path != "" {
+		_ = os.Remove(b.path)
+		b.path = ""
+	}
+}
+
+func (b *directIndexBuilder) flushBuf() error {
+	if b.bufLen == 0 {
+		return nil
+	}
+	want := b.bufLen
+	b.bufLen = 0
+	if !b.crcOnEncode {
+		b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, b.buf[:want])
+		b.usedCRC = b.rowsCRC
+	}
+	n, err := b.file.Write(b.buf[:want])
+	if err != nil {
+		return err
+	}
+	if n != want {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
+func (b *directIndexBuilder) spill(crcOnEncode bool) error {
+	b.crcOnEncode = crcOnEncode
+	dimLen := 0
+	if b.dimLenHint != nil {
+		dimLen = max(0, b.dimLenHint())
+	}
+	if dimLen > 4096 {
+		dimLen = 0
+	}
+	b.reservedDimLen = dimLen
+	b.reservedHeaderSize = int64(8 + 4 + dimLen + 4 + 4 + 8 + 8)
+	f, err := os.CreateTemp(b.dir, ".rows-*.idx")
+	if err != nil {
+		return err
+	}
+	b.file = f
+	b.path = f.Name()
+	placeholder := make([]byte, b.reservedHeaderSize)
+	if _, err := f.Write(placeholder); err != nil {
+		return err
+	}
+	b.buf = make([]byte, directIndexBufBytes)
+	b.bufLen = 0
+	rows := b.rows
+	maxRows := directIndexBufBytes / diskRowOffsetBytes
+	usedRemaining := b.usedCount
+	for len(rows) > 0 {
+		take := min(len(rows), maxRows)
+		encoded := rowindex.EncodeRowOffsets(b.buf[:0], rows[:take])
+		b.bufLen = len(encoded)
+		if crcOnEncode {
+			switch {
+			case usedRemaining <= 0:
+				b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, encoded)
+			case usedRemaining >= take:
+				b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, encoded)
+				b.usedCRC = b.rowsCRC
+				usedRemaining -= take
+			default:
+				split := usedRemaining * diskRowOffsetBytes
+				b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, encoded[:split])
+				b.usedCRC = b.rowsCRC
+				b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, encoded[split:])
+				usedRemaining = 0
+			}
+		}
+		if err := b.flushBuf(); err != nil {
+			return err
+		}
+		rows = rows[take:]
+	}
+	b.rows = nil
+	return nil
+}
+
+func (b *directIndexBuilder) Append(row RowOffset) error {
+	if b.file == nil && b.count >= b.maxResident {
+		if err := b.spill(false); err != nil {
+			return err
+		}
+	}
+	if b.file != nil {
+		if b.bufLen+diskRowOffsetBytes > len(b.buf) {
+			if err := b.flushBuf(); err != nil {
+				return err
+			}
+		}
+		pos := b.bufLen
+		out := b.buf[pos : pos+diskRowOffsetBytes]
+		_ = out[diskRowOffsetBytes-1]
+		binary.LittleEndian.PutUint32(out[0:], uint32(row.Number))
+		binary.LittleEndian.PutUint64(out[4:], uint64(row.Start))
+		binary.LittleEndian.PutUint64(out[12:], uint64(row.End))
+		b.bufLen = pos + diskRowOffsetBytes
+	} else {
+		if len(b.rows) == cap(b.rows) {
+			grown := make([]RowOffset, len(b.rows), min(b.maxResident, max(4096, cap(b.rows)*2)))
+			copy(grown, b.rows)
+			b.rows = grown
+		}
+		b.rows = append(b.rows, row)
+	}
+	b.count++
+	b.usedCount = b.count
+	return nil
+}
+
+func (b *directIndexBuilder) AppendBatchUsed(rows []RowOffset, usedInBatch int) error {
+	for len(rows) > 0 {
+		if b.file == nil {
+			if b.count >= b.maxResident {
+				if err := b.spill(true); err != nil {
+					return err
+				}
+				continue
+			}
+			room := b.maxResident - b.count
+			take := min(len(rows), room)
+			if len(b.rows)+take > cap(b.rows) {
+				target := min(b.maxResident, max(4096, cap(b.rows)*2, len(b.rows)+take))
+				grown := make([]RowOffset, len(b.rows), target)
+				copy(grown, b.rows)
+				b.rows = grown
+			}
+			b.rows = append(b.rows, rows[:take]...)
+			if usedInBatch > 0 {
+				if usedInBatch <= take {
+					b.usedCount = b.count + usedInBatch
+					usedInBatch = 0
+				} else {
+					b.usedCount = b.count + take
+					usedInBatch -= take
+				}
+			}
+			b.count += take
+			rows = rows[take:]
+			continue
+		}
+		freeRows := (len(b.buf) - b.bufLen) / diskRowOffsetBytes
+		if freeRows == 0 {
+			if err := b.flushBuf(); err != nil {
+				return err
+			}
+			freeRows = len(b.buf) / diskRowOffsetBytes
+		}
+		take := min(len(rows), freeRows)
+		startOff := b.bufLen
+		encoded := rowindex.EncodeRowOffsets(b.buf[:startOff], rows[:take])
+		chunkBytes := encoded[startOff:]
+		b.bufLen = len(encoded)
+		switch {
+		case usedInBatch <= 0:
+			b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, chunkBytes)
+		case usedInBatch >= take:
+			b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, chunkBytes)
+			b.usedCRC = b.rowsCRC
+			b.usedCount = b.count + take
+			usedInBatch -= take
+		default:
+			split := usedInBatch * diskRowOffsetBytes
+			b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, chunkBytes[:split])
+			b.usedCRC = b.rowsCRC
+			b.usedCount = b.count + usedInBatch
+			b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, chunkBytes[split:])
+			usedInBatch = 0
+		}
+		b.count += take
+		rows = rows[take:]
+	}
+	return nil
+}
+
+func (b *directIndexBuilder) Finish() error {
+	if b.file != nil {
+		return b.flushBuf()
+	}
+	return nil
+}
+
+func (b *directIndexBuilder) publish(idx *SheetIndex, usedCount int) error {
+	if err := b.Finish(); err != nil {
+		return err
+	}
+	if usedCount < 0 || usedCount > b.count {
+		return errors.New("行索引数量无效")
+	}
+	if b.file == nil {
+		idx.RowIndex = NewRowIndex(b.rows[:usedCount])
+		return writeIndex(idx, usedCount, nil)
+	}
+	if usedCount <= b.maxResident {
+		rows := make([]RowOffset, usedCount)
+		if usedCount > 0 {
+			if err := readSectionRowOffsets(b.file, b.reservedHeaderSize, rows); err != nil {
+				return err
+			}
+		}
+		b.Close()
+		idx.RowIndex = NewRowIndex(rows)
+		return writeIndex(idx, usedCount, nil)
+	}
+	sameDir := filepath.Clean(b.dir) == filepath.Clean(filepathDir(idx.IndexPath))
+	if sameDir && len(idx.Dimension) == b.reservedDimLen && usedCount == b.usedCount {
+		if usedCount < b.count {
+			endPos := b.reservedHeaderSize + int64(usedCount)*diskRowOffsetBytes
+			if err := b.file.Truncate(endPos); err != nil {
+				return err
+			}
+			if _, err := b.file.Seek(endPos, io.SeekStart); err != nil {
+				return err
+			}
+		}
+		header := make([]byte, 0, b.reservedHeaderSize)
+		header = append(header, "XLIDX009"...)
+		header = binary.LittleEndian.AppendUint32(header, uint32(len(idx.Dimension)))
+		header = append(header, idx.Dimension...)
+		header = binary.LittleEndian.AppendUint32(header, uint32(idx.MaxRow))
+		header = binary.LittleEndian.AppendUint32(header, uint32(idx.MaxCol))
+		header = binary.LittleEndian.AppendUint64(header, uint64(idx.XMLSize))
+		header = binary.LittleEndian.AppendUint64(header, uint64(usedCount))
+
+		keys := make([]string, 0, len(idx.SharedAnchors))
+		for key := range idx.SharedAnchors {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		trailer := make([]byte, 0, 16+len(keys)*32)
+		trailer = binary.LittleEndian.AppendUint32(trailer, uint32(len(keys)))
+		for _, key := range keys {
+			anchor := idx.SharedAnchors[key]
+			if len(key) > 1<<20 || len(anchor.Ref) > 1<<20 || len(anchor.Formula) > 1<<20 {
+				return errors.New("索引字符串过长")
+			}
+			trailer = binary.LittleEndian.AppendUint32(trailer, uint32(len(key)))
+			trailer = append(trailer, key...)
+			trailer = binary.LittleEndian.AppendUint32(trailer, uint32(len(anchor.Ref)))
+			trailer = append(trailer, anchor.Ref...)
+			trailer = binary.LittleEndian.AppendUint32(trailer, uint32(len(anchor.Formula)))
+			trailer = append(trailer, anchor.Formula...)
+		}
+		trailer = binary.LittleEndian.AppendUint64(trailer, uint64(idx.HyperlinkStart))
+
+		headerCRC := crc32.ChecksumIEEE(header)
+		combinedCRC := crc32CombineIEEE(headerCRC, b.usedCRC, int64(usedCount)*diskRowOffsetBytes)
+		combinedCRC = crc32.Update(combinedCRC, crc32.IEEETable, trailer)
+		trailer = binary.LittleEndian.AppendUint32(trailer, combinedCRC)
+
+		if _, err := b.file.Write(trailer); err != nil {
+			return err
+		}
+		if _, err := b.file.WriteAt(header, 0); err != nil {
+			return err
+		}
+		stagedPath := b.path
+		closeErr := b.file.Close()
+		b.file = nil
+		if closeErr != nil {
+			return closeErr
+		}
+		if err := replaceFile(stagedPath, idx.IndexPath); err != nil {
+			return err
+		}
+		b.path = ""
+		rows, err := rowindex.MapIndexRows(idx.IndexPath, rowindex.IndexRowsStart(idx.Dimension), usedCount)
+		if err != nil {
+			return err
+		}
+		idx.RowIndex = rows
+		return nil
+	}
+	section := io.NewSectionReader(b.file, b.reservedHeaderSize, int64(usedCount)*diskRowOffsetBytes)
+	err := writeIndexFileFromReader(idx, usedCount, section, nil)
+	b.Close()
+	if err != nil {
+		return err
+	}
+	rows, err := rowindex.MapIndexRows(idx.IndexPath, rowindex.IndexRowsStart(idx.Dimension), usedCount)
+	if err != nil {
+		return err
+	}
+	idx.RowIndex = rows
+	return nil
+}
+
+func gf2MatrixTimes(mat *[32]uint32, vec uint32) uint32 {
+	var sum uint32
+	for i := 0; vec != 0; i++ {
+		if vec&1 != 0 {
+			sum ^= mat[i]
+		}
+		vec >>= 1
+	}
+	return sum
+}
+
+func gf2MatrixSquare(square, mat *[32]uint32) {
+	for n := 0; n < 32; n++ {
+		square[n] = gf2MatrixTimes(mat, mat[n])
+	}
+}
+
+// crc32CombineIEEE computes crc32.ChecksumIEEE(a || b) from crc1=CRC(a),
+// crc2=CRC(b), and len2=len(b) in O(log len2) time without re-reading b.
+func crc32CombineIEEE(crc1, crc2 uint32, len2 int64) uint32 {
+	if len2 <= 0 {
+		return crc1
+	}
+	var even, odd [32]uint32
+	odd[0] = crc32.IEEE
+	row := uint32(1)
+	for n := 1; n < 32; n++ {
+		odd[n] = row
+		row <<= 1
+	}
+	gf2MatrixSquare(&even, &odd)
+	gf2MatrixSquare(&odd, &even)
+	for {
+		gf2MatrixSquare(&even, &odd)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&even, crc1)
+		}
+		len2 >>= 1
+		if len2 == 0 {
+			break
+		}
+		gf2MatrixSquare(&odd, &even)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&odd, crc1)
+		}
+		len2 >>= 1
+		if len2 == 0 {
+			break
+		}
+	}
+	return crc1 ^ crc2
 }
 
 func loadIndex(indexPath, xmlPath, sheetPath string) (*SheetIndex, error) {
@@ -435,31 +1004,49 @@ func loadIndex(indexPath, xmlPath, sheetPath string) (*SheetIndex, error) {
 	if rowBytes < 0 || count > uint64(rowBytes/20) {
 		return nil, errors.New("行索引记录数量与缓存长度不匹配")
 	}
-	if maxRow > uint32(maxIndexRowsForPath(xmlPath)) || maxCol > formats.ExcelColumns {
+	maxAllowed := maxIndexRowsForPath(xmlPath)
+	if maxRow > uint32(maxAllowed) || maxCol > formats.ExcelColumns {
 		return nil, errors.New("行索引源坐标超出格式容量")
 	}
 	var rows []RowOffset
 	if count <= MaxResidentRowOffsets {
 		rows = make([]RowOffset, int(count))
 	}
-	var previousEnd int64
-	previousNumber := uint32(0)
-	var record [diskRowOffsetBytes]byte
-	for i := 0; i < int(count); i++ {
-		if _, err := io.ReadFull(payload, record[:]); err != nil {
-			return nil, err
+	if count > 0 {
+		const chunkRows = 8192 // 160 KiB chunks stay above the SIMD CRC32 threshold.
+		chunkCap := min(int(count), chunkRows)
+		chunkBuf := make([]byte, chunkCap*diskRowOffsetBytes)
+		var scratch []RowOffset
+		if rows == nil {
+			scratch = make([]RowOffset, chunkCap)
 		}
-		n := binary.LittleEndian.Uint32(record[:])
-		start := binary.LittleEndian.Uint64(record[4:])
-		end := binary.LittleEndian.Uint64(record[12:])
-		if n == 0 || n > uint32(maxIndexRowsForPath(xmlPath)) || n <= previousNumber || start >= end || end > xmlSize || int64(start) < previousEnd {
-			return nil, errors.New("行索引偏移量无效")
+		var previousEnd int64
+		previousNumber := 0
+		for done := 0; done < int(count); {
+			batch := min(int(count)-done, chunkCap)
+			need := batch * diskRowOffsetBytes
+			buf := chunkBuf[:need]
+			if _, err := io.ReadFull(br, buf); err != nil {
+				return nil, err
+			}
+			_, _ = checksum.Write(buf)
+			var target []RowOffset
+			if rows != nil {
+				target = rows[done : done+batch]
+			} else {
+				target = scratch[:batch]
+			}
+			rowindex.DecodeRowOffsets(buf, target)
+			for i := 0; i < batch; i++ {
+				r := target[i]
+				if r.Number <= previousNumber || r.Number > maxAllowed || r.Start < previousEnd || r.Start >= r.End || uint64(r.End) > xmlSize {
+					return nil, errors.New("行索引偏移量无效")
+				}
+				previousNumber = r.Number
+				previousEnd = r.End
+			}
+			done += batch
 		}
-		if rows != nil {
-			rows[i] = RowOffset{Number: int(n), Start: int64(start), End: int64(end)}
-		}
-		previousNumber = n
-		previousEnd = int64(end)
 	}
 	sharedCount, err := readU32(payload)
 	if err != nil || sharedCount > 1_000_000 {

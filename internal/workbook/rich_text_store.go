@@ -282,9 +282,6 @@ func (b *richTextStoreBuilder) finish(path string, stringsCount int) (*richTextS
 	if _, err := b.file.WriteAt(header[:], 0); err != nil {
 		return nil, err
 	}
-	if err := b.file.Sync(); err != nil {
-		return nil, err
-	}
 	if err := b.file.Close(); err != nil {
 		return nil, err
 	}
@@ -293,12 +290,6 @@ func (b *richTextStoreBuilder) finish(path string, stringsCount int) (*richTextS
 	if existing, err := openRichTextStore(path, stringsCount); err == nil {
 		return existing, nil
 	}
-	staged, err := openRichTextStore(b.file.Name(), stringsCount)
-	if err != nil {
-		return nil, err
-	}
-	runtime.SetFinalizer(staged, nil)
-	staged.release()
 	if filepath.Clean(filepath.Dir(path)) != filepath.Clean(b.dir) {
 		return nil, errors.New("富文本样式缓存发布目录不一致")
 	}
@@ -308,5 +299,6 @@ func (b *richTextStoreBuilder) finish(path string, stringsCount int) (*richTextS
 		}
 		return nil, err
 	}
+	b.file = nil
 	return openRichTextStore(path, stringsCount)
 }

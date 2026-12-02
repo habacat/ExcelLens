@@ -29,7 +29,7 @@ type Workbook struct {
 	richNotice           string
 	NamedRanges          map[string]string
 	LocalNamedRanges     map[string]map[string]string
-	linkMu               sync.Mutex
+	linkMu               sync.RWMutex
 	linkCache            map[string]*SheetHyperlinkIndex
 	Styles               []StyleInfo
 	VisualStyles         []VisualStyle

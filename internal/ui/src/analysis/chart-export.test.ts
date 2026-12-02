@@ -547,3 +547,70 @@ test('native PNG cancellation retains one real encoder, one cancellable waiter a
     h.restore();
   }
 });
+
+test('pareto and treemap exports rank all valid positive categories before capping and disclose exact positive denominator scope', () => {
+  const h = setup();
+  try {
+    const rows = Array.from({ length: 50 }, (_, i) => {
+      const value = i < 5 ? -10 : (i - 4) * 10; // 45 positive categories: 10..450, sum = 10350
+      return {
+        keys: [`Cat-${String(i).padStart(2, '0')}`],
+        values: [cell(String(value))],
+        total: cell(String(value)),
+        count: 1,
+      };
+    });
+    const baseResult: AnalysisResult = {
+      rowFields: ['C1'],
+      columnKeys: ['金额'],
+      totals: [cell('10300')],
+      grand: cell('10300'),
+      scanned: 50,
+      included: 50,
+      invalidNumbers: 0,
+      missingFormulaCaches: 0,
+      aggregation: 'sum',
+      rows,
+    };
+
+    for (const [mode, cap, expectedCov] of [
+      ['pareto', 24, '77.7%'],
+      ['treemap', 36, '95.7%'],
+    ] as const) {
+      const payload = ChartExportModel.capture(
+        { ...h.input, result: baseResult, mode, metricIndex: 0 },
+        limits,
+      );
+      const d = payload.chart.drawing;
+      assert.equal(d.consideredRows, 50, mode);
+      assert.equal(d.positiveRows, 45, mode);
+      assert.equal(d.rowIndices.length, cap, mode);
+      assert.equal(d.rowIndices[0], 49, mode);
+      assert.equal(d.denominatorScope, 'all_positive_in_result', mode);
+
+      const desc = ChartExportSurface.descriptions(payload);
+      const line1 = desc[1] ?? '';
+      assert.ok(
+        line1.includes('45') && line1.includes(String(cap)) && line1.includes(expectedCov),
+        `${mode}: ${line1}`,
+      );
+      const ctx = new ChartExportSurface.SVGContext(h.measure, limits);
+      ChartExportSurface.paintDocument(ctx, payload, spec);
+      const svg = ctx.serialize(spec.width, spec.height, payload.chart.title);
+      assert.ok(svg.includes(expectedCov), `${mode} SVG missing coverage ${expectedCov}`);
+      assert.ok(svg.includes('Cat-49'), `${mode} SVG missing global top category Cat-49`);
+
+      // Truncated query result must disclose both Top-N truncation and positive denominator scope.
+      const truncPayload = ChartExportModel.capture(
+        { ...h.input, result: { ...baseResult, truncated: true }, mode, metricIndex: 0 },
+        limits,
+      );
+      assert.equal(truncPayload.chart.drawing.denominatorScope, 'truncated_result_positive', mode);
+      const truncDesc = ChartExportSurface.descriptions(truncPayload);
+      const truncLine1 = truncDesc[1] ?? '';
+      assert.ok(truncLine1.includes('前 N') && truncLine1.includes(expectedCov), truncLine1);
+    }
+  } finally {
+    h.restore();
+  }
+});

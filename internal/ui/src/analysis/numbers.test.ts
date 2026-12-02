@@ -2,9 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_ANALYSIS_NUMBER_OPTIONS,
+  compareExactRationals,
   formatAnalysisNumber,
   getAnalysisNumberOptions,
+  matchesExactThreshold,
+  parseExactCellValue,
+  parseExactRational,
+  parseExactThreshold,
   setAnalysisNumberOptions,
+  type ExactCompareOp,
   type FormattableAnalysisCell,
 } from './numbers.ts';
 
@@ -191,4 +197,221 @@ test('independent settings and threshold apply without rewriting cells; malforme
   } finally {
     setAnalysisNumberOptions(DEFAULT_ANALYSIS_NUMBER_OPTIONS);
   }
+});
+
+test('exact threshold parsing and comparison cover huge integers, high-precision decimals, rationals, percentages, equality boundaries, and order invariants', () => {
+  const evalOps = (
+    c: FormattableAnalysisCell,
+    thresholdRaw: string,
+  ): Record<ExactCompareOp, boolean> => {
+    const t = parseExactThreshold(thresholdRaw);
+    assert.ok(t !== null, `expected valid threshold: ${thresholdRaw}`);
+    return {
+      gt: matchesExactThreshold(c, 'gt', t),
+      gte: matchesExactThreshold(c, 'gte', t),
+      lt: matchesExactThreshold(c, 'lt', t),
+      lte: matchesExactThreshold(c, 'lte', t),
+    };
+  };
+
+  // 1. Super-long integers beyond IEEE 754 float64 2^53 precision and beyond float64 1e308 range.
+  assert.deepEqual(evalOps(cell('9007199254740993'), '9007199254740992'), {
+    gt: true,
+    gte: true,
+    lt: false,
+    lte: false,
+  });
+  assert.deepEqual(evalOps(cell('9007199254740993'), '9007199254740993'), {
+    gt: false,
+    gte: true,
+    lt: false,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(cell('-9007199254740993'), '-9007199254740992'), {
+    gt: false,
+    gte: false,
+    lt: true,
+    lte: true,
+  });
+  const hugeA = `1${'0'.repeat(399)}1`;
+  const hugeB = `1${'0'.repeat(400)}`;
+  assert.deepEqual(evalOps(cell(hugeA, '1.00e+400'), hugeB), {
+    gt: true,
+    gte: true,
+    lt: false,
+    lte: false,
+  });
+  assert.deepEqual(evalOps(cell(hugeB, '1.00e+400'), '1e400'), {
+    gt: false,
+    gte: true,
+    lt: false,
+    lte: true,
+  });
+
+  // 2. High-precision decimals where float64 collapses distinct values.
+  assert.deepEqual(evalOps(cell('0.10000000000000000001', '0.10'), '0.1'), {
+    gt: true,
+    gte: true,
+    lt: false,
+    lte: false,
+  });
+  assert.deepEqual(evalOps(cell('12345678901234567.8901', '1.23e+16'), '12345678901234567.8901'), {
+    gt: false,
+    gte: true,
+    lt: false,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(cell('1e-350', '0.00'), '0'), {
+    gt: true,
+    gte: true,
+    lt: false,
+    lte: false,
+  });
+
+  // 3. Exact rationals vs decimals and equivalent/negative fractions.
+  assert.deepEqual(evalOps(cell('1/3', '0.33'), '0.3333333333333333'), {
+    gt: true,
+    gte: true,
+    lt: false,
+    lte: false,
+  });
+  assert.deepEqual(evalOps(cell('1/3', '0.33'), '0.3333333333333334'), {
+    gt: false,
+    gte: false,
+    lt: true,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(cell('1/3', '0.33'), '2/6'), {
+    gt: false,
+    gte: true,
+    lt: false,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(cell('-1/3', '-0.33'), '-0.3333333333333333'), {
+    gt: false,
+    gte: false,
+    lt: true,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(cell('1/-3', '-0.33'), '-1/3'), {
+    gt: false,
+    gte: true,
+    lt: false,
+    lte: true,
+  });
+  assert.deepEqual(
+    evalOps(cell('10000000000000000001/3', '3.33e+18'), '3333333333333333333.6666666666666667'),
+    {
+      gt: false,
+      gte: false,
+      lt: true,
+      lte: true,
+    },
+  );
+
+  // 4. Percentages (ratio storage 1 = 100%) against both % and decimal/rational thresholds.
+  const pctQuarter: FormattableAnalysisCell = {
+    exact: '50',
+    display: '50',
+    comparison: { mode: 'percent_grand', exact: '1/4', display: '25.00%', percent: true },
+  };
+  const pctThird: FormattableAnalysisCell = {
+    exact: '100',
+    display: '100',
+    comparison: { mode: 'percent_grand', exact: '1/3', display: '33.33%', percent: true },
+  };
+  const pctNeg: FormattableAnalysisCell = {
+    exact: '-25',
+    display: '-25',
+    comparison: { mode: 'yoy_pct', exact: '-0.125', display: '-12.50%', percent: true },
+  };
+  assert.deepEqual(evalOps(pctQuarter, '25%'), { gt: false, gte: true, lt: false, lte: true });
+  assert.deepEqual(evalOps(pctQuarter, '0.25'), { gt: false, gte: true, lt: false, lte: true });
+  assert.deepEqual(evalOps(pctQuarter, '25.00000000000000000001%'), {
+    gt: false,
+    gte: false,
+    lt: true,
+    lte: true,
+  });
+  assert.deepEqual(evalOps(pctThird, '33.33%'), { gt: true, gte: true, lt: false, lte: false });
+  assert.deepEqual(evalOps(pctThird, '33.34%'), { gt: false, gte: false, lt: true, lte: true });
+  assert.deepEqual(evalOps(pctThird, '100/3%'), { gt: false, gte: true, lt: false, lte: true });
+  assert.deepEqual(evalOps(pctNeg, '-12.5%'), { gt: false, gte: true, lt: false, lte: true });
+
+  // 5. Signed zero equality boundaries.
+  for (const zeroThreshold of ['0', '-0', '+0.0', '0%', '-0%', '-0/5']) {
+    assert.deepEqual(evalOps(cell('-0', '0'), zeroThreshold), {
+      gt: false,
+      gte: true,
+      lt: false,
+      lte: true,
+    });
+  }
+
+  // 6. Status-flagged, blank, display-only, and malformed inputs never match.
+  const unavailableCells: readonly FormattableAnalysisCell[] = [
+    { exact: '', display: '200' }, // rounded display must never substitute for missing exact
+    {
+      exact: '100',
+      display: '100',
+      comparison: { mode: 'percent_grand', exact: '', display: '分母为0', status: 'zero_denominator', percent: true },
+    },
+    {
+      exact: '100',
+      display: '100',
+      comparison: { mode: 'rank', exact: '', display: '—', status: 'not_applicable' },
+    },
+    {
+      exact: '100',
+      display: '100',
+      comparison: { mode: 'yoy_pct', exact: '', display: '无同期', status: 'no_previous', percent: true },
+    },
+  ];
+  const zero = parseExactThreshold('0');
+  for (const badCell of unavailableCells) {
+    assert.equal(parseExactCellValue(badCell), null);
+    for (const op of ['gt', 'gte', 'lt', 'lte'] as const) {
+      assert.equal(matchesExactThreshold(badCell, op, zero), false);
+    }
+  }
+  for (const invalid of ['', '   ', '%', '25%%', '1/0', '1/0%', 'abc', 'NaN', 'Infinity', '1e99999']) {
+    assert.equal(parseExactThreshold(invalid), null, invalid);
+  }
+
+  // 7. Strict total-order mathematical invariants (reflexivity, antisymmetry, transitivity).
+  const ordered = [
+    '-1e400',
+    '-9007199254740993',
+    '-9007199254740992',
+    '-1/3',
+    '-0.3333333333333333',
+    '-12.5%',
+    '0',
+    '1e-350',
+    '0.1',
+    '0.10000000000000000001',
+    '25%',
+    '33.33%',
+    '1/3',
+    '33.34%',
+    '9007199254740992',
+    '9007199254740993',
+    '1e400',
+  ].map((s) => {
+    const r = parseExactThreshold(s);
+    assert.ok(r !== null, s);
+    return r;
+  });
+  for (let i = 0; i < ordered.length; i++) {
+    const a = ordered[i];
+    assert.ok(a !== undefined);
+    assert.equal(compareExactRationals(a, a), 0);
+    for (let j = i + 1; j < ordered.length; j++) {
+      const b = ordered[j];
+      assert.ok(b !== undefined);
+      assert.equal(compareExactRationals(a, b), -1);
+      assert.equal(compareExactRationals(b, a), 1);
+    }
+  }
+  assert.equal(parseExactRational(' 42 ')?.n, 42n);
 });

@@ -1,12 +1,14 @@
 package editfile
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -229,6 +231,7 @@ func fileProof(ctx context.Context, file *os.File) (string, int64, error) {
 type boundedCopy struct {
 	ctx   context.Context
 	file  *os.File
+	hash  hash.Hash
 	bytes int64
 }
 
@@ -240,7 +243,12 @@ func (w *boundedCopy) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("副本超过 %d MB 上限", formats.EditOutputBytes>>20)
 	}
 	n, err := w.file.Write(p)
-	w.bytes += int64(n)
+	if n > 0 {
+		w.bytes += int64(n)
+		if w.hash != nil {
+			_, _ = w.hash.Write(p[:n])
+		}
+	}
 	return n, err
 }
 
@@ -278,8 +286,12 @@ func (o *Outputs) Publish(ctx context.Context, doc string, a Artifact, produce f
 	if err != nil {
 		return Artifact{}, err
 	}
-	bounded := &boundedCopy{ctx: ctx, file: f}
-	verify, err := produce(bounded, &a)
+	bounded := &boundedCopy{ctx: ctx, file: f, hash: sha256.New()}
+	bufOut := bufio.NewWriterSize(bounded, 256<<10)
+	verify, err := produce(bufOut, &a)
+	if err == nil {
+		err = bufOut.Flush()
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -297,7 +309,16 @@ func (o *Outputs) Publish(ctx context.Context, doc string, a Artifact, produce f
 	}
 	err = verify(f)
 	if err == nil {
-		a.SHA256, a.Bytes, err = fileProof(ctx, f)
+		var st os.FileInfo
+		st, err = f.Stat()
+		if err == nil {
+			if bounded.bytes <= 0 || bounded.bytes > formats.EditOutputBytes || st.Size() != bounded.bytes {
+				err = ErrArtifact
+			} else {
+				a.SHA256 = hex.EncodeToString(bounded.hash.Sum(nil))
+				a.Bytes = bounded.bytes
+			}
+		}
 	}
 	closeErr = f.Close()
 	if err = errors.Join(err, closeErr); err != nil {

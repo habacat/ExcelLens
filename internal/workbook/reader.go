@@ -225,8 +225,10 @@ func (w *Workbook) readRowFromFileWithOptions(f *os.File, idx *SheetIndex, rowIn
 					return RowData{}, fmt.Errorf("第 %d 行单元格列超出 Excel 上限：%d", rowNum, col)
 				}
 				lastColumn = col
-				_, selectedColumn := selected[col]
-				if col < firstCol || col > lastCol || (selected != nil && !selectedColumn) {
+				colFilter := options.colFilter
+				if col < firstCol || col > lastCol ||
+					(colFilter != nil && !colFilter.contains(col)) ||
+					(colFilter == nil && selected != nil && !containsColumn(selected, col)) {
 					if err := dec.Skip(); err != nil {
 						return RowData{}, err
 					}
@@ -245,7 +247,11 @@ func (w *Workbook) readRowFromFileWithOptions(f *os.File, idx *SheetIndex, rowIn
 				if !cell.StyleDefined && rowStyle != 0 {
 					cell.Style = rowStyle
 				}
-				cells = append(cells, w.resolveCellWithPresentation(cell, col, idx.SharedAnchors, options))
+				resolved := w.resolveCellWithPresentation(cell, col, idx.SharedAnchors, options)
+				if options.OmitRef {
+					resolved.Ref = ""
+				}
+				cells = append(cells, resolved)
 			case xml.EndElement:
 				if token.Name.Local == "row" {
 					return RowData{Number: rowNum, Style: rowStyle, Cells: cells}, nil
@@ -266,6 +272,32 @@ func (w *Workbook) ReadRowsContext(ctx context.Context, idx *SheetIndex, start, 
 	return w.ReadRowsWithOptionsContext(ctx, idx, start, limit, firstCol, lastCol, RowReadOptions{FormatValue: true, IncludeFormula: true})
 }
 
+func (w *Workbook) prepareSparseColumns(firstCol, lastCol int, options RowReadOptions) (map[int]struct{}, *columnFilter, error) {
+	if len(options.Columns) == 0 {
+		return nil, options.colFilter, nil
+	}
+	if len(options.Columns) > 80 {
+		return nil, nil, errors.New("invalid sparse columns")
+	}
+	previous := 0
+	for _, col := range options.Columns {
+		if col <= previous || col < firstCol || col > lastCol || col > formats.ExcelColumns {
+			return nil, nil, errors.New("sparse columns must be ascending and unique")
+		}
+		previous = col
+	}
+	cf := new(columnFilter)
+	cf.initFromSlice(options.Columns)
+	var selected map[int]struct{}
+	if options.ConditionalFormats || (w.source != nil && w.source.ods != nil) {
+		selected = make(map[int]struct{}, len(options.Columns))
+		for _, col := range options.Columns {
+			selected[col] = struct{}{}
+		}
+	}
+	return selected, cf, nil
+}
+
 func (w *Workbook) ReadRowsWithOptionsContext(ctx context.Context, idx *SheetIndex, start, limit, firstCol, lastCol int, options RowReadOptions) ([]RowData, error) {
 	if start < 0 {
 		start = 0
@@ -280,11 +312,17 @@ func (w *Workbook) ReadRowsWithOptionsContext(ctx context.Context, idx *SheetInd
 	if end > idx.RowCount() {
 		end = idx.RowCount()
 	}
-	indices := make([]int, end-start)
-	for i := range indices {
-		indices[i] = start + i
+	selected, cf, err := w.prepareSparseColumns(firstCol, lastCol, options)
+	if err != nil {
+		return nil, err
 	}
-	return w.ReadRowsByIndicesWithOptionsContext(ctx, idx, indices, firstCol, lastCol, options)
+	options.colFilter = cf
+	f, err := os.Open(idx.XMLPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return w.readIndexedRangeWithOptions(ctx, f, idx, start, end, firstCol, lastCol, selected, options)
 }
 
 // ReadRowsByIndices reads a non-contiguous set of row-index positions. It is
@@ -298,21 +336,11 @@ func (w *Workbook) ReadRowsByIndicesContext(ctx context.Context, idx *SheetIndex
 }
 
 func (w *Workbook) ReadRowsByIndicesWithOptionsContext(ctx context.Context, idx *SheetIndex, indices []int, firstCol, lastCol int, options RowReadOptions) ([]RowData, error) {
-	var selected map[int]struct{}
-	if len(options.Columns) > 0 {
-		if len(options.Columns) > 80 {
-			return nil, errors.New("invalid sparse columns")
-		}
-		selected = make(map[int]struct{}, len(options.Columns))
-		previous := 0
-		for _, col := range options.Columns {
-			if col <= previous || col < firstCol || col > lastCol || col > formats.ExcelColumns {
-				return nil, errors.New("sparse columns must be ascending and unique")
-			}
-			selected[col] = struct{}{}
-			previous = col
-		}
+	selected, cf, err := w.prepareSparseColumns(firstCol, lastCol, options)
+	if err != nil {
+		return nil, err
 	}
+	options.colFilter = cf
 	f, err := os.Open(idx.XMLPath)
 	if err != nil {
 		return nil, err

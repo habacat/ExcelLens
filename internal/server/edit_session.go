@@ -91,11 +91,11 @@ func (e *editController) documentEditLayout(ctx context.Context, doc *editdoc.Do
 	cached, key := e.checked, e.binding
 	e.mu.RUnlock()
 	binding := doc.Binding + "/" + doc.Base.Source.Stamp
-	if key == binding && cached.GridEditing {
+	if key == binding && cached.GridEditing && cached.ArraysReady {
 		layout.XLSX = &cached
 		return layout, nil
 	}
-	if layout.XLSX.GridEditing && (len(layout.XLSX.Pivots) == 0 || layout.XLSX.PivotAxesReady && layout.XLSX.PivotMeasuresReady && layout.XLSX.PivotDatesReady) && (doc.Semantics >= editdoc.GridLayoutSemantics || doc.Structures > 0) {
+	if layout.XLSX.GridEditing && layout.XLSX.ArraysReady && (len(layout.XLSX.Pivots) == 0 || layout.XLSX.PivotAxesReady && layout.XLSX.PivotMeasuresReady && layout.XLSX.PivotDatesReady) && (doc.Semantics >= editdoc.GridLayoutSemantics || doc.Structures > 0) {
 		return layout, nil
 	}
 	if f == nil {

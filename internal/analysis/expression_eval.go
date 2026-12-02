@@ -65,6 +65,44 @@ func capacityError(err error) error {
 	return err
 }
 
+func bindExprFieldSlots(n *exprNode, slotOf map[string]int) {
+	if n == nil {
+		return
+	}
+	if n.kind == nodeField {
+		if slot, ok := slotOf[n.str]; ok {
+			n.slot = slot
+		} else {
+			n.slot = -1
+		}
+		return
+	}
+	bindExprFieldSlots(n.left, slotOf)
+	bindExprFieldSlots(n.right, slotOf)
+	for _, arg := range n.args {
+		bindExprFieldSlots(arg, slotOf)
+	}
+}
+
+func evalFieldValue(v Value) (exprVal, error) {
+	if v.MissingCache {
+		return exprVal{}, errExprMissingCache
+	}
+	if v.ConversionFailed {
+		return exprVal{}, errExprEval
+	}
+	if v.Text == "" {
+		return exprVal{kind: valBlank}, nil
+	}
+	if v.Numeric {
+		if d, ok := v.number(); ok {
+			return exprVal{kind: valNum, num: d}, nil
+		}
+		return exprVal{}, errExprEval
+	}
+	return exprVal{kind: valText, text: v.Text}, nil
+}
+
 func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 	switch n.kind {
 	case nodeNum:
@@ -74,23 +112,7 @@ func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 	case nodeBool:
 		return exprVal{kind: valBool, b: n.b}, nil
 	case nodeField:
-		v := vals[n.str]
-		if v.MissingCache {
-			return exprVal{}, errExprMissingCache
-		}
-		if v.ConversionFailed {
-			return exprVal{}, errExprEval
-		}
-		if v.Text == "" {
-			return exprVal{kind: valBlank}, nil
-		}
-		if v.Numeric {
-			if d, ok := v.number(); ok {
-				return exprVal{kind: valNum, num: d}, nil
-			}
-			return exprVal{}, errExprEval
-		}
-		return exprVal{kind: valText, text: v.Text}, nil
+		return evalFieldValue(vals[n.str])
 	case nodeUnary:
 		v, err := evalRowNode(n.left, vals)
 		if err != nil {
@@ -106,6 +128,35 @@ func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 	}
 }
 
+func evalRowNodeSlots(n *exprNode, vals []Value) (exprVal, error) {
+	switch n.kind {
+	case nodeNum:
+		return exprVal{kind: valNum, num: new(big.Rat).Set(n.num)}, nil
+	case nodeStr:
+		return exprVal{kind: valText, text: n.str}, nil
+	case nodeBool:
+		return exprVal{kind: valBool, b: n.b}, nil
+	case nodeField:
+		var v Value
+		if n.slot >= 0 && n.slot < len(vals) {
+			v = vals[n.slot]
+		}
+		return evalFieldValue(v)
+	case nodeUnary:
+		v, err := evalRowNodeSlots(n.left, vals)
+		if err != nil {
+			return exprVal{}, err
+		}
+		return applyUnary(n.op, v)
+	case nodeBinary:
+		return evalBinary(n.op, func() (exprVal, error) { return evalRowNodeSlots(n.left, vals) }, func() (exprVal, error) { return evalRowNodeSlots(n.right, vals) })
+	case nodeFunc:
+		return evalFunc(n.str, n.args, func(arg *exprNode) (exprVal, error) { return evalRowNodeSlots(arg, vals) })
+	default:
+		return exprVal{}, errExprEval
+	}
+}
+
 func (e *compiledExpr) EvalRow(vals map[string]Value) Value {
 	value, _ := e.evalRow(vals)
 	return value
@@ -113,6 +164,15 @@ func (e *compiledExpr) EvalRow(vals map[string]Value) Value {
 
 func (e *compiledExpr) evalRow(vals map[string]Value) (Value, error) {
 	v, err := evalRowNode(e.root, vals)
+	return finalizeRowExprVal(v, err)
+}
+
+func (e *compiledExpr) evalRowSlots(vals []Value) (Value, error) {
+	v, err := evalRowNodeSlots(e.root, vals)
+	return finalizeRowExprVal(v, err)
+}
+
+func finalizeRowExprVal(v exprVal, err error) (Value, error) {
 	if errors.Is(err, errExprMissingCache) {
 		return Value{MissingCache: true}, nil
 	}

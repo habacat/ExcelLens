@@ -158,8 +158,9 @@ func (s *RowSorter) openRun(run *sortRun) (*sortRunReader, error) {
 		binary.LittleEndian.Uint32(header[36:40]) != crc32.ChecksumIEEE(header[:36]) {
 		return fail(errors.New("排序段头部或长度校验失败"))
 	}
-	return &sortRunReader{file: f, input: bufio.NewReaderSize(io.NewSectionReader(f, sortRunHeader, int64(bytes)), s.bufferBytes),
-		checksum: crc32.NewIEEE(), expected: binary.LittleEndian.Uint32(header[32:36]), remaining: int(count), bytesLeft: int64(bytes),
+	checksum := crc32.NewIEEE()
+	return &sortRunReader{file: f, input: bufio.NewReaderSize(io.TeeReader(io.NewSectionReader(f, sortRunHeader, int64(bytes)), checksum), s.bufferBytes),
+		checksum: checksum, expected: binary.LittleEndian.Uint32(header[32:36]), remaining: int(count), bytesLeft: int64(bytes),
 		maxRecord: maxRecord, sourceRows: s.sourceRows, keys: s.keys,
 		buffers: [2][]SortValue{make([]SortValue, len(s.keys)), make([]SortValue, len(s.keys))}}, nil
 }
@@ -172,7 +173,6 @@ func (r *sortRunReader) read(raw []byte) error {
 		return err
 	}
 	r.bytesLeft -= int64(len(raw))
-	_, _ = r.checksum.Write(raw)
 	return nil
 }
 
@@ -240,7 +240,14 @@ func (r *sortRunReader) next(ctx context.Context) (sortRecord, bool, error) {
 				return sortRecord{}, false, err
 			}
 		}
-		values[k] = SortValue{Text: text, Folded: folded, Number: number, IsNumber: flag&1 != 0}
+		isNum := flag&1 != 0
+		values[k] = SortValue{
+			Text:      text,
+			Folded:    folded,
+			Number:    number,
+			IsNumber:  isNum,
+			IsPercent: isNum && hasPercentSuffix(text),
+		}
 	}
 	if before-r.bytesLeft != size {
 		return sortRecord{}, false, errors.New("排序段记录长度不符")

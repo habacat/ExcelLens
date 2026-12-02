@@ -11,12 +11,12 @@ type dictionaryFilter struct {
 }
 
 func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([]dictionaryFilter, error) {
-	if !s.cached || len(s.sortSlots) != 0 || remaining < 64 {
+	if len(s.prepared) == 0 || !s.rulesCached || remaining < 64 {
 		return nil, nil
 	}
 	for _, rule := range s.prepared {
 		view := s.views[rule.slot]
-		if view.codes == nil || len(view.dictionary) > remaining/8 {
+		if view == nil || view.codes == nil || len(view.dictionary) > remaining/8 {
 			return nil, nil
 		}
 		switch rule.Operator {

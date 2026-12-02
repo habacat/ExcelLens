@@ -60,10 +60,14 @@ func pageLoader(name string, recovery bool) func(i18n.Locale) (localizedPage, er
 					"__MAX_SOURCE_ROWS__", strconv.Itoa(formats.ExternalRows),
 					"__FILE_ACCEPT__", html.EscapeString(formats.Accept()), "__FILE_FORMATS__", config)
 			}
-			_, urls := assetCatalog()
+			cat := assetCatalog()
+			rendered := htmlBuf.String()
+			if !recovery && cat.bundleBlock != "" {
+				rendered = strings.Replace(rendered, cat.bundleBlock, `<link rel="stylesheet" href="/assets/`+cssBundleName+`">`, 1)
+			}
 			// Request-specific fields belong in the head, before the static page body.
 			const headEnd = "</head>"
-			head, body, found := strings.Cut(urls.Replace(htmlBuf.String()), headEnd)
+			head, body, found := strings.Cut(cat.urls.Replace(rendered), headEnd)
 			if !found {
 				return localizedPage{}, fmt.Errorf("%s: missing page head", name)
 			}

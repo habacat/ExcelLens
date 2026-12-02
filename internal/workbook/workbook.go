@@ -1,10 +1,6 @@
 package workbook
 
 import (
-	"excellens/internal/fileidentity"
-	"excellens/internal/formats"
-	"excellens/internal/styles"
-
 	"archive/zip"
 	"context"
 	"crypto/sha1"
@@ -15,8 +11,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+
+	"excellens/internal/fileidentity"
+	"excellens/internal/formats"
+	"excellens/internal/styles"
+	"excellens/internal/zipread"
 )
 
 const (
@@ -41,6 +45,7 @@ func OpenWorkbook(filePath string) (*Workbook, error) {
 		return nil, fmt.Errorf("不是有效的 XLSX/XLSM 工作簿：%w", err)
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	if len(zr.File) > maxArchiveEntries {
 		return nil, fmt.Errorf("工作簿包含过多压缩文件部件：%d", len(zr.File))
 	}
@@ -124,10 +129,33 @@ func OpenWorkbook(filePath string) (*Workbook, error) {
 	}
 	// Sheet tab colors live in each sheet's <sheetPr>, not workbook.xml.
 	// Stream only the small metadata prefix; never decompress gigabyte-sized
-	// sheetData merely to render the tab strip.
-	for i := range wb.Sheets {
-		if f := entries[wb.Sheets[i].Path]; f != nil {
-			wb.Sheets[i].TabColor = wb.readSheetTabColor(f)
+	// sheetData merely to render the tab strip. zip.File.Open uses ReadAt on
+	// the underlying SectionReader and is safe for bounded concurrent scans.
+	if len(wb.Sheets) >= 8 {
+		workers := min(4, runtime.GOMAXPROCS(0), len(wb.Sheets))
+		var next atomic.Int32
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					i := int(next.Add(1) - 1)
+					if i >= len(wb.Sheets) {
+						return
+					}
+					if f := entries[wb.Sheets[i].Path]; f != nil {
+						wb.Sheets[i].TabColor = wb.readSheetTabColor(f)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	} else {
+		for i := range wb.Sheets {
+			if f := entries[wb.Sheets[i].Path]; f != nil {
+				wb.Sheets[i].TabColor = wb.readSheetTabColor(f)
+			}
 		}
 	}
 	wb.Fingerprint = fingerprintZip(zr.File)
@@ -233,6 +261,7 @@ func (w *Workbook) CheckSourceUnchanged() error {
 		return fmt.Errorf("源工作簿不可访问：%w", err)
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	if len(zr.File) > maxArchiveEntries || fingerprintZip(zr.File) != w.Fingerprint {
 		return errors.New("源工作簿在打开后发生了变化，请重新打开以避免使用过期索引")
 	}
@@ -289,31 +318,32 @@ func readSharedStrings(f *zip.File) ([]string, error) {
 }
 
 func readSharedStringsWithPresentation(f *zip.File, presentation *sharedStringPresentation) ([]string, error) {
-	// Typical investment workbooks contain many simple strings in a small part.
-	// Fast parse only bounded parts; larger/complex OOXML keeps the proven
-	// streaming XML decoder with its constant-size input buffer.
-	const fastLimit = 16 << 20
-	if f.UncompressedSize64 <= fastLimit {
-		r, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		data, err := io.ReadAll(io.LimitReader(r, fastLimit+1))
-		closeErr := r.Close()
-		if err != nil {
-			return nil, err
-		}
+	// Stream the fast byte scanner over a bounded 1 MiB sliding window so
+	// sharedStrings.xml of any size (including 50-100+ MiB workbooks) avoids
+	// allocating a full-part copy and avoids falling back to slow encoding/xml.
+	// Unusual XML constructs cleanly fall back to the strict streaming decoder.
+	r, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	limited := &limitFailReader{
+		r:         r,
+		remaining: maxSharedStrings,
+		err:       fmt.Errorf("共享字符串表解压后超过 %d MB 安全上限", maxSharedStrings>>20),
+	}
+	values, ok, streamErr := decodeSharedStringsStreamWithPresentation(limited, f.UncompressedSize64, presentation)
+	closeErr := r.Close()
+	if streamErr != nil {
+		return nil, streamErr
+	}
+	if ok {
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		if len(data) <= fastLimit {
-			if values, ok := decodeSharedStringsFastWithPresentation(data, presentation); ok {
-				return values, nil
-			}
-			if presentation != nil {
-				presentation.reset()
-			}
-		}
+		return values, nil
+	}
+	if presentation != nil {
+		presentation.reset()
 	}
 	return readSharedStringsStrictWithPresentation(f, presentation)
 }

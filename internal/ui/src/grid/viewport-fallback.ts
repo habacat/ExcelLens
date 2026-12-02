@@ -72,6 +72,8 @@ export class ViewportFallbackLayer {
   private palette: CanvasThemePalette | null = null;
   private readonly tiles = new Map<string, CachedCanvasTile>();
   private identity = '';
+  private lastStyles: readonly VisualStyle[] | null = null;
+  private stylesVersion = 0;
 
   constructor(deps: ViewportFallbackDeps) {
     this.d = deps;
@@ -173,6 +175,10 @@ export class ViewportFallbackLayer {
     const tw = pixelW / ratio;
     const th = pixelH / ratio;
     const slots = Math.max(1, Math.min(48, Math.floor(cap / (pixelW * pixelH))));
+    if (this.lastStyles !== S.styles) {
+      if (this.lastStyles !== null) this.stylesVersion++;
+      this.lastStyles = S.styles;
+    }
     const identity = [
       req.context,
       req.filterId,
@@ -181,6 +187,7 @@ export class ViewportFallbackLayer {
       S.zoom,
       geometry.version,
       S.showStyles,
+      this.stylesVersion,
       S.sourceGridLines,
       S.textHeaderRevision,
       theme.key,

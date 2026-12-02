@@ -20,6 +20,7 @@ var (
 type metricNeeds struct{ count, number, sum, sumSq, min, max, distinct, samples bool }
 type metricField struct {
 	id    string
+	slot  int // dense slot index for slot-indexed scanning (-1 for COUNT "")
 	needs metricNeeds
 }
 type metricPlan struct {
@@ -28,8 +29,14 @@ type metricPlan struct {
 	formulas []*compiledExpr
 }
 type metricInput struct {
-	value  Value
-	number *big.Rat // immutable until every aggregate for this row has consumed it
+	value    Value
+	exact    ExactNum
+	hasExact bool
+	number   *big.Rat // legacy caller/test field; used when !hasExact
+}
+
+func (m metricInput) hasNumber() bool {
+	return m.hasExact || m.number != nil
 }
 
 func applyAggNeed(n *metricNeeds, agg string) {
@@ -110,21 +117,132 @@ func (p metricPlan) prepare(values map[string]Value, inputs []metricInput) {
 		if field.id == "" { // COUNT records, including empty and missing-cache rows.
 			v = Value{Text: "1"}
 		}
-		inputs[i] = metricInput{value: v}
 		if field.needs.number {
-			inputs[i].number, _ = numericOrEmpty(v)
+			exact, ok := numericExactOrEmpty(v)
+			inputs[i] = metricInput{value: v, exact: exact, hasExact: ok}
+		} else {
+			inputs[i] = metricInput{value: v}
 		}
 	}
 }
 
+func (p metricPlan) prepareSlots(values []Value, inputs []metricInput) {
+	for i, field := range p.fields {
+		var v Value
+		if field.slot < 0 { // COUNT records, including empty and missing-cache rows.
+			v = Value{Text: "1"}
+		} else if field.slot < len(values) {
+			v = values[field.slot]
+		}
+		if field.needs.number {
+			exact, ok := numericExactOrEmpty(v)
+			inputs[i] = metricInput{value: v, exact: exact, hasExact: ok}
+		} else {
+			inputs[i] = metricInput{value: v}
+		}
+	}
+}
+
+const (
+	accFlagUseRat uint8 = 1 << iota
+	accFlagHasFixedSum
+	accFlagHasFixedSq
+	accFlagHasFixedMin
+	accFlagHasFixedMax
+	accFlagSorted
+)
+
 type accumulator struct {
 	count, numericCount int64
+	sumLo, sumHi        uint64
+	sumSqLo, sumSqHi    uint64
+	minLo, minHi        uint64
+	maxLo, maxHi        uint64
+	fixedSamples        []fixed128
 	sum, sumSq          *big.Rat
 	min, max            *big.Rat
 	distinct            map[string]struct{}
 	samples             []*big.Rat
-	sorted              bool
 	numericBytes        int64 // maximum charged capacity of the four retained rational states
+	sumScale            uint8
+	sumSqScale          uint8
+	minScale            uint8
+	maxScale            uint8
+	flags               uint8
+}
+
+func (a *accumulator) isRatMode() bool {
+	return a.flags&accFlagUseRat != 0 || a.sum != nil || a.sumSq != nil || a.min != nil || a.max != nil || len(a.samples) > 0
+}
+
+func (a *accumulator) hasAnyNumericState() bool {
+	return a.sum != nil || a.sumSq != nil || a.min != nil || a.max != nil || len(a.samples) > 0 ||
+		a.flags&(accFlagHasFixedSum|accFlagHasFixedSq|accFlagHasFixedMin|accFlagHasFixedMax) != 0 ||
+		len(a.fixedSamples) > 0
+}
+
+func (a *accumulator) isSorted() bool {
+	return a.flags&accFlagSorted != 0
+}
+
+func (a *accumulator) setSorted(sorted bool) {
+	if sorted {
+		a.flags |= accFlagSorted
+	} else {
+		a.flags &^= accFlagSorted
+	}
+}
+
+func (a *accumulator) promoteToRat(memory *queryMemory) error {
+	if a.isRatMode() {
+		a.flags |= accFlagUseRat
+		return nil
+	}
+	var sumR, sqR, minR, maxR *big.Rat
+	if a.flags&accFlagHasFixedSum != 0 {
+		sumR = fixed128ToRat(a.sumLo, a.sumHi, a.sumScale)
+	}
+	if a.flags&accFlagHasFixedSq != 0 {
+		sqR = ufixed128ToRat(a.sumSqLo, a.sumSqHi, a.sumSqScale)
+	}
+	if a.flags&accFlagHasFixedMin != 0 {
+		minR = fixed128ToRat(a.minLo, a.minHi, a.minScale)
+	}
+	if a.flags&accFlagHasFixedMax != 0 {
+		maxR = fixed128ToRat(a.maxLo, a.maxHi, a.maxScale)
+	}
+	var ratSamples []*big.Rat
+	var sampleDelta int64
+	if len(a.fixedSamples) > 0 {
+		ratSamples = make([]*big.Rat, len(a.fixedSamples))
+		for i, fs := range a.fixedSamples {
+			r := fixed128ToRat(fs.lo, fs.hi, fs.scale)
+			ratSamples[i] = r
+			sampleDelta += 24 + rationalBytes(r)
+		}
+	}
+	size := rationalBytes(sumR) + rationalBytes(sqR) + rationalBytes(minR) + rationalBytes(maxR)
+	var numDelta int64
+	if size > a.numericBytes {
+		numDelta = size - a.numericBytes
+	}
+	if memory != nil && sampleDelta+numDelta > 0 {
+		if err := memory.reserve(sampleDelta + numDelta); err != nil {
+			return err
+		}
+	}
+	if size > a.numericBytes {
+		a.numericBytes = size
+	}
+	a.sum, a.sumSq, a.min, a.max = sumR, sqR, minR, maxR
+	a.samples = ratSamples
+	a.fixedSamples = nil
+	a.sumLo, a.sumHi, a.sumScale = 0, 0, 0
+	a.sumSqLo, a.sumSqHi, a.sumSqScale = 0, 0, 0
+	a.minLo, a.minHi, a.minScale = 0, 0, 0
+	a.maxLo, a.maxHi, a.maxScale = 0, 0, 0
+	a.flags = (a.flags & accFlagSorted) | accFlagUseRat
+	return nil
 }
 
 func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) error {
@@ -147,16 +265,23 @@ func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) 
 
 func (a *accumulator) addSample(d *big.Rat, memory *queryMemory) error {
 	if memory != nil {
-		if memory.samples >= MaxQuantileSamples {
-			return errQuantileLimit
-		}
-		if err := memory.reserve(48 + rationalBytes(d)); err != nil {
+		if err := memory.admitSample(48 + rationalBytes(d)); err != nil {
 			return err
 		}
-		memory.samples++
 	}
 	a.samples = append(a.samples, d)
-	a.sorted = false
+	a.setSorted(false)
+	return nil
+}
+
+func (a *accumulator) addFixedSample(f fixed128, memory *queryMemory) error {
+	if memory != nil {
+		if err := memory.admitSample(24); err != nil {
+			return err
+		}
+	}
+	a.fixedSamples = append(a.fixedSamples, f)
+	a.setSorted(false)
 	return nil
 }
 
@@ -173,9 +298,81 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 	if needs.count {
 		a.count++
 	}
-	d := input.number
-	if d == nil {
+	var num ExactNum
+	if input.hasExact {
+		num = input.exact
+	} else if input.number != nil {
+		num = ExactNum{rat: input.number}
+	} else {
 		return nil
+	}
+
+	if !a.isRatMode() && num.rat == nil {
+		newSumLo, newSumHi, newSumScale := a.sumLo, a.sumHi, a.sumScale
+		newHasSum := a.flags&accFlagHasFixedSum != 0
+		newSqLo, newSqHi, newSqScale := a.sumSqLo, a.sumSqHi, a.sumSqScale
+		newHasSq := a.flags&accFlagHasFixedSq != 0
+		overflow := false
+
+		if needs.sum {
+			if !newHasSum {
+				newSumLo, newSumHi, newSumScale = num.lo, num.hi, num.scale
+			} else {
+				var ok bool
+				newSumLo, newSumHi, newSumScale, ok = addFixed128(newSumLo, newSumHi, newSumScale, num.lo, num.hi, num.scale)
+				if !ok {
+					overflow = true
+				}
+			}
+		}
+		if !overflow && needs.sumSq {
+			sqLo, sqHi, sqScale, ok := squareFixed128(num.lo, num.hi, num.scale)
+			if !ok {
+				overflow = true
+			} else if !newHasSq {
+				newSqLo, newSqHi, newSqScale = sqLo, sqHi, sqScale
+			} else {
+				newSqLo, newSqHi, newSqScale, ok = addUFixed128(newSqLo, newSqHi, newSqScale, sqLo, sqHi, sqScale)
+				if !ok {
+					overflow = true
+				}
+			}
+		}
+		if !overflow {
+			if needs.samples {
+				if err := a.addFixedSample(fixed128{lo: num.lo, hi: num.hi, scale: num.scale}, memory); err != nil {
+					return err
+				}
+			}
+			a.numericCount++
+			if needs.sum {
+				a.sumLo, a.sumHi, a.sumScale = newSumLo, newSumHi, newSumScale
+				a.flags |= accFlagHasFixedSum
+			}
+			if needs.sumSq {
+				a.sumSqLo, a.sumSqHi, a.sumSqScale = newSqLo, newSqHi, newSqScale
+				a.flags |= accFlagHasFixedSq
+			}
+			if needs.min && (a.flags&accFlagHasFixedMin == 0 || cmpFixed128(num.lo, num.hi, num.scale, a.minLo, a.minHi, a.minScale) < 0) {
+				a.minLo, a.minHi, a.minScale = num.lo, num.hi, num.scale
+				a.flags |= accFlagHasFixedMin
+			}
+			if needs.max && (a.flags&accFlagHasFixedMax == 0 || cmpFixed128(num.lo, num.hi, num.scale, a.maxLo, a.maxHi, a.maxScale) > 0) {
+				a.maxLo, a.maxHi, a.maxScale = num.lo, num.hi, num.scale
+				a.flags |= accFlagHasFixedMax
+			}
+			return nil
+		}
+	}
+
+	if err := a.promoteToRat(memory); err != nil {
+		return err
+	}
+	var d *big.Rat
+	if num.rat != nil {
+		d = num.rat
+	} else {
+		d = fixed128ToRat(num.lo, num.hi, num.scale)
 	}
 	if needs.samples {
 		if err := a.addSample(d, memory); err != nil {
@@ -263,6 +460,58 @@ func sqrtRat(v *big.Rat) *big.Rat {
 	return r
 }
 
+func (a *accumulator) sumRat() *big.Rat {
+	if a.isRatMode() {
+		if a.sum == nil {
+			return nil
+		}
+		return new(big.Rat).Set(a.sum)
+	}
+	if a.flags&accFlagHasFixedSum == 0 {
+		return nil
+	}
+	return fixed128ToRat(a.sumLo, a.sumHi, a.sumScale)
+}
+
+func (a *accumulator) sumSqRat() *big.Rat {
+	if a.isRatMode() {
+		if a.sumSq == nil {
+			return nil
+		}
+		return new(big.Rat).Set(a.sumSq)
+	}
+	if a.flags&accFlagHasFixedSq == 0 {
+		return nil
+	}
+	return ufixed128ToRat(a.sumSqLo, a.sumSqHi, a.sumSqScale)
+}
+
+func (a *accumulator) minRat() *big.Rat {
+	if a.isRatMode() {
+		if a.min == nil {
+			return nil
+		}
+		return new(big.Rat).Set(a.min)
+	}
+	if a.flags&accFlagHasFixedMin == 0 {
+		return nil
+	}
+	return fixed128ToRat(a.minLo, a.minHi, a.minScale)
+}
+
+func (a *accumulator) maxRat() *big.Rat {
+	if a.isRatMode() {
+		if a.max == nil {
+			return nil
+		}
+		return new(big.Rat).Set(a.max)
+	}
+	if a.flags&accFlagHasFixedMax == 0 {
+		return nil
+	}
+	return fixed128ToRat(a.maxLo, a.maxHi, a.maxScale)
+}
+
 func (a *accumulator) exactRat(ctx context.Context, agg string) (*big.Rat, int64, error) {
 	count := a.numericCount
 	switch agg {
@@ -271,40 +520,79 @@ func (a *accumulator) exactRat(ctx context.Context, agg string) (*big.Rat, int64
 	case "distinct":
 		return new(big.Rat).SetInt64(int64(len(a.distinct))), a.count, nil
 	case "sum":
-		if a.numericCount == 0 || a.sum == nil {
+		if a.numericCount == 0 {
 			return nil, 0, nil
 		}
-		return new(big.Rat).Set(a.sum), count, nil
+		s := a.sumRat()
+		if s == nil {
+			return nil, 0, nil
+		}
+		return s, count, nil
 	case "average":
-		if count > 0 && a.sum != nil {
-			return new(big.Rat).Quo(a.sum, new(big.Rat).SetInt64(count)), count, nil
+		if count > 0 {
+			if s := a.sumRat(); s != nil {
+				return s.Quo(s, new(big.Rat).SetInt64(count)), count, nil
+			}
 		}
 	case "min":
-		if a.min != nil {
-			return new(big.Rat).Set(a.min), count, nil
+		if m := a.minRat(); m != nil {
+			return m, count, nil
 		}
 	case "max":
-		if a.max != nil {
-			return new(big.Rat).Set(a.max), count, nil
+		if m := a.maxRat(); m != nil {
+			return m, count, nil
 		}
 	case "stddev":
-		if count < 2 || a.sum == nil || a.sumSq == nil {
+		if count < 2 {
+			return nil, count, nil
+		}
+		sumR, sumSqR := a.sumRat(), a.sumSqRat()
+		if sumR == nil || sumSqR == nil {
 			return nil, count, nil
 		}
 		nRat := new(big.Rat).SetInt64(count)
-		sumSqMean := new(big.Rat).Mul(a.sum, a.sum)
+		sumSqMean := new(big.Rat).Mul(sumR, sumR)
 		sumSqMean.Quo(sumSqMean, nRat)
-		m2 := new(big.Rat).Sub(a.sumSq, sumSqMean)
+		m2 := new(big.Rat).Sub(sumSqR, sumSqMean)
 		if m2.Sign() < 0 {
 			m2 = new(big.Rat)
 		}
 		variance := new(big.Rat).Quo(m2, new(big.Rat).SetInt64(count-1))
 		return sqrtRat(variance), count, nil
 	case "median", "p25", "p75", "p90", "p95":
+		if !a.isRatMode() {
+			if len(a.fixedSamples) == 0 {
+				return nil, 0, nil
+			}
+			if !a.isSorted() {
+				slices.SortFunc(a.fixedSamples, func(x, y fixed128) int {
+					if ctx.Err() != nil {
+						return 0
+					}
+					return cmpFixed128(x.lo, x.hi, x.scale, y.lo, y.hi, y.scale)
+				})
+				if err := ctx.Err(); err != nil {
+					return nil, 0, err
+				}
+				a.setSorted(true)
+			}
+			lo, hi, frac, err := QuantileRanks(int64(len(a.fixedSamples)), quantileProb(agg), false)
+			if err != nil {
+				return nil, int64(len(a.fixedSamples)), nil
+			}
+			loVal := a.fixedSamples[lo]
+			loRat := fixed128ToRat(loVal.lo, loVal.hi, loVal.scale)
+			if lo == hi {
+				return loRat, int64(len(a.fixedSamples)), nil
+			}
+			hiVal := a.fixedSamples[hi]
+			hiRat := fixed128ToRat(hiVal.lo, hiVal.hi, hiVal.scale)
+			return InterpolateQuantile(loRat, hiRat, frac), int64(len(a.fixedSamples)), nil
+		}
 		if len(a.samples) == 0 {
 			return nil, 0, nil
 		}
-		if !a.sorted {
+		if !a.isSorted() {
 			// Once canceled, skip costly big.Int comparisons, then discard the ordering.
 			slices.SortFunc(a.samples, func(x, y *big.Rat) int {
 				if ctx.Err() != nil {
@@ -315,7 +603,7 @@ func (a *accumulator) exactRat(ctx context.Context, agg string) (*big.Rat, int64
 			if err := ctx.Err(); err != nil {
 				return nil, 0, err
 			}
-			a.sorted = true
+			a.setSorted(true)
 		}
 		lo, hi, frac, err := QuantileRanks(int64(len(a.samples)), quantileProb(agg), false)
 		if err != nil {
@@ -346,10 +634,11 @@ func (a *accumulator) result(ctx context.Context, agg string, precision int) (Ce
 		return Cell{Display: value, Exact: value, Count: a.count}, nil
 	}
 	if agg == "sum" {
-		if a.sum == nil {
+		s := a.sumRat()
+		if s == nil {
 			return rationalCell(new(big.Rat), a.numericCount, precision)
 		}
-		return rationalCell(a.sum, a.numericCount, precision)
+		return rationalCell(s, a.numericCount, precision)
 	}
 	v, count, err := a.exactRat(ctx, agg)
 	if err != nil {

@@ -10,13 +10,18 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/rowindex"
 	"excellens/internal/styles"
 )
 
-const xlsbSSTMagic = "ELNSST01"
-const xlsbSSTHeaderBytes = 24
+const (
+	xlsbSSTMagic         = "ELNSST01"
+	xlsbSSTHeaderBytes   = 24
+	xlsbSSTInMemoryLimit = 64 << 20
+)
 
 type xlsbString struct {
 	text string
@@ -30,6 +35,14 @@ type xlsbSSTSlot struct {
 }
 
 type xlsbSST struct {
+	// Contiguous in-memory text arena + offset table for SSTs <= 64 MiB.
+	// Lookups perform an O(1) slice index with zero syscalls and zero allocations.
+	arena string
+	offs  []uint64
+
+	// Mmap backing for SSTs > 64 MiB, deterministically unmapped on close().
+	mmap []byte
+
 	file       *os.File
 	offsets    int64
 	count      uint64
@@ -37,6 +50,10 @@ type xlsbSST struct {
 	previous   uint32
 	indexPage  xlsbSSTPage
 	stringPage xlsbSSTPage
+}
+
+func leUint32Str(s string, off int) uint32 {
+	return uint32(s[off]) | uint32(s[off+1])<<8 | uint32(s[off+2])<<16 | uint32(s[off+3])<<24
 }
 
 // Index and text pages have separate bounds, so reading the last text entry
@@ -150,6 +167,10 @@ func (f *xlsbFields) richString() xlsbString {
 }
 
 func openXLSBSSTFile(path string) (*xlsbSST, error) {
+	return openXLSBSSTFileWithLimit(path, xlsbSSTInMemoryLimit)
+}
+
+func openXLSBSSTFileWithLimit(path string, inMemoryLimit int64) (*xlsbSST, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -171,12 +192,57 @@ func openXLSBSSTFile(path string) (*xlsbSST, error) {
 		offsets > uint64(stat.Size()) || count > (uint64(stat.Size())-offsets)/8 || offsets+count*8 != uint64(stat.Size()) {
 		return bad(errors.New("XLSB 共享字符串缓存结构损坏"))
 	}
+	if stat.Size() <= inMemoryLimit {
+		payloadBytes := int64(offsets) - xlsbSSTHeaderBytes
+		var sb strings.Builder
+		if payloadBytes > 0 {
+			sb.Grow(int(payloadBytes))
+			if _, err := io.CopyN(&sb, f, payloadBytes); err != nil {
+				return bad(err)
+			}
+		}
+		offs := make([]uint64, count)
+		if count > 0 {
+			rawOffs := make([]byte, count*8)
+			if _, err := io.ReadFull(f, rawOffs); err != nil {
+				return bad(err)
+			}
+			for i := uint64(0); i < count; i++ {
+				offs[i] = binary.LittleEndian.Uint64(rawOffs[i*8:])
+			}
+		}
+		_ = f.Close()
+		return &xlsbSST{
+			arena:   sb.String(),
+			offs:    offs,
+			offsets: int64(offsets),
+			count:   count,
+		}, nil
+	}
+	if mapped, mapErr := rowindex.MapFile(f, stat.Size()); mapErr == nil {
+		return &xlsbSST{
+			file:     f,
+			mmap:     mapped,
+			offsets:  int64(offsets),
+			count:    count,
+			recent:   new([4096]xlsbSSTSlot),
+			previous: ^uint32(0),
+		}, nil
+	}
 	return &xlsbSST{file: f, offsets: int64(offsets), count: count, recent: new([4096]xlsbSSTSlot), previous: ^uint32(0)}, nil
 }
 
 func (s *xlsbSST) close() {
-	if s != nil {
-		s.file.Close()
+	if s == nil {
+		return
+	}
+	if s.mmap != nil {
+		_ = rowindex.UnmapFile(s.mmap)
+		s.mmap = nil
+	}
+	if s.file != nil {
+		_ = s.file.Close()
+		s.file = nil
 	}
 }
 
@@ -184,9 +250,55 @@ func (s *xlsbSST) get(id uint32) (xlsbString, error) {
 	if s == nil || uint64(id) >= s.count {
 		return xlsbString{}, errors.New("XLSB 共享字符串索引越界")
 	}
+	if s.offs != nil {
+		pos := s.offs[id]
+		if pos < xlsbSSTHeaderBytes || pos > uint64(s.offsets)-8 {
+			return xlsbString{}, errors.New("XLSB 共享字符串缓存偏移无效")
+		}
+		rel := int(pos - xlsbSSTHeaderBytes)
+		n := uint64(leUint32Str(s.arena, rel))
+		r := uint64(leUint32Str(s.arena, rel+4))
+		total := n + r
+		if n > maxExternalCell || r > 4*formats.MaxCellRichRuns+1 || total > uint64(s.offsets)-pos-8 {
+			return xlsbString{}, errors.New("XLSB 共享字符串缓存长度无效")
+		}
+		var value xlsbString
+		if n != 0 {
+			value.text = s.arena[rel+8 : rel+8+int(n)]
+		}
+		if r != 0 {
+			value.rich = []byte(s.arena[rel+8+int(n) : rel+8+int(total)])
+		}
+		return value, nil
+	}
 	slot := &s.recent[id%uint32(len(s.recent))]
 	if slot.valid && slot.id == id {
 		return slot.xlsbString, nil
+	}
+	if s.mmap != nil {
+		index := binary.LittleEndian.Uint64(s.mmap[s.offsets+8*int64(id):])
+		pos := int64(index)
+		if pos < xlsbSSTHeaderBytes || pos > s.offsets-8 {
+			return xlsbString{}, errors.New("XLSB 共享字符串缓存偏移无效")
+		}
+		n := uint64(binary.LittleEndian.Uint32(s.mmap[pos:]))
+		r := uint64(binary.LittleEndian.Uint32(s.mmap[pos+4:]))
+		total := n + r
+		if n > maxExternalCell || r > 4*formats.MaxCellRichRuns+1 || total > uint64(s.offsets-pos-8) {
+			return xlsbString{}, errors.New("XLSB 共享字符串缓存长度无效")
+		}
+		var value xlsbString
+		if total != 0 {
+			payload := s.mmap[pos+8 : pos+8+int64(total)]
+			value.text = string(payload[:n])
+			if r != 0 {
+				value.rich = bytes.Clone(payload[n:])
+			}
+		}
+		if total <= 2048 {
+			*slot = xlsbSSTSlot{xlsbString: value, id: id, valid: true}
+		}
+		return value, nil
 	}
 	var indexAhead, textAhead int
 	if id == s.previous+1 {
@@ -253,38 +365,81 @@ func (w *Workbook) xlsbStrings(part *zip.File, cancel <-chan struct{}) (*xlsbSST
 	if s, err := openXLSBSSTFile(path); err == nil {
 		return s, nil
 	}
-	if err := w.buildXLSBSST(part, path, cancel); err != nil {
-		return nil, err
-	}
-	return openXLSBSSTFile(path)
+	return w.buildXLSBSST(part, path, cancel)
 }
 
-func (w *Workbook) buildXLSBSST(part *zip.File, target string, cancel <-chan struct{}) error {
-	temp, err := os.CreateTemp(w.CacheDir, ".xlsb-sst-*")
-	if err != nil {
-		return err
+func (w *Workbook) buildXLSBSST(part *zip.File, target string, cancel <-chan struct{}) (*xlsbSST, error) {
+	if cancel != nil {
+		select {
+		case <-cancel:
+			return nil, errors.New("XLSB 共享字符串读取已取消")
+		default:
+		}
 	}
-	defer os.Remove(temp.Name())
-	defer temp.Close()
-	offsets, err := os.CreateTemp(w.CacheDir, ".xlsb-sst-idx-*")
-	if err != nil {
-		return err
+	var (
+		arena       strings.Builder
+		offs        []uint64
+		scratch     []byte
+		spilled     bool
+		temp        *os.File
+		offsetsFile *os.File
+		textWriter  *bufio.Writer
+		indexWriter *bufio.Writer
+	)
+	defer func() {
+		if temp != nil {
+			_ = temp.Close()
+			_ = os.Remove(temp.Name())
+		}
+		if offsetsFile != nil {
+			_ = offsetsFile.Close()
+			_ = os.Remove(offsetsFile.Name())
+		}
+	}()
+	spillToDisk := func() error {
+		var err error
+		temp, err = os.CreateTemp(w.CacheDir, ".xlsb-sst-*")
+		if err != nil {
+			return err
+		}
+		offsetsFile, err = os.CreateTemp(w.CacheDir, ".xlsb-sst-idx-*")
+		if err != nil {
+			return err
+		}
+		if _, err := temp.Seek(xlsbSSTHeaderBytes, io.SeekStart); err != nil {
+			return err
+		}
+		textWriter = bufio.NewWriterSize(temp, 256<<10)
+		indexWriter = bufio.NewWriterSize(offsetsFile, 64<<10)
+		if arena.Len() > 0 {
+			if _, err := textWriter.WriteString(arena.String()); err != nil {
+				return err
+			}
+			arena.Reset()
+		}
+		var offBuf [8]byte
+		for _, off := range offs {
+			binary.LittleEndian.PutUint64(offBuf[:], off)
+			if _, err := indexWriter.Write(offBuf[:]); err != nil {
+				return err
+			}
+		}
+		offs = nil
+		spilled = true
+		return nil
 	}
-	defer os.Remove(offsets.Name())
-	defer offsets.Close()
-	if _, err := temp.Seek(xlsbSSTHeaderBytes, io.SeekStart); err != nil {
-		return err
-	}
-	textWriter := bufio.NewWriterSize(temp, 256<<10)
-	indexWriter := bufio.NewWriterSize(offsets, 64<<10)
+
 	var seen, ended bool
 	var count, expected uint64
 	offset := uint64(xlsbSSTHeaderBytes)
-	err = readXLSBPart(part, formats.XLSBSharedStringBytes, func(kind uint16, data []byte) error {
-		select {
-		case <-cancel:
-			return errors.New("XLSB 共享字符串读取已取消")
-		default:
+	var recHdr [8]byte
+	err := readXLSBPart(part, formats.XLSBSharedStringBytes, func(kind uint16, data []byte) error {
+		if cancel != nil && count&4095 == 0 {
+			select {
+			case <-cancel:
+				return errors.New("XLSB 共享字符串读取已取消")
+			default:
+			}
 		}
 		f := xlsbFields{data: data}
 		switch kind {
@@ -295,69 +450,171 @@ func (w *Workbook) buildXLSBSST(part *zip.File, target string, cancel <-chan str
 			seen = true
 			f.u32()
 			expected = uint64(f.u32())
+			if !spilled && expected > 0 {
+				offs = make([]uint64, 0, min(expected, 65536))
+			}
 		case brtEndSst:
 			ended = true
 		case brtSSTItem:
 			if !seen || ended || count >= expected {
 				return errors.New("XLSB 共享字符串数量不一致")
 			}
-			value := f.richString()
+			flags := f.u8()
+			nChars := f.u32()
+			if nChars > 32767 && f.err == nil {
+				f.err = errors.New("BIFF12 字符串长度超限")
+			}
+			rawUTF16 := f.take(int(nChars) * 2)
 			if f.err != nil {
 				return f.err
 			}
-			var data [8]byte
-			binary.LittleEndian.PutUint64(data[:], offset)
-			if _, err := indexWriter.Write(data[:]); err != nil {
-				return err
+			var decErr error
+			scratch, decErr = appendXLSBUTF16(scratch[:0], rawUTF16)
+			if decErr != nil {
+				return decErr
 			}
-			binary.LittleEndian.PutUint32(data[:4], uint32(len(value.text)))
-			binary.LittleEndian.PutUint32(data[4:], uint32(len(value.rich)))
-			if _, err := textWriter.Write(data[:]); err != nil {
-				return err
+			var runs []byte
+			if flags&1 != 0 {
+				runCount := f.u32()
+				if runCount > formats.MaxCellRichRuns {
+					return errors.New("XLSB 富文本片段超过容量")
+				}
+				runs = f.take(4 * int(runCount))
+				if f.err != nil {
+					return f.err
+				}
 			}
-			if _, err := textWriter.WriteString(value.text); err != nil {
-				return err
+			richLen := 0
+			if len(runs) > 0 || flags&2 != 0 {
+				richLen = 1 + len(runs)
 			}
-			if _, err := textWriter.Write(value.rich); err != nil {
-				return err
+			entryBytes := uint64(8 + len(scratch) + richLen)
+			if !spilled && offset+entryBytes+(count+1)*8 > xlsbSSTInMemoryLimit {
+				if err := spillToDisk(); err != nil {
+					return err
+				}
+			}
+			binary.LittleEndian.PutUint32(recHdr[:4], uint32(len(scratch)))
+			binary.LittleEndian.PutUint32(recHdr[4:], uint32(richLen))
+			if !spilled {
+				offs = append(offs, offset)
+				arena.Write(recHdr[:])
+				arena.Write(scratch)
+				if richLen > 0 {
+					arena.WriteByte(flags & 2)
+					arena.Write(runs)
+				}
+			} else {
+				var offBuf [8]byte
+				binary.LittleEndian.PutUint64(offBuf[:], offset)
+				if _, err := indexWriter.Write(offBuf[:]); err != nil {
+					return err
+				}
+				if _, err := textWriter.Write(recHdr[:]); err != nil {
+					return err
+				}
+				if _, err := textWriter.Write(scratch); err != nil {
+					return err
+				}
+				if richLen > 0 {
+					if err := textWriter.WriteByte(flags & 2); err != nil {
+						return err
+					}
+					if _, err := textWriter.Write(runs); err != nil {
+						return err
+					}
+				}
 			}
 			count++
-			offset += uint64(8 + len(value.text) + len(value.rich))
+			offset += entryBytes
 		}
 		return f.err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !seen || !ended || count != expected {
-		return errors.New("XLSB 共享字符串表不完整")
+		return nil, errors.New("XLSB 共享字符串表不完整")
 	}
-	if err := errors.Join(textWriter.Flush(), indexWriter.Flush()); err != nil {
-		return err
-	}
-	if _, err := offsets.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if _, err := io.Copy(temp, offsets); err != nil {
-		return err
-	}
+
 	var header [xlsbSSTHeaderBytes]byte
 	copy(header[:], xlsbSSTMagic)
 	binary.LittleEndian.PutUint64(header[8:], count)
 	binary.LittleEndian.PutUint64(header[16:], offset)
+
+	if !spilled {
+		payload := arena.String()
+		temp, err = os.CreateTemp(w.CacheDir, ".xlsb-sst-*")
+		if err != nil {
+			return nil, err
+		}
+		bw := bufio.NewWriterSize(temp, 256<<10)
+		if _, err := bw.Write(header[:]); err != nil {
+			return nil, err
+		}
+		if _, err := bw.WriteString(payload); err != nil {
+			return nil, err
+		}
+		var offChunk [512 * 8]byte
+		for i := 0; i < len(offs); {
+			n := min(len(offs)-i, 512)
+			for j := 0; j < n; j++ {
+				binary.LittleEndian.PutUint64(offChunk[j*8:], offs[i+j])
+			}
+			if _, err := bw.Write(offChunk[:n*8]); err != nil {
+				return nil, err
+			}
+			i += n
+		}
+		if err := bw.Flush(); err != nil {
+			return nil, err
+		}
+		tmpName := temp.Name()
+		if err := temp.Close(); err != nil {
+			return nil, err
+		}
+		if err := w.checkExternalUnchanged(); err != nil {
+			return nil, err
+		}
+		if err := replaceFile(tmpName, target); err != nil {
+			return nil, err
+		}
+		temp = nil
+		if offs == nil {
+			offs = make([]uint64, 0)
+		}
+		return &xlsbSST{
+			arena:   payload,
+			offs:    offs,
+			offsets: int64(offset),
+			count:   count,
+		}, nil
+	}
+
+	if err := errors.Join(textWriter.Flush(), indexWriter.Flush()); err != nil {
+		return nil, err
+	}
+	if _, err := offsetsFile.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(temp, offsetsFile); err != nil {
+		return nil, err
+	}
 	if _, err := temp.WriteAt(header[:], 0); err != nil {
-		return err
+		return nil, err
 	}
-	if err := temp.Sync(); err != nil {
-		return err
-	}
+	tmpName := temp.Name()
 	if err := temp.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := w.checkExternalUnchanged(); err != nil {
-		return err
+		return nil, err
 	}
-	return replaceFile(temp.Name(), target)
+	if err := replaceFile(tmpName, target); err != nil {
+		return nil, err
+	}
+	temp = nil
+	return openXLSBSSTFile(target)
 }
 
 func (w *Workbook) xlsbRichPresentation(text string, data []byte) (*RichText, error) {

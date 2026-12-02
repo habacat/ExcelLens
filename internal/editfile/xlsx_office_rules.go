@@ -128,7 +128,37 @@ func (l Layout) readOfficeListMembers(ctx context.Context, f *workbook.EditSourc
 				continue
 			}
 			var cell editdoc.Address
-			err = officeWalk(ctx, p.files[sheet.Part], func(e xmlEvent) error {
+			listHandler := &officeSheetDataHandler{
+				onCell: func(rAttr, _ []byte) error {
+					col, row, ok := parseCanonicalCellRefBytes(rAttr)
+					if !ok {
+						var err error
+						col, row, err = workbook.ParseCellRef(string(rAttr))
+						if err != nil {
+							return err
+						}
+					}
+					cell = editdoc.Address{Sheet: sheet.Name, Row: row, Col: col}
+					return nil
+				},
+				onCellChild: func(_ []byte) error {
+					if cell.Row == 0 {
+						return nil
+					}
+					for _, ref := range refs {
+						if !ref.Contains(cell) {
+							continue
+						}
+						if len(members[ref]) >= formats.EditReferenceListCells {
+							return fmt.Errorf("下拉来源中有值的单元格超过 %d 个", formats.EditReferenceListCells)
+						}
+						members[ref] = append(members[ref], cell)
+					}
+					cell.Row = 0
+					return nil
+				},
+			}
+			err = officeWalkFast(ctx, p.files[sheet.Part], listHandler, func(e xmlEvent) error {
 				start, ok := e.token.(xml.StartElement)
 				if !ok || len(e.stack) < 4 || e.stack[1] != (xml.Name{Space: mainNS, Local: "sheetData"}) || e.stack[2] != (xml.Name{Space: mainNS, Local: "row"}) || e.stack[3] != (xml.Name{Space: mainNS, Local: "c"}) {
 					return nil

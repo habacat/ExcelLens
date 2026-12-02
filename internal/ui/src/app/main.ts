@@ -498,6 +498,9 @@ function bootstrap(): void {
     get frozenPanes() {
       return frozenPanesRef;
     },
+    get pictures() {
+      return picturesRef;
+    },
     get searchPanel() {
       return searchPanelRef;
     },

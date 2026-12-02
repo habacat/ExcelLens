@@ -39,22 +39,22 @@ func (v objectValues) cell(address editdoc.Address) (editdoc.Value, error) {
 	if derived, ok := v.calculation.ArrayMembers[address]; ok {
 		return derived, nil
 	}
-	c, ok := v.book.cells[address]
+	val, ok := v.book.cellValue(address)
 	if !ok {
-		c.value = editdoc.Value{Kind: "blank"}
+		val = editdoc.Value{Kind: "blank"}
 	}
 	if patch, ok := v.overlay[address]; ok {
-		c.value = patch.Apply(c.value)
+		val = patch.Apply(val)
 	}
-	if c.value.Kind != "formula" {
-		return c.value, nil
+	if val.Kind != "formula" {
+		return val, nil
 	}
-	state, result := v.calculation.FormulaResult(address, SourceCell{Value: c.value, Cache: c.cache})
+	state, result := v.calculation.FormulaResult(address, SourceCell{Value: val, Cache: v.book.cellCache(address)})
 	if result == nil {
 		return editdoc.Value{}, fmt.Errorf("%s!%s%d 的公式尚未得到结果（%s）", address.Sheet, workbook.ColumnName(address.Col), address.Row, state)
 	}
 	value := *result
-	value.Style = c.value.Style
+	value.Style = val.Style
 	return value, nil
 }
 

@@ -34,6 +34,43 @@ func referenceSharedXML(data []byte) ([]string, error) {
 		out = append(out, item.Text)
 	}
 }
+
+func TestSharedStringRootValidation(t *testing.T) {
+	for _, root := range []string{`<sst bad=unquoted>`, `<sst attr="&undefined;">`, `<?xml version="1.1" note='version="1.0"'?><sst>`} {
+		data := []byte(root + "<si><t>ledger</t></si></sst>")
+		if _, err := referenceSharedXML(data); err == nil {
+			t.Fatalf("expected XML error for %s", root)
+		}
+		if _, ok := decodeSharedStringsFast(data); ok {
+			t.Errorf("byte decoder accepted %s", root)
+		}
+		if _, ok, _ := decodeSharedStringsStreamWithPresentation(bytes.NewReader(data), uint64(len(data)), nil); ok {
+			t.Errorf("stream decoder accepted %s", root)
+		}
+	}
+}
+
+func BenchmarkSharedStringTable(b *testing.B) {
+	for _, n := range []int{8, 100000} {
+		var xml bytes.Buffer
+		fmt.Fprintf(&xml, `<sst uniqueCount="%d">`, n)
+		for i := range n {
+			fmt.Fprintf(&xml, "<si><t>账簿-%07d</t></si>", i)
+		}
+		xml.WriteString("</sst>")
+		data := xml.Bytes()
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(data)))
+			for b.Loop() {
+				got, ok, err := decodeSharedStringsStreamWithPresentation(bytes.NewReader(data), uint64(len(data)), nil)
+				if err != nil || !ok || len(got) != n || got[0] != "账簿-0000000" || got[n-1] != fmt.Sprintf("账簿-%07d", n-1) {
+					b.Fatal("shared strings differ", err)
+				}
+			}
+		})
+	}
+}
 func TestFastSharedStringsParity(t *testing.T) {
 	cases := []string{
 		`<?xml version="1.0"?><sst><si><t>ABC</t></si><si><t>你好世界</t></si><si><t xml:space="preserve">   pad   </t></si><si><t>0</t></si></sst>`,

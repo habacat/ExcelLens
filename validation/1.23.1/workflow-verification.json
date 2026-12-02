@@ -1,0 +1,4407 @@
+{
+  "version": "1.23.1",
+  "result": "PASS",
+  "scope": "Performance audit of the post-1.23.0 working tree. ExcelLens-only remeasurement; existing Office/WPS measurements remain historical.",
+  "host": {
+    "cpu": "Intel Core i7-9750H",
+    "logicalCPUs": 12,
+    "os": "Windows x64",
+    "go": "go1.27.4"
+  },
+  "correctness": {
+    "crossTileRichText": "A1 matched across two rich runs after 24,000 Han characters",
+    "sharedStrings": "Malformed root attributes, entity and unsupported XML declaration rejected against encoding/xml",
+    "accounting": "512 normalized bytes, signed/grouped values, byte/string parity and leading-zero ID protection verified against the released grammar",
+    "denseSearch": "18,000 ordered callbacks, row boundaries and receiver failure propagation; parallel/serial checkpoint and result parity",
+    "queries": "F1/F2/F3 counts, tail address, 400 viewport rows, five exact pivot totals and sorted IDs compared with an independent fixture oracle",
+    "savedCopy": "B3=4242.5; dependent Ledger!B3+1 retained, stale cached value absent; complete ZIP CRC, all seven part names and four unmodified parts verified",
+    "sourceSHA256": {
+      "verifiedFiles": 18,
+      "allUnchanged": true,
+      "mismatches": []
+    },
+    "historicalFixtureParity": {
+      "matchingSHA256": 18,
+      "allOpenRunsCompared": [
+        "indexed row count",
+        "sheet count",
+        "A2 raw source value"
+      ],
+      "realSamples": {
+        "I1_real_xlsx_7mb": {
+          "sheets": 4,
+          "indexedRows": 1625
+        },
+        "I2_real_biff8_xls_8mb": {
+          "sheets": 1,
+          "indexedRows": 38347
+        },
+        "I3_real_html_xls_45mb": {
+          "sheets": 1,
+          "indexedRows": 63397
+        },
+        "I4_real_xlsm_140mb": {
+          "sheets": 80,
+          "indexedRows": 15458
+        }
+      }
+    },
+    "deepChecks": [
+      "Every split offset of canonical and fallback tags checked against the old tokenizer.",
+      "Repeated and corrupted dense row framing compared with the general decoder, including varints.",
+      "Reversed per-shard dictionary code assignment, missing/empty cells and aborted cache publication checked.",
+      "Corrupt ZIP CRC rejected; next decoder reuse returns all expected bytes."
+    ]
+  },
+  "microbenchmarks": {
+    "method": "Five runs per side on the same host, 400 ms SST, 300 ms pivot, 250 ms decimal. ns/op, bytes/op and allocs/op are medians. Before = existing optimized worktree, after = audit changes.",
+    "cases": {
+      "SharedStringTable/8": {
+        "before": {
+          "nsPerOp": 69876.0,
+          "bytesPerOp": 377544,
+          "allocsPerOp": 7
+        },
+        "after": {
+          "nsPerOp": 2672.0,
+          "bytesPerOp": 1457,
+          "allocsPerOp": 15
+        }
+      },
+      "SharedStringTable/100000": {
+        "before": {
+          "nsPerOp": 10544808.0,
+          "bytesPerOp": 6186461,
+          "allocsPerOp": 23
+        },
+        "after": {
+          "nsPerOp": 10296257.0,
+          "bytesPerOp": 4228880,
+          "allocsPerOp": 24
+        }
+      },
+      "AnalysisPreparedMetrics/single-sum": {
+        "before": {
+          "nsPerOp": 4565130.0,
+          "bytesPerOp": 3868142,
+          "allocsPerOp": 12471
+        },
+        "after": {
+          "nsPerOp": 6044644.0,
+          "bytesPerOp": 3852220,
+          "allocsPerOp": 11790
+        }
+      },
+      "AnalysisPreparedMetrics/six-metrics-one-field": {
+        "before": {
+          "nsPerOp": 5422230.0,
+          "bytesPerOp": 4051457,
+          "allocsPerOp": 18086
+        },
+        "after": {
+          "nsPerOp": 5909316.0,
+          "bytesPerOp": 3975960,
+          "allocsPerOp": 14960
+        }
+      },
+      "AnalysisUniqueGroups": {
+        "before": {
+          "nsPerOp": 6417875.0,
+          "bytesPerOp": 3627809,
+          "allocsPerOp": 99098
+        },
+        "after": {
+          "nsPerOp": 5707762.0,
+          "bytesPerOp": 2831866,
+          "allocsPerOp": 63119
+        }
+      },
+      "ParseExactNumLedger": {
+        "before": {
+          "nsPerOp": 657.4,
+          "bytesPerOp": 104,
+          "allocsPerOp": 6
+        },
+        "after": {
+          "nsPerOp": 594.2,
+          "bytesPerOp": 104,
+          "allocsPerOp": 6
+        }
+      },
+      "ParseExactNumBytesLedger": {
+        "before": {
+          "nsPerOp": 661.6,
+          "bytesPerOp": 104,
+          "allocsPerOp": 6
+        },
+        "after": {
+          "nsPerOp": 587.5,
+          "bytesPerOp": 104,
+          "allocsPerOp": 6
+        }
+      },
+      "ParseExactNumBytesFixedZeroAlloc": {
+        "before": {
+          "nsPerOp": 410.2,
+          "bytesPerOp": 0,
+          "allocsPerOp": 0
+        },
+        "after": {
+          "nsPerOp": 342.5,
+          "bytesPerOp": 0,
+          "allocsPerOp": 0
+        }
+      }
+    }
+  },
+  "pairedHTTP": {
+    "method": "Six before/after pairs, order alternates; fresh service and storage for each fixture; in-process cache initialization before query timing; memory is peak service working set in MiB. Dense input = 49,152 data rows x three 256-byte cells, full search; all 147,456 exact hits checked each run. Times include HTTP job polling. This first round precedes the profile-guided round below.",
+    "medians": {
+      "F2": {
+        "pivotMs": {
+          "before": 152.35,
+          "candidate": 137.145
+        },
+        "searchTailMs": {
+          "before": 33.82,
+          "candidate": 35.575
+        },
+        "filterSortMs": {
+          "before": 62.82,
+          "candidate": 62.055
+        },
+        "randomJumpMedianMs": {
+          "before": 2.083,
+          "candidate": 2.087
+        },
+        "peakWSetMB": {
+          "before": 67.48,
+          "candidate": 66.655
+        }
+      },
+      "F3": {
+        "pivotMs": {
+          "before": 136.745,
+          "candidate": 130.705
+        },
+        "searchTailMs": {
+          "before": 17.175,
+          "candidate": 20.47
+        },
+        "filterSortMs": {
+          "before": 45.94,
+          "candidate": 46.645
+        },
+        "randomJumpMedianMs": {
+          "before": 2.25,
+          "candidate": 2.135
+        },
+        "peakWSetMB": {
+          "before": 73.18,
+          "candidate": 76.305
+        }
+      },
+      "dense": {
+        "hits": {
+          "before": 147456.0,
+          "candidate": 147456.0
+        },
+        "elapsedMs": {
+          "before": 236.5,
+          "candidate": 197.115
+        },
+        "peakWSetMB": {
+          "before": 141.63,
+          "candidate": 53.085
+        }
+      }
+    },
+    "runs": [
+      {
+        "version": "before",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 144.63,
+          "searchTailMs": 35.25,
+          "filterSortMs": 87.33,
+          "randomJumpMedianMs": 2.135,
+          "peakWSetMB": 65.55
+        },
+        "F3": {
+          "pivotMs": 155.75,
+          "searchTailMs": 23.2,
+          "filterSortMs": 60.29,
+          "randomJumpMedianMs": 2.325,
+          "peakWSetMB": 73.75
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 233.37,
+          "peakWSetMB": 137.64
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 152.19,
+          "searchTailMs": 30.71,
+          "filterSortMs": 61.96,
+          "randomJumpMedianMs": 2.086,
+          "peakWSetMB": 67.52
+        },
+        "F3": {
+          "pivotMs": 131.89,
+          "searchTailMs": 21.83,
+          "filterSortMs": 45.2,
+          "randomJumpMedianMs": 2.112,
+          "peakWSetMB": 76.89
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 199.95,
+          "peakWSetMB": 51.5
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 135.88,
+          "searchTailMs": 42.76,
+          "filterSortMs": 60.77,
+          "randomJumpMedianMs": 2.116,
+          "peakWSetMB": 64.48
+        },
+        "F3": {
+          "pivotMs": 117.99,
+          "searchTailMs": 21.95,
+          "filterSortMs": 46.83,
+          "randomJumpMedianMs": 2.104,
+          "peakWSetMB": 75.53
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 182.55,
+          "peakWSetMB": 52.34
+        }
+      },
+      {
+        "version": "before",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 151.25,
+          "searchTailMs": 42.31,
+          "filterSortMs": 61.18,
+          "randomJumpMedianMs": 2.154,
+          "peakWSetMB": 67.91
+        },
+        "F3": {
+          "pivotMs": 129.69,
+          "searchTailMs": 14.01,
+          "filterSortMs": 45.67,
+          "randomJumpMedianMs": 2.597,
+          "peakWSetMB": 76.75
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 226.47,
+          "peakWSetMB": 143.08
+        }
+      },
+      {
+        "version": "before",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 151.37,
+          "searchTailMs": 33.76,
+          "filterSortMs": 76.81,
+          "randomJumpMedianMs": 1.937,
+          "peakWSetMB": 72.53
+        },
+        "F3": {
+          "pivotMs": 132.45,
+          "searchTailMs": 17.23,
+          "filterSortMs": 47.33,
+          "randomJumpMedianMs": 2.174,
+          "peakWSetMB": 72.96
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 243.45,
+          "peakWSetMB": 148.18
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 136.84,
+          "searchTailMs": 30.55,
+          "filterSortMs": 62.15,
+          "randomJumpMedianMs": 2.021,
+          "peakWSetMB": 65.79
+        },
+        "F3": {
+          "pivotMs": 143.22,
+          "searchTailMs": 19.06,
+          "filterSortMs": 55.98,
+          "randomJumpMedianMs": 2.149,
+          "peakWSetMB": 80.75
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 194.85,
+          "peakWSetMB": 54.23
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 136.35,
+          "searchTailMs": 42.23,
+          "filterSortMs": 62.53,
+          "randomJumpMedianMs": 2.076,
+          "peakWSetMB": 68.03
+        },
+        "F3": {
+          "pivotMs": 129.52,
+          "searchTailMs": 23.29,
+          "filterSortMs": 45.18,
+          "randomJumpMedianMs": 2.135,
+          "peakWSetMB": 76.26
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 198.26,
+          "peakWSetMB": 51.24
+        }
+      },
+      {
+        "version": "before",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 153.33,
+          "searchTailMs": 33.88,
+          "filterSortMs": 60.72,
+          "randomJumpMedianMs": 1.902,
+          "peakWSetMB": 67.05
+        },
+        "F3": {
+          "pivotMs": 156.47,
+          "searchTailMs": 17.12,
+          "filterSortMs": 46.05,
+          "randomJumpMedianMs": 2.409,
+          "peakWSetMB": 72.34
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 239.63,
+          "peakWSetMB": 140.18
+        }
+      },
+      {
+        "version": "before",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 165.93,
+          "searchTailMs": 29.29,
+          "filterSortMs": 62.44,
+          "randomJumpMedianMs": 2.031,
+          "peakWSetMB": 68.01
+        },
+        "F3": {
+          "pivotMs": 131.44,
+          "searchTailMs": 14.48,
+          "filterSortMs": 45.83,
+          "randomJumpMedianMs": 2.128,
+          "peakWSetMB": 72.48
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 222.75,
+          "peakWSetMB": 143.39
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 137.45,
+          "searchTailMs": 38.21,
+          "filterSortMs": 67.1,
+          "randomJumpMedianMs": 2.114,
+          "peakWSetMB": 68.14
+        },
+        "F3": {
+          "pivotMs": 122.82,
+          "searchTailMs": 18.56,
+          "filterSortMs": 46.8,
+          "randomJumpMedianMs": 2.36,
+          "peakWSetMB": 76.35
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 197.09,
+          "peakWSetMB": 53.83
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 149.98,
+          "searchTailMs": 32.94,
+          "filterSortMs": 61.22,
+          "randomJumpMedianMs": 2.089,
+          "peakWSetMB": 65.43
+        },
+        "F3": {
+          "pivotMs": 135.46,
+          "searchTailMs": 19.11,
+          "filterSortMs": 46.49,
+          "randomJumpMedianMs": 2.136,
+          "peakWSetMB": 75.5
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 197.14,
+          "peakWSetMB": 55.23
+        }
+      },
+      {
+        "version": "before",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 154.15,
+          "searchTailMs": 28.98,
+          "filterSortMs": 63.2,
+          "randomJumpMedianMs": 2.207,
+          "peakWSetMB": 63.24
+        },
+        "F3": {
+          "pivotMs": 141.04,
+          "searchTailMs": 17.81,
+          "filterSortMs": 45.62,
+          "randomJumpMedianMs": 2.144,
+          "peakWSetMB": 73.4
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 252.02,
+          "peakWSetMB": 138.94
+        }
+      }
+    ]
+  },
+  "matrix": {
+    "method": "Three ordinary and two heavy repetitions unless the original matrix specifies one. Cold = empty app storage, warm = same app storage in a new process. FullReadyMs begins at URL delivery; processToFullReadyMs includes process creation. MB fields are MiB. Only numerical results published.",
+    "cases": {
+      "A1": {
+        "excellens_service": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "launchMs": 53.98,
+          "peakWSetMB": 29.59,
+          "privateMB": 64.01
+        },
+        "excellens_fullstack_browser": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "launchAndSessionReadyMs": 1110.13,
+          "servicePeakWSetMB": 30.16,
+          "browserSumWSetMB": 559.45,
+          "combinedWSetMB": 589.61
+        }
+      },
+      "B1": {
+        "excellens_cold": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 72.62,
+          "indexMs": 13.37,
+          "fullReadyMs": 88.76,
+          "processToFullReadyMs": 138.6,
+          "peakWSetMB": 37.22,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 76.4,
+          "indexMs": 1.73,
+          "fullReadyMs": 80.91,
+          "processToFullReadyMs": 131.0,
+          "peakWSetMB": 34.98,
+          "loadedRows": 100001
+        }
+      },
+      "B2": {
+        "excellens_cold": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 131.89,
+          "indexMs": 57.84,
+          "fullReadyMs": 193.74,
+          "processToFullReadyMs": 250.84,
+          "peakWSetMB": 43.7,
+          "loadedRows": 500001
+        },
+        "excellens_warm": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 129.89,
+          "indexMs": 2.2,
+          "fullReadyMs": 135.36,
+          "processToFullReadyMs": 191.49,
+          "peakWSetMB": 33.12,
+          "loadedRows": 500001
+        }
+      },
+      "B3": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 163.52,
+          "indexMs": 114.49,
+          "fullReadyMs": 281.03,
+          "processToFullReadyMs": 333.86,
+          "peakWSetMB": 45.3,
+          "loadedRows": 1000001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 220.68,
+          "indexMs": 2.56,
+          "fullReadyMs": 226.34,
+          "processToFullReadyMs": 284.23,
+          "peakWSetMB": 32.5,
+          "loadedRows": 1000001.0
+        }
+      },
+      "B4": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 354.96,
+          "indexMs": 244.35,
+          "fullReadyMs": 602.54,
+          "processToFullReadyMs": 667.83,
+          "peakWSetMB": 45.11,
+          "loadedRows": 2000001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 320.59,
+          "indexMs": 2.18,
+          "fullReadyMs": 326.49,
+          "processToFullReadyMs": 387.79,
+          "peakWSetMB": 32.28,
+          "loadedRows": 2000001.0
+        }
+      },
+      "B5": {
+        "excellens_cold": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 578.82,
+          "indexMs": 611.45,
+          "fullReadyMs": 1193.13,
+          "processToFullReadyMs": 1250.18,
+          "peakWSetMB": 44.22,
+          "loadedRows": 5000001
+        },
+        "excellens_warm": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 593.97,
+          "indexMs": 2.65,
+          "fullReadyMs": 600.22,
+          "processToFullReadyMs": 656.07,
+          "peakWSetMB": 32.27,
+          "loadedRows": 5000001
+        }
+      },
+      "C1": {
+        "excellens_cold": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 68.66,
+          "indexMs": 34.26,
+          "fullReadyMs": 105.86,
+          "processToFullReadyMs": 158.92,
+          "peakWSetMB": 43.29,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 68.82,
+          "indexMs": 1.56,
+          "fullReadyMs": 72.95,
+          "processToFullReadyMs": 125.13,
+          "peakWSetMB": 35.15,
+          "loadedRows": 100001
+        }
+      },
+      "C2": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 70.35,
+          "indexMs": 154.12,
+          "fullReadyMs": 231.03,
+          "processToFullReadyMs": 281.49,
+          "peakWSetMB": 49.61,
+          "loadedRows": 500001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 85.69,
+          "indexMs": 1.63,
+          "fullReadyMs": 90.06,
+          "processToFullReadyMs": 147.61,
+          "peakWSetMB": 32.59,
+          "loadedRows": 500001.0
+        }
+      },
+      "C3": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 78.82,
+          "indexMs": 324.86,
+          "fullReadyMs": 407.14,
+          "processToFullReadyMs": 467.75,
+          "peakWSetMB": 49.91,
+          "loadedRows": 1000001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 91.53,
+          "indexMs": 1.86,
+          "fullReadyMs": 96.71,
+          "processToFullReadyMs": 160.11,
+          "peakWSetMB": 32.95,
+          "loadedRows": 1000001.0
+        }
+      },
+      "C4": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 88.16,
+          "indexMs": 187.24,
+          "fullReadyMs": 278.97,
+          "processToFullReadyMs": 338.16,
+          "peakWSetMB": 43.84,
+          "loadedRows": 100001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 93.82,
+          "indexMs": 1.97,
+          "fullReadyMs": 99.58,
+          "processToFullReadyMs": 161.88,
+          "peakWSetMB": 34.92,
+          "loadedRows": 100001.0
+        }
+      },
+      "D1": {
+        "excellens_cold": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 86.58,
+          "indexMs": 102.5,
+          "fullReadyMs": 192.02,
+          "processToFullReadyMs": 250.72,
+          "peakWSetMB": 46.68,
+          "loadedRows": 100001
+        },
+        "excellens_warm": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "firstReadMs": 83.01,
+          "indexMs": 1.7,
+          "fullReadyMs": 88.98,
+          "processToFullReadyMs": 143.57,
+          "peakWSetMB": 34.93,
+          "loadedRows": 100001
+        }
+      },
+      "D2": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 93.32,
+          "indexMs": 436.85,
+          "fullReadyMs": 532.88,
+          "processToFullReadyMs": 584.36,
+          "peakWSetMB": 84.07,
+          "loadedRows": 500001.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 99.88,
+          "indexMs": 1.48,
+          "fullReadyMs": 104.35,
+          "processToFullReadyMs": 155.93,
+          "peakWSetMB": 33.87,
+          "loadedRows": 500001.0
+        }
+      },
+      "E1": {
+        "excellens_browser": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstCellPaintMs": 1380.18,
+          "visibleCoverageMs": 1380.18,
+          "servicePeakWSetMB": 46.73,
+          "browserSumWSetMB": 588.22,
+          "combinedWSetMB": 634.95
+        }
+      },
+      "E2": {
+        "excellens_browser": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstCellPaintMs": 1523.34,
+          "visibleCoverageMs": 1523.34,
+          "servicePeakWSetMB": 55.34,
+          "browserSumWSetMB": 599.42,
+          "combinedWSetMB": 654.76
+        }
+      },
+      "F1": {
+        "excellens": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "searchTailMs": 78.53,
+          "searchAllMs": 29.91,
+          "searchAllHits": 1000,
+          "randomJumpMedianMs": 2.75,
+          "randomJumpP95Ms": 3.85,
+          "pivotMs": 48.93,
+          "filterSortMs": 30.19,
+          "filterSortMatched": 1000,
+          "peakWSetMB": 50.08
+        }
+      },
+      "F2": {
+        "excellens": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "searchTailMs": 45.17,
+          "randomJumpMedianMs": 3.08,
+          "randomJumpP95Ms": 4.01,
+          "pivotMs": 351.19,
+          "filterSortMs": 112.91,
+          "filterSortMatched": 5000.0,
+          "peakWSetMB": 64.11
+        }
+      },
+      "F3": {
+        "excellens": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "searchTailMs": 27.03,
+          "randomJumpMedianMs": 2.67,
+          "randomJumpP95Ms": 3.63,
+          "pivotMs": 166.85,
+          "filterSortMs": 44.35,
+          "filterSortMatched": 10000.0,
+          "peakWSetMB": 72.56
+        }
+      },
+      "G1": {
+        "excellens": {
+          "status": "PASS",
+          "elapsedMs": 155.36,
+          "loadedRows": 100001,
+          "leadingZeroPreserved": true,
+          "exactMatch": true,
+          "peakWSetMB": 41.86
+        }
+      },
+      "G2": {
+        "excellens_cached_plus_analysis": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 95.42,
+          "fullReadyMs": 260.08,
+          "analysisSummaryMs": 59.76,
+          "totalMs": 319.85,
+          "peakWSetMB": 42.97
+        }
+      },
+      "G3": {
+        "excellens": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "openAndIndexMs": 175.25,
+          "condStatsAndEvalMs": 103.77,
+          "totalMs": 279.02,
+          "peakWSetMB": 50.6
+        }
+      },
+      "H1": {
+        "excellens": {
+          "passed": 3,
+          "total": 3,
+          "status": "PASS",
+          "openMs": 74.06,
+          "editStartMs": 67.28,
+          "editCommitMs": 13.32,
+          "editSaveVerifyMs": 460.51,
+          "editAndSaveMs": 538.18,
+          "httpDownloadMs": 907.79,
+          "totalMs": 608.39,
+          "totalWithHttpDownloadMs": 2645.02,
+          "outBytes": 2288397,
+          "peakWSetMB": 52.66
+        }
+      },
+      "I1_real_xlsx_7mb": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 98.5,
+          "indexMs": 46.16,
+          "fullReadyMs": 148.99,
+          "processToFullReadyMs": 200.02,
+          "peakWSetMB": 53.15,
+          "loadedRows": 1625.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 79.44,
+          "indexMs": 2.15,
+          "fullReadyMs": 85.53,
+          "processToFullReadyMs": 138.77,
+          "peakWSetMB": 40.06,
+          "loadedRows": 1625.0
+        }
+      },
+      "I2_real_biff8_xls_8mb": {
+        "excellens_cold": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 110.87,
+          "indexMs": 75.81,
+          "fullReadyMs": 190.36,
+          "processToFullReadyMs": 243.45,
+          "peakWSetMB": 38.89,
+          "loadedRows": 38347.0
+        },
+        "excellens_warm": {
+          "passed": 2,
+          "total": 2,
+          "status": "PASS",
+          "firstReadMs": 127.86,
+          "indexMs": 2.39,
+          "fullReadyMs": 134.19,
+          "processToFullReadyMs": 188.5,
+          "peakWSetMB": 37.67,
+          "loadedRows": 38347.0
+        }
+      },
+      "I3_real_html_xls_45mb": {
+        "excellens_cold": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 685.28,
+          "indexMs": 1.71,
+          "fullReadyMs": 690.24,
+          "processToFullReadyMs": 746.54,
+          "peakWSetMB": 40.1,
+          "loadedRows": 63397
+        },
+        "excellens_warm": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 192.7,
+          "indexMs": 1.82,
+          "fullReadyMs": 197.19,
+          "processToFullReadyMs": 253.55,
+          "peakWSetMB": 34.41,
+          "loadedRows": 63397
+        }
+      },
+      "I4_real_xlsm_140mb": {
+        "excellens_cold": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 195.8,
+          "indexMs": 140.72,
+          "fullReadyMs": 344.44,
+          "processToFullReadyMs": 394.82,
+          "peakWSetMB": 59.0,
+          "loadedRows": 15458
+        },
+        "excellens_warm": {
+          "passed": 1,
+          "total": 1,
+          "status": "PASS",
+          "firstReadMs": 220.38,
+          "indexMs": 2.39,
+          "fullReadyMs": 227.17,
+          "processToFullReadyMs": 291.58,
+          "peakWSetMB": 47.77,
+          "loadedRows": 15458
+        }
+      }
+    }
+  },
+  "limits": [
+    "No manual desktop acceptance or new full Office/WPS timing run.",
+    "Sparse CSV tail-search, some prepared-metric microbenchmarks and individual runs were slower. Numerical improvements apply only to the reported workloads."
+  ],
+  "nativeCopySmoke": {
+    "scenario": "B1",
+    "rounds": 1,
+    "isolatedColdWarmRowCounts": {
+      "office_cold": 100001,
+      "office_warm": 100001,
+      "wps_cold": 100001,
+      "wps_warm": 100001
+    },
+    "sourceUnchanged": true,
+    "purpose": "Verify COM copy isolation and native result collection. No new comparative speed claim."
+  },
+  "profileGuided": {
+    "comparison": "candidate = first audited working tree, deep = profile-guided code. Six alternating A/B pairs using fresh service and storage, synthetic inputs shared by hash, all oracle checks active. The later fingerprint-only edit removes an unused buffer; the final 25-case matrix includes that change.",
+    "serviceMedians": {
+      "F2": {
+        "pivotMs": {
+          "candidate": 147.52,
+          "deep": 123.79
+        },
+        "searchTailMs": {
+          "candidate": 35.425,
+          "deep": 35.485
+        },
+        "filterSortMs": {
+          "candidate": 60.72,
+          "deep": 54.145
+        },
+        "randomJumpMedianMs": {
+          "candidate": 2.033,
+          "deep": 2.018
+        },
+        "peakWSetMB": {
+          "candidate": 65.725,
+          "deep": 66.755
+        }
+      },
+      "F3": {
+        "pivotMs": {
+          "candidate": 136.045,
+          "deep": 117.185
+        },
+        "searchTailMs": {
+          "candidate": 25.51,
+          "deep": 21.92
+        },
+        "filterSortMs": {
+          "candidate": 46.98,
+          "deep": 45.37
+        },
+        "randomJumpMedianMs": {
+          "candidate": 2.206,
+          "deep": 2.193
+        },
+        "peakWSetMB": {
+          "candidate": 74.83,
+          "deep": 72.895
+        }
+      },
+      "dense": {
+        "hits": {
+          "candidate": 147456.0,
+          "deep": 147456.0
+        },
+        "elapsedMs": {
+          "candidate": 191.455,
+          "deep": 189.17
+        },
+        "peakWSetMB": {
+          "candidate": 52.83,
+          "deep": 53.115
+        }
+      },
+      "C3": {
+        "fullReadyMs": {
+          "candidate": 503.285,
+          "deep": 323.865
+        },
+        "processToFullReadyMs": {
+          "candidate": 554.375,
+          "deep": 372.705
+        },
+        "peakWSetMB": {
+          "candidate": 49.92,
+          "deep": 49.515
+        }
+      },
+      "C4": {
+        "fullReadyMs": {
+          "candidate": 325.29,
+          "deep": 239.15
+        },
+        "processToFullReadyMs": {
+          "candidate": 376.405,
+          "deep": 289.405
+        },
+        "peakWSetMB": {
+          "candidate": 44.63,
+          "deep": 43.675
+        }
+      },
+      "H1": {
+        "editAndSaveMs": {
+          "candidate": 433.095,
+          "deep": 408.545
+        },
+        "editSaveVerifyMs": {
+          "candidate": 348.83,
+          "deep": 332.94
+        },
+        "peakWSetMB": {
+          "candidate": 52.66,
+          "deep": 52.695
+        },
+        "httpDownloadMs": {
+          "candidate": 1274.12,
+          "deep": 1368.1
+        }
+      }
+    },
+    "runs": [
+      {
+        "version": "candidate",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 142.17,
+          "searchTailMs": 34.08,
+          "filterSortMs": 62.12,
+          "randomJumpMedianMs": 2.061,
+          "peakWSetMB": 61.57
+        },
+        "F3": {
+          "pivotMs": 153.77,
+          "searchTailMs": 25.74,
+          "filterSortMs": 60.35,
+          "randomJumpMedianMs": 2.732,
+          "peakWSetMB": 76.83
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 257.21,
+          "peakWSetMB": 52.71
+        },
+        "C3": {
+          "fullReadyMs": 606.54,
+          "processToFullReadyMs": 663.06,
+          "peakWSetMB": 49.09
+        },
+        "C4": {
+          "fullReadyMs": 327.89,
+          "processToFullReadyMs": 381.88,
+          "peakWSetMB": 43.79
+        },
+        "H1": {
+          "editAndSaveMs": 466.69,
+          "editSaveVerifyMs": 370.51,
+          "peakWSetMB": 52.77,
+          "httpDownloadMs": 736.58
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 117.38,
+          "searchTailMs": 28.4,
+          "filterSortMs": 54.14,
+          "randomJumpMedianMs": 1.95,
+          "peakWSetMB": 69.56
+        },
+        "F3": {
+          "pivotMs": 116.82,
+          "searchTailMs": 19.81,
+          "filterSortMs": 35.67,
+          "randomJumpMedianMs": 2.434,
+          "peakWSetMB": 72.75
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 187.39,
+          "peakWSetMB": 54.16
+        },
+        "C3": {
+          "fullReadyMs": 316.87,
+          "processToFullReadyMs": 365.05,
+          "peakWSetMB": 48.92
+        },
+        "C4": {
+          "fullReadyMs": 244.36,
+          "processToFullReadyMs": 294.76,
+          "peakWSetMB": 43.78
+        },
+        "H1": {
+          "editAndSaveMs": 405.2,
+          "editSaveVerifyMs": 331.58,
+          "peakWSetMB": 55.7,
+          "httpDownloadMs": 1935.89
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 161.75,
+          "searchTailMs": 64.05,
+          "filterSortMs": 84.45,
+          "randomJumpMedianMs": 3.192,
+          "peakWSetMB": 62.41
+        },
+        "F3": {
+          "pivotMs": 145.52,
+          "searchTailMs": 18.78,
+          "filterSortMs": 44.24,
+          "randomJumpMedianMs": 2.609,
+          "peakWSetMB": 72.7
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 178.53,
+          "peakWSetMB": 51.61
+        },
+        "C3": {
+          "fullReadyMs": 356.97,
+          "processToFullReadyMs": 406.15,
+          "peakWSetMB": 49.83
+        },
+        "C4": {
+          "fullReadyMs": 380.59,
+          "processToFullReadyMs": 438.23,
+          "peakWSetMB": 43.21
+        },
+        "H1": {
+          "editAndSaveMs": 473.61,
+          "editSaveVerifyMs": 387.33,
+          "peakWSetMB": 52.52,
+          "httpDownloadMs": 766.76
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 156.99,
+          "searchTailMs": 41.68,
+          "filterSortMs": 45.44,
+          "randomJumpMedianMs": 1.863,
+          "peakWSetMB": 68.36
+        },
+        "F3": {
+          "pivotMs": 140.82,
+          "searchTailMs": 19.89,
+          "filterSortMs": 46.99,
+          "randomJumpMedianMs": 2.949,
+          "peakWSetMB": 73.47
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 192.55,
+          "peakWSetMB": 54.92
+        },
+        "C3": {
+          "fullReadyMs": 480.32,
+          "processToFullReadyMs": 532.83,
+          "peakWSetMB": 50.16
+        },
+        "C4": {
+          "fullReadyMs": 328.78,
+          "processToFullReadyMs": 381.22,
+          "peakWSetMB": 44.98
+        },
+        "H1": {
+          "editAndSaveMs": 431.6,
+          "editSaveVerifyMs": 342.65,
+          "peakWSetMB": 52.51,
+          "httpDownloadMs": 783.98
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 137.57,
+          "searchTailMs": 37.66,
+          "filterSortMs": 60.45,
+          "randomJumpMedianMs": 1.859,
+          "peakWSetMB": 71.81
+        },
+        "F3": {
+          "pivotMs": 123.05,
+          "searchTailMs": 24.11,
+          "filterSortMs": 51.94,
+          "randomJumpMedianMs": 2.185,
+          "peakWSetMB": 73.69
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 190.36,
+          "peakWSetMB": 52.78
+        },
+        "C3": {
+          "fullReadyMs": 503.79,
+          "processToFullReadyMs": 555.17,
+          "peakWSetMB": 49.99
+        },
+        "C4": {
+          "fullReadyMs": 322.69,
+          "processToFullReadyMs": 371.59,
+          "peakWSetMB": 44.64
+        },
+        "H1": {
+          "editAndSaveMs": 421.28,
+          "editSaveVerifyMs": 335.18,
+          "peakWSetMB": 51.99,
+          "httpDownloadMs": 1755.56
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 125.45,
+          "searchTailMs": 42.2,
+          "filterSortMs": 54.15,
+          "randomJumpMedianMs": 2.187,
+          "peakWSetMB": 71.55
+        },
+        "F3": {
+          "pivotMs": 117.55,
+          "searchTailMs": 13.99,
+          "filterSortMs": 49.24,
+          "randomJumpMedianMs": 2.164,
+          "peakWSetMB": 73.59
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 190.95,
+          "peakWSetMB": 52.09
+        },
+        "C3": {
+          "fullReadyMs": 324.02,
+          "processToFullReadyMs": 373.11,
+          "peakWSetMB": 49.59
+        },
+        "C4": {
+          "fullReadyMs": 229.91,
+          "processToFullReadyMs": 278.75,
+          "peakWSetMB": 44.03
+        },
+        "H1": {
+          "editAndSaveMs": 390.4,
+          "editSaveVerifyMs": 317.22,
+          "peakWSetMB": 53.4,
+          "httpDownloadMs": 3543.4
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 132.34,
+          "searchTailMs": 28.77,
+          "filterSortMs": 52.24,
+          "randomJumpMedianMs": 1.932,
+          "peakWSetMB": 63.8
+        },
+        "F3": {
+          "pivotMs": 121.3,
+          "searchTailMs": 24.49,
+          "filterSortMs": 46.5,
+          "randomJumpMedianMs": 2.072,
+          "peakWSetMB": 72.74
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 208.75,
+          "peakWSetMB": 51.96
+        },
+        "C3": {
+          "fullReadyMs": 347.9,
+          "processToFullReadyMs": 397.6,
+          "peakWSetMB": 49.44
+        },
+        "C4": {
+          "fullReadyMs": 250.14,
+          "processToFullReadyMs": 302.04,
+          "peakWSetMB": 43.62
+        },
+        "H1": {
+          "editAndSaveMs": 511.99,
+          "editSaveVerifyMs": 439.16,
+          "peakWSetMB": 52.61,
+          "httpDownloadMs": 800.31
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 182.09,
+          "searchTailMs": 33.68,
+          "filterSortMs": 60.99,
+          "randomJumpMedianMs": 2.285,
+          "peakWSetMB": 65.3
+        },
+        "F3": {
+          "pivotMs": 131.49,
+          "searchTailMs": 27.31,
+          "filterSortMs": 40.96,
+          "randomJumpMedianMs": 2.151,
+          "peakWSetMB": 75.97
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 200.89,
+          "peakWSetMB": 52.88
+        },
+        "C3": {
+          "fullReadyMs": 502.78,
+          "processToFullReadyMs": 553.58,
+          "peakWSetMB": 50.95
+        },
+        "C4": {
+          "fullReadyMs": 318.43,
+          "processToFullReadyMs": 367.16,
+          "peakWSetMB": 44.7
+        },
+        "H1": {
+          "editAndSaveMs": 414.78,
+          "editSaveVerifyMs": 336.67,
+          "peakWSetMB": 53.77,
+          "httpDownloadMs": 792.68
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 140.36,
+          "searchTailMs": 32.19,
+          "filterSortMs": 62.95,
+          "randomJumpMedianMs": 2.005,
+          "peakWSetMB": 66.15
+        },
+        "F3": {
+          "pivotMs": 139.06,
+          "searchTailMs": 26.76,
+          "filterSortMs": 46.97,
+          "randomJumpMedianMs": 2.027,
+          "peakWSetMB": 71.3
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 182.01,
+          "peakWSetMB": 53.04
+        },
+        "C3": {
+          "fullReadyMs": 459.75,
+          "processToFullReadyMs": 512.26,
+          "peakWSetMB": 48.82
+        },
+        "C4": {
+          "fullReadyMs": 317.91,
+          "processToFullReadyMs": 370.02,
+          "peakWSetMB": 43.26
+        },
+        "H1": {
+          "editAndSaveMs": 434.59,
+          "editSaveVerifyMs": 355.01,
+          "peakWSetMB": 53.02,
+          "httpDownloadMs": 1791.26
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 122.13,
+          "searchTailMs": 27.02,
+          "filterSortMs": 61.85,
+          "randomJumpMedianMs": 2.026,
+          "peakWSetMB": 69.92
+        },
+        "F3": {
+          "pivotMs": 115.26,
+          "searchTailMs": 26.8,
+          "filterSortMs": 47.0,
+          "randomJumpMedianMs": 2.098,
+          "peakWSetMB": 73.75
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 178.66,
+          "peakWSetMB": 54.18
+        },
+        "C3": {
+          "fullReadyMs": 323.71,
+          "processToFullReadyMs": 372.3,
+          "peakWSetMB": 51.1
+        },
+        "C4": {
+          "fullReadyMs": 233.94,
+          "processToFullReadyMs": 284.05,
+          "peakWSetMB": 43.28
+        },
+        "H1": {
+          "editAndSaveMs": 382.48,
+          "editSaveVerifyMs": 315.49,
+          "peakWSetMB": 52.56,
+          "httpDownloadMs": 757.3
+        }
+      },
+      {
+        "version": "deep",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 119.98,
+          "searchTailMs": 43.42,
+          "filterSortMs": 46.41,
+          "randomJumpMedianMs": 2.009,
+          "peakWSetMB": 63.95
+        },
+        "F3": {
+          "pivotMs": 114.01,
+          "searchTailMs": 24.03,
+          "filterSortMs": 37.63,
+          "randomJumpMedianMs": 2.222,
+          "peakWSetMB": 73.04
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 196.91,
+          "peakWSetMB": 54.14
+        },
+        "C3": {
+          "fullReadyMs": 313.5,
+          "processToFullReadyMs": 364.14,
+          "peakWSetMB": 49.37
+        },
+        "C4": {
+          "fullReadyMs": 227.01,
+          "processToFullReadyMs": 277.16,
+          "peakWSetMB": 43.73
+        },
+        "H1": {
+          "editAndSaveMs": 411.89,
+          "editSaveVerifyMs": 334.3,
+          "peakWSetMB": 52.78,
+          "httpDownloadMs": 3373.88
+        }
+      },
+      {
+        "version": "candidate",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 152.87,
+          "searchTailMs": 36.77,
+          "filterSortMs": 49.3,
+          "randomJumpMedianMs": 2.165,
+          "peakWSetMB": 64.39
+        },
+        "F3": {
+          "pivotMs": 133.03,
+          "searchTailMs": 25.28,
+          "filterSortMs": 46.41,
+          "randomJumpMedianMs": 2.227,
+          "peakWSetMB": 77.02
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 186.16,
+          "peakWSetMB": 51.3
+        },
+        "C3": {
+          "fullReadyMs": 524.51,
+          "processToFullReadyMs": 575.97,
+          "peakWSetMB": 49.85
+        },
+        "C4": {
+          "fullReadyMs": 350.67,
+          "processToFullReadyMs": 412.73,
+          "peakWSetMB": 44.62
+        },
+        "H1": {
+          "editAndSaveMs": 729.56,
+          "editSaveVerifyMs": 639.76,
+          "peakWSetMB": 52.55,
+          "httpDownloadMs": 1915.37
+        }
+      }
+    ],
+    "profiles": {
+      "index": {
+        "before": {
+          "benchmark": "BenchmarkWorksheetIndexScannerWithLayout-12",
+          "nsPerOp": 9320062.0,
+          "bytesPerOp": 1149212,
+          "allocsPerOp": 32,
+          "cpuTop": [
+            {
+              "flat": "1.02s",
+              "flatPercent": "21.94%",
+              "cumulative": "4.51s",
+              "cumulativePercent": "96.99%",
+              "function": "excellens/internal/workbook.scanWorksheetChunks"
+            },
+            {
+              "flat": "0.94s",
+              "flatPercent": "20.22%",
+              "cumulative": "1.26s",
+              "cumulativePercent": "27.10%",
+              "function": "excellens/internal/workbook.xmlCellAttributes"
+            },
+            {
+              "flat": "0.66s",
+              "flatPercent": "14.19%",
+              "cumulative": "0.66s",
+              "cumulativePercent": "14.19%",
+              "function": "excellens/internal/workbook.fastTagEnd (inline)"
+            },
+            {
+              "flat": "0.57s",
+              "flatPercent": "12.26%",
+              "cumulative": "0.57s",
+              "cumulativePercent": "12.26%",
+              "function": "indexbytebody"
+            },
+            {
+              "flat": "0.37s",
+              "flatPercent": "7.96%",
+              "cumulative": "0.37s",
+              "cumulativePercent": "7.96%",
+              "function": "excellens/internal/workbook.isXMLSpace (inline)"
+            },
+            {
+              "flat": "0.35s",
+              "flatPercent": "7.53%",
+              "cumulative": "0.35s",
+              "cumulativePercent": "7.53%",
+              "function": "excellens/internal/workbook.parseColumnBytes"
+            },
+            {
+              "flat": "0.16s",
+              "flatPercent": "3.44%",
+              "cumulative": "0.16s",
+              "cumulativePercent": "3.44%",
+              "function": "runtime.memmove"
+            },
+            {
+              "flat": "0.12s",
+              "flatPercent": "2.58%",
+              "cumulative": "0.12s",
+              "cumulativePercent": "2.58%",
+              "function": "memeqbody"
+            },
+            {
+              "flat": "0.09s",
+              "flatPercent": "1.94%",
+              "cumulative": "0.70s",
+              "cumulativePercent": "15.05%",
+              "function": "bytes.IndexByte (inline)"
+            },
+            {
+              "flat": "0.07s",
+              "flatPercent": "1.51%",
+              "cumulative": "0.11s",
+              "cumulativePercent": "2.37%",
+              "function": "excellens/internal/workbook.hasNonSpaceBytes"
+            },
+            {
+              "flat": "0.05s",
+              "flatPercent": "1.08%",
+              "cumulative": "0.05s",
+              "cumulativePercent": "1.08%",
+              "function": "runtime.memequal"
+            },
+            {
+              "flat": "0.04s",
+              "flatPercent": "0.86%",
+              "cumulative": "0.04s",
+              "cumulativePercent": "0.86%",
+              "function": "internal/bytealg.IndexByte"
+            },
+            {
+              "flat": "0.03s",
+              "flatPercent": "0.65%",
+              "cumulative": "0.03s",
+              "cumulativePercent": "0.65%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "0.03s",
+              "flatPercent": "0.65%",
+              "cumulative": "0.04s",
+              "cumulativePercent": "0.86%",
+              "function": "runtime.execute"
+            },
+            {
+              "flat": "0.03s",
+              "flatPercent": "0.65%",
+              "cumulative": "0.03s",
+              "cumulativePercent": "0.65%",
+              "function": "runtime.semawakeup"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "518.12MB",
+              "flatPercent": "87.28%",
+              "cumulative": "518.12MB",
+              "cumulativePercent": "87.28%",
+              "function": "excellens/internal/workbook.newReaderChunkSource (inline)"
+            },
+            {
+              "flat": "49.85MB",
+              "flatPercent": "8.40%",
+              "cumulative": "51.35MB",
+              "cumulativePercent": "8.65%",
+              "function": "excellens/internal/workbook.scanWorksheetChunks"
+            },
+            {
+              "flat": "11.19MB",
+              "flatPercent": "1.88%",
+              "cumulative": "11.19MB",
+              "cumulativePercent": "1.88%",
+              "function": "bytes.growSlice"
+            },
+            {
+              "flat": "5MB",
+              "flatPercent": "0.84%",
+              "cumulative": "586.16MB",
+              "cumulativePercent": "98.75%",
+              "function": "excellens/internal/workbook.BenchmarkWorksheetIndexScannerWithLayout"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "11.19MB",
+              "cumulativePercent": "1.88%",
+              "function": "bytes.(*Buffer).Write"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "11.19MB",
+              "cumulativePercent": "1.88%",
+              "function": "bytes.(*Buffer).grow"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "569.47MB",
+              "cumulativePercent": "95.94%",
+              "function": "excellens/internal/workbook.scanWorksheetToBuilder"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "569.47MB",
+              "cumulativePercent": "95.94%",
+              "function": "excellens/internal/workbook.scanWorksheetWithSharedHint"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "11.19MB",
+              "cumulativePercent": "1.88%",
+              "function": "fmt.Fprintf"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "586.16MB",
+              "cumulativePercent": "98.75%",
+              "function": "testing.(*B).run1.func1"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "586.66MB",
+              "cumulativePercent": "98.83%",
+              "function": "testing.(*B).runN"
+            }
+          ]
+        },
+        "after": {
+          "benchmark": "BenchmarkWorksheetIndexScannerWithLayout-12",
+          "nsPerOp": 5991802.0,
+          "bytesPerOp": 1149211,
+          "allocsPerOp": 32,
+          "cpuTop": [
+            {
+              "flat": "1.11s",
+              "flatPercent": "31.36%",
+              "cumulative": "3.33s",
+              "cumulativePercent": "94.07%",
+              "function": "excellens/internal/workbook.scanWorksheetChunks"
+            },
+            {
+              "flat": "0.52s",
+              "flatPercent": "14.69%",
+              "cumulative": "1.01s",
+              "cumulativePercent": "28.53%",
+              "function": "excellens/internal/workbook.readCellStart"
+            },
+            {
+              "flat": "0.46s",
+              "flatPercent": "12.99%",
+              "cumulative": "0.46s",
+              "cumulativePercent": "12.99%",
+              "function": "indexbytebody"
+            },
+            {
+              "flat": "0.29s",
+              "flatPercent": "8.19%",
+              "cumulative": "0.29s",
+              "cumulativePercent": "8.19%",
+              "function": "excellens/internal/workbook.parseColumnBytes"
+            },
+            {
+              "flat": "0.25s",
+              "flatPercent": "7.06%",
+              "cumulative": "0.25s",
+              "cumulativePercent": "7.06%",
+              "function": "memeqbody"
+            },
+            {
+              "flat": "0.17s",
+              "flatPercent": "4.80%",
+              "cumulative": "0.17s",
+              "cumulativePercent": "4.80%",
+              "function": "runtime.memmove"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "3.67%",
+              "cumulative": "0.64s",
+              "cumulativePercent": "18.08%",
+              "function": "bytes.IndexByte (inline)"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "3.67%",
+              "cumulative": "0.13s",
+              "cumulativePercent": "3.67%",
+              "function": "excellens/internal/workbook.hasNonSpaceBytes"
+            },
+            {
+              "flat": "0.09s",
+              "flatPercent": "2.54%",
+              "cumulative": "0.09s",
+              "cumulativePercent": "2.54%",
+              "function": "runtime.memequal"
+            },
+            {
+              "flat": "0.06s",
+              "flatPercent": "1.69%",
+              "cumulative": "0.06s",
+              "cumulativePercent": "1.69%",
+              "function": "excellens/internal/workbook.fastTagEnd (inline)"
+            },
+            {
+              "flat": "0.05s",
+              "flatPercent": "1.41%",
+              "cumulative": "0.39s",
+              "cumulativePercent": "11.02%",
+              "function": "bytes.Equal (inline)"
+            },
+            {
+              "flat": "0.05s",
+              "flatPercent": "1.41%",
+              "cumulative": "0.05s",
+              "cumulativePercent": "1.41%",
+              "function": "internal/bytealg.IndexByte"
+            },
+            {
+              "flat": "0.03s",
+              "flatPercent": "0.85%",
+              "cumulative": "0.03s",
+              "cumulativePercent": "0.85%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "0.03s",
+              "flatPercent": "0.85%",
+              "cumulative": "0.04s",
+              "cumulativePercent": "1.13%",
+              "function": "runtime.scanblock"
+            },
+            {
+              "flat": "0.02s",
+              "flatPercent": "0.56%",
+              "cumulative": "0.04s",
+              "cumulativePercent": "1.13%",
+              "function": "runtime.scanObject"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "590.98MB",
+              "flatPercent": "86.56%",
+              "cumulative": "590.98MB",
+              "cumulativePercent": "86.56%",
+              "function": "excellens/internal/workbook.newReaderChunkSource (inline)"
+            },
+            {
+              "flat": "65.80MB",
+              "flatPercent": "9.64%",
+              "cumulative": "66.80MB",
+              "cumulativePercent": "9.78%",
+              "function": "excellens/internal/workbook.scanWorksheetChunks"
+            },
+            {
+              "flat": "12.26MB",
+              "flatPercent": "1.80%",
+              "cumulative": "12.26MB",
+              "cumulativePercent": "1.80%",
+              "function": "bytes.growSlice"
+            },
+            {
+              "flat": "3MB",
+              "flatPercent": "0.44%",
+              "cumulative": "675.04MB",
+              "cumulativePercent": "98.88%",
+              "function": "excellens/internal/workbook.BenchmarkWorksheetIndexScannerWithLayout"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "12.26MB",
+              "cumulativePercent": "1.80%",
+              "function": "bytes.(*Buffer).Write"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "12.26MB",
+              "cumulativePercent": "1.80%",
+              "function": "bytes.(*Buffer).grow"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "657.78MB",
+              "cumulativePercent": "96.35%",
+              "function": "excellens/internal/workbook.scanWorksheetToBuilder"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "657.78MB",
+              "cumulativePercent": "96.35%",
+              "function": "excellens/internal/workbook.scanWorksheetWithSharedHint"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "12.26MB",
+              "cumulativePercent": "1.80%",
+              "function": "fmt.Fprintf"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "675.04MB",
+              "cumulativePercent": "98.88%",
+              "function": "testing.(*B).run1.func1"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "675.04MB",
+              "cumulativePercent": "98.88%",
+              "function": "testing.(*B).runN"
+            }
+          ]
+        }
+      },
+      "csv": {
+        "before": {
+          "benchmark": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 18782553.0,
+          "bytesPerOp": 53571,
+          "allocsPerOp": 365,
+          "cpuTop": [
+            {
+              "flat": "15.98s",
+              "flatPercent": "47.86%",
+              "cumulative": "16s",
+              "cumulativePercent": "47.92%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "8.05s",
+              "flatPercent": "24.11%",
+              "cumulative": "8.05s",
+              "cumulativePercent": "24.11%",
+              "function": "indexbytebody"
+            },
+            {
+              "flat": "6.52s",
+              "flatPercent": "19.53%",
+              "cumulative": "31.97s",
+              "cumulativePercent": "95.75%",
+              "function": "excellens/internal/workbook.(*Workbook).searchExternalResumable.func1"
+            },
+            {
+              "flat": "0.75s",
+              "flatPercent": "2.25%",
+              "cumulative": "1.13s",
+              "cumulativePercent": "3.38%",
+              "function": "excellens/internal/rowindex.(*RowIndex).RowAt"
+            },
+            {
+              "flat": "0.57s",
+              "flatPercent": "1.71%",
+              "cumulative": "8.89s",
+              "cumulativePercent": "26.62%",
+              "function": "excellens/internal/workbook.searchTextQuery.containsASCIIBytes"
+            },
+            {
+              "flat": "0.14s",
+              "flatPercent": "0.42%",
+              "cumulative": "8.24s",
+              "cumulativePercent": "24.68%",
+              "function": "bytes.IndexByte (inline)"
+            },
+            {
+              "flat": "0.08s",
+              "flatPercent": "0.24%",
+              "cumulative": "0.19s",
+              "cumulativePercent": "0.57%",
+              "function": "excellens/internal/workbook.(*externalRowWriter).row"
+            },
+            {
+              "flat": "0.06s",
+              "flatPercent": "0.18%",
+              "cumulative": "0.27s",
+              "cumulativePercent": "0.81%",
+              "function": "fmt.(*pp).doPrintf"
+            },
+            {
+              "flat": "0.04s",
+              "flatPercent": "0.12%",
+              "cumulative": "0.18s",
+              "cumulativePercent": "0.54%",
+              "function": "fmt.(*pp).printArg"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "15.41s",
+              "cumulativePercent": "46.15%",
+              "function": "excellens/internal/workbook.(*indexedStream).readRaw"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "0.64s",
+              "cumulativePercent": "1.92%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "0.39s",
+              "cumulativePercent": "1.17%",
+              "function": "fmt.Sprintf"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "15.46s",
+              "cumulativePercent": "46.30%",
+              "function": "internal/poll.(*FD).execIO"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "15.19s",
+              "cumulativePercent": "45.49%",
+              "function": "syscall.readFile"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.03%",
+              "cumulative": "0.21s",
+              "cumulativePercent": "0.63%",
+              "function": "syscall.setFilePointerEx"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "48MB",
+              "flatPercent": "45.98%",
+              "cumulative": "80.22MB",
+              "cumulativePercent": "76.85%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "15.50MB",
+              "flatPercent": "14.85%",
+              "cumulative": "16MB",
+              "cumulativePercent": "15.33%",
+              "function": "fmt.Sprintf"
+            },
+            {
+              "flat": "12.15MB",
+              "flatPercent": "11.64%",
+              "cumulative": "12.15MB",
+              "cumulativePercent": "11.64%",
+              "function": "excellens/internal/rowindex.(*RowOffsetBuilder).Append"
+            },
+            {
+              "flat": "11.57MB",
+              "flatPercent": "11.08%",
+              "cumulative": "11.57MB",
+              "cumulativePercent": "11.08%",
+              "function": "excellens/internal/workbook.init.func4"
+            },
+            {
+              "flat": "2MB",
+              "flatPercent": "1.92%",
+              "cumulative": "2MB",
+              "cumulativePercent": "1.92%",
+              "function": "runtime.mallocgc"
+            },
+            {
+              "flat": "1.50MB",
+              "flatPercent": "1.44%",
+              "cumulative": "1.50MB",
+              "cumulativePercent": "1.44%",
+              "function": "excellens/internal/workbook.(*Workbook).searchExternalResumable"
+            },
+            {
+              "flat": "1.50MB",
+              "flatPercent": "1.44%",
+              "cumulative": "13.57MB",
+              "cumulativePercent": "13.00%",
+              "function": "excellens/internal/workbook.runParallelSearchChunks.func2"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.11%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.11%",
+              "function": "bufio.NewReaderSize (inline)"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.11%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.11%",
+              "function": "bufio.NewWriterSize (inline)"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.11%",
+              "cumulative": "2.31MB",
+              "cumulativePercent": "2.22%",
+              "function": "excellens/internal/workbook.writeIndexFileFromReader"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.11%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.11%",
+              "function": "runtime/pprof.StartCPUProfile"
+            },
+            {
+              "flat": "1.02MB",
+              "flatPercent": "0.98%",
+              "cumulative": "1.66MB",
+              "cumulativePercent": "1.59%",
+              "function": "runtime/pprof.(*profileBuilder).emitLocation"
+            },
+            {
+              "flat": "1MB",
+              "flatPercent": "0.96%",
+              "cumulative": "1MB",
+              "cumulativePercent": "0.96%",
+              "function": "regexp/syntax.(*Regexp).Simplify"
+            },
+            {
+              "flat": "1MB",
+              "flatPercent": "0.96%",
+              "cumulative": "1MB",
+              "cumulativePercent": "0.96%",
+              "function": "syscall.UTF16ToString"
+            },
+            {
+              "flat": "0.64MB",
+              "flatPercent": "0.61%",
+              "cumulative": "0.64MB",
+              "cumulativePercent": "0.61%",
+              "function": "compress/flate.NewWriter (inline)"
+            }
+          ]
+        },
+        "after": {
+          "benchmark": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 22725492.0,
+          "bytesPerOp": 79453,
+          "allocsPerOp": 365,
+          "cpuTop": [
+            {
+              "flat": "9.43s",
+              "flatPercent": "44.88%",
+              "cumulative": "9.44s",
+              "cumulativePercent": "44.93%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "5.20s",
+              "flatPercent": "24.75%",
+              "cumulative": "5.20s",
+              "cumulativePercent": "24.75%",
+              "function": "indexbytebody"
+            },
+            {
+              "flat": "2.98s",
+              "flatPercent": "14.18%",
+              "cumulative": "2.98s",
+              "cumulativePercent": "14.18%",
+              "function": "excellens/internal/workbook.(*denseRowShape).check"
+            },
+            {
+              "flat": "1.29s",
+              "flatPercent": "6.14%",
+              "cumulative": "20.01s",
+              "cumulativePercent": "95.24%",
+              "function": "excellens/internal/workbook.(*Workbook).searchExternalResumable.func1"
+            },
+            {
+              "flat": "0.56s",
+              "flatPercent": "2.67%",
+              "cumulative": "0.84s",
+              "cumulativePercent": "4.00%",
+              "function": "excellens/internal/rowindex.(*RowIndex).RowAt"
+            },
+            {
+              "flat": "0.33s",
+              "flatPercent": "1.57%",
+              "cumulative": "5.73s",
+              "cumulativePercent": "27.27%",
+              "function": "excellens/internal/workbook.searchTextQuery.containsASCIIBytes"
+            },
+            {
+              "flat": "0.12s",
+              "flatPercent": "0.57%",
+              "cumulative": "0.12s",
+              "cumulativePercent": "0.57%",
+              "function": "encoding/binary.littleEndian.Uint64 (inline)"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "0.52%",
+              "cumulative": "5.37s",
+              "cumulativePercent": "25.56%",
+              "function": "bytes.IndexByte (inline)"
+            },
+            {
+              "flat": "0.09s",
+              "flatPercent": "0.43%",
+              "cumulative": "0.15s",
+              "cumulativePercent": "0.71%",
+              "function": "fmt.(*fmt).fmtInteger"
+            },
+            {
+              "flat": "0.08s",
+              "flatPercent": "0.38%",
+              "cumulative": "0.34s",
+              "cumulativePercent": "1.62%",
+              "function": "fmt.(*pp).doPrintf"
+            },
+            {
+              "flat": "0.02s",
+              "flatPercent": "0.095%",
+              "cumulative": "0.64s",
+              "cumulativePercent": "3.05%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "0.02s",
+              "flatPercent": "0.095%",
+              "cumulative": "0.17s",
+              "cumulativePercent": "0.81%",
+              "function": "fmt.(*pp).fmtInteger"
+            },
+            {
+              "flat": "0.02s",
+              "flatPercent": "0.095%",
+              "cumulative": "0.19s",
+              "cumulativePercent": "0.9%",
+              "function": "fmt.(*pp).printArg"
+            },
+            {
+              "flat": "0.02s",
+              "flatPercent": "0.095%",
+              "cumulative": "9.19s",
+              "cumulativePercent": "43.74%",
+              "function": "internal/poll.(*FD).execIO"
+            },
+            {
+              "flat": "0.01s",
+              "flatPercent": "0.048%",
+              "cumulative": "5.74s",
+              "cumulativePercent": "27.32%",
+              "function": "excellens/internal/workbook.searchTextQuery.containsBytes"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "48MB",
+              "flatPercent": "47.82%",
+              "cumulative": "80.68MB",
+              "cumulativePercent": "80.37%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "16.50MB",
+              "flatPercent": "16.44%",
+              "cumulative": "16.50MB",
+              "cumulativePercent": "16.44%",
+              "function": "fmt.Sprintf"
+            },
+            {
+              "flat": "11.55MB",
+              "flatPercent": "11.51%",
+              "cumulative": "12.71MB",
+              "cumulativePercent": "12.66%",
+              "function": "excellens/internal/rowindex.(*RowOffsetBuilder).Append"
+            },
+            {
+              "flat": "10.41MB",
+              "flatPercent": "10.37%",
+              "cumulative": "10.41MB",
+              "cumulativePercent": "10.37%",
+              "function": "excellens/internal/workbook.init.func4"
+            },
+            {
+              "flat": "1.50MB",
+              "flatPercent": "1.50%",
+              "cumulative": "1.50MB",
+              "cumulativePercent": "1.50%",
+              "function": "runtime.mallocgc"
+            },
+            {
+              "flat": "1.50MB",
+              "flatPercent": "1.49%",
+              "cumulative": "11.91MB",
+              "cumulativePercent": "11.86%",
+              "function": "excellens/internal/workbook.runParallelSearchChunks.func2"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.15%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.15%",
+              "function": "bufio.NewReaderSize (inline)"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.15%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.15%",
+              "function": "excellens/internal/rowindex.(*RowOffsetBuilder).spill"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.15%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.15%",
+              "function": "excellens/internal/workbook.newExternalRowWriterTo (inline)"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.15%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.15%",
+              "function": "excellens/internal/workbook.writeIndexFileFromReader"
+            },
+            {
+              "flat": "1.16MB",
+              "flatPercent": "1.15%",
+              "cumulative": "1.16MB",
+              "cumulativePercent": "1.15%",
+              "function": "runtime/pprof.StartCPUProfile"
+            },
+            {
+              "flat": "1.06MB",
+              "flatPercent": "1.06%",
+              "cumulative": "1.06MB",
+              "cumulativePercent": "1.06%",
+              "function": "regexp/syntax.(*compiler).inst"
+            },
+            {
+              "flat": "0.57MB",
+              "flatPercent": "0.57%",
+              "cumulative": "0.57MB",
+              "cumulativePercent": "0.57%",
+              "function": "compress/flate.newFastEnc (inline)"
+            },
+            {
+              "flat": "0.50MB",
+              "flatPercent": "0.5%",
+              "cumulative": "0.50MB",
+              "cumulativePercent": "0.5%",
+              "function": "runtime/pprof.(*profMap).lookup"
+            },
+            {
+              "flat": "0.50MB",
+              "flatPercent": "0.5%",
+              "cumulative": "1MB",
+              "cumulativePercent": "1%",
+              "function": "time.initLocalFromTZI"
+            }
+          ]
+        }
+      },
+      "filter": {
+        "before": {
+          "benchmark": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 49299293.0,
+          "bytesPerOp": 41310998,
+          "allocsPerOp": 22585,
+          "cpuTop": [
+            {
+              "flat": "10.30s",
+              "flatPercent": "43.19%",
+              "cumulative": "20.22s",
+              "cumulativePercent": "84.78%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel.func3"
+            },
+            {
+              "flat": "4.96s",
+              "flatPercent": "20.80%",
+              "cumulative": "4.96s",
+              "cumulativePercent": "20.80%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "2.69s",
+              "flatPercent": "11.28%",
+              "cumulative": "3.93s",
+              "cumulativePercent": "16.48%",
+              "function": "excellens/internal/workbook.(*chunkColumnDict).writeTextBytesAndMatch"
+            },
+            {
+              "flat": "0.86s",
+              "flatPercent": "3.61%",
+              "cumulative": "0.86s",
+              "cumulativePercent": "3.61%",
+              "function": "runtime.semasleep"
+            },
+            {
+              "flat": "0.52s",
+              "flatPercent": "2.18%",
+              "cumulative": "0.52s",
+              "cumulativePercent": "2.18%",
+              "function": "memeqbody"
+            },
+            {
+              "flat": "0.32s",
+              "flatPercent": "1.34%",
+              "cumulative": "0.61s",
+              "cumulativePercent": "2.56%",
+              "function": "excellens/internal/rowindex.(*RowIndex).RowAt"
+            },
+            {
+              "flat": "0.27s",
+              "flatPercent": "1.13%",
+              "cumulative": "0.27s",
+              "cumulativePercent": "1.13%",
+              "function": "runtime.memclrNoHeapPointers"
+            },
+            {
+              "flat": "0.25s",
+              "flatPercent": "1.05%",
+              "cumulative": "0.33s",
+              "cumulativePercent": "1.38%",
+              "function": "excellens/internal/workbook.mergeChunkColumnDicts"
+            },
+            {
+              "flat": "0.24s",
+              "flatPercent": "1.01%",
+              "cumulative": "0.53s",
+              "cumulativePercent": "2.22%",
+              "function": "runtime.mapaccess2_faststr"
+            },
+            {
+              "flat": "0.23s",
+              "flatPercent": "0.96%",
+              "cumulative": "0.27s",
+              "cumulativePercent": "1.13%",
+              "function": "runtime.preemptM"
+            },
+            {
+              "flat": "0.18s",
+              "flatPercent": "0.75%",
+              "cumulative": "0.27s",
+              "cumulativePercent": "1.13%",
+              "function": "excellens/internal/rowindex.compareMultiItem"
+            },
+            {
+              "flat": "0.17s",
+              "flatPercent": "0.71%",
+              "cumulative": "0.72s",
+              "cumulativePercent": "3.02%",
+              "function": "excellens/internal/workbook.(*chunkColumnDict).writeTextBytesAndMatchSlow"
+            },
+            {
+              "flat": "0.10s",
+              "flatPercent": "0.42%",
+              "cumulative": "0.36s",
+              "cumulativePercent": "1.51%",
+              "function": "fmt.(*pp).doPrintf"
+            },
+            {
+              "flat": "0.09s",
+              "flatPercent": "0.38%",
+              "cumulative": "0.12s",
+              "cumulativePercent": "0.5%",
+              "function": "runtime.tryDeferToSpanScan"
+            },
+            {
+              "flat": "0.08s",
+              "flatPercent": "0.34%",
+              "cumulative": "0.17s",
+              "cumulativePercent": "0.71%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Add"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "924.09MB",
+              "flatPercent": "23.80%",
+              "cumulative": "924.09MB",
+              "cumulativePercent": "23.80%",
+              "function": "excellens/internal/workbook.mergeChunkColumnDicts"
+            },
+            {
+              "flat": "923.46MB",
+              "flatPercent": "23.79%",
+              "cumulative": "923.46MB",
+              "cumulativePercent": "23.79%",
+              "function": "excellens/internal/workbook.beginColumnCache (inline)"
+            },
+            {
+              "flat": "887.25MB",
+              "flatPercent": "22.86%",
+              "cumulative": "887.25MB",
+              "cumulativePercent": "22.86%",
+              "function": "excellens/internal/workbook.newChunkColumnDict"
+            },
+            {
+              "flat": "431.38MB",
+              "flatPercent": "11.11%",
+              "cumulative": "431.38MB",
+              "cumulativePercent": "11.11%",
+              "function": "excellens/internal/workbook.init.func4"
+            },
+            {
+              "flat": "351.48MB",
+              "flatPercent": "9.05%",
+              "cumulative": "351.48MB",
+              "cumulativePercent": "9.05%",
+              "function": "excellens/internal/rowindex.(*RowSorter).grow"
+            },
+            {
+              "flat": "227.95MB",
+              "flatPercent": "5.87%",
+              "cumulative": "1557.08MB",
+              "cumulativePercent": "40.11%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel.func3"
+            },
+            {
+              "flat": "43MB",
+              "flatPercent": "1.11%",
+              "cumulative": "77.65MB",
+              "cumulativePercent": "2.00%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "0.50MB",
+              "flatPercent": "0.013%",
+              "cumulative": "1276.07MB",
+              "cumulativePercent": "32.87%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "351.48MB",
+              "cumulativePercent": "9.05%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Add"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "25.79MB",
+              "cumulativePercent": "0.66%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Finish (inline)"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "25.79MB",
+              "cumulativePercent": "0.66%",
+              "function": "excellens/internal/rowindex.(*RowSorter).finishRecords"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "2235.96MB",
+              "cumulativePercent": "57.60%",
+              "function": "excellens/internal/workbook.(*Workbook).FilterRowOrder (inline)"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "2235.96MB",
+              "cumulativePercent": "57.60%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrder"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "433.38MB",
+              "cumulativePercent": "11.16%",
+              "function": "excellens/internal/workbook.(*indexedStream).readRaw"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "77.65MB",
+              "cumulativePercent": "2.00%",
+              "function": "excellens/internal/workbook.BenchmarkScaleCSV1M"
+            }
+          ]
+        },
+        "after": {
+          "benchmark": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 40645584.0,
+          "bytesPerOp": 18342172,
+          "allocsPerOp": 22430,
+          "cpuTop": [
+            {
+              "flat": "7.64s",
+              "flatPercent": "44.78%",
+              "cumulative": "15.48s",
+              "cumulativePercent": "90.74%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel.func3"
+            },
+            {
+              "flat": "3.99s",
+              "flatPercent": "23.39%",
+              "cumulative": "4.01s",
+              "cumulativePercent": "23.51%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "2.15s",
+              "flatPercent": "12.60%",
+              "cumulative": "3.05s",
+              "cumulativePercent": "17.88%",
+              "function": "excellens/internal/workbook.(*chunkColumnDict).writeTextBytesAndMatch"
+            },
+            {
+              "flat": "0.24s",
+              "flatPercent": "1.41%",
+              "cumulative": "0.49s",
+              "cumulativePercent": "2.87%",
+              "function": "excellens/internal/rowindex.(*RowIndex).RowAt"
+            },
+            {
+              "flat": "0.22s",
+              "flatPercent": "1.29%",
+              "cumulative": "0.22s",
+              "cumulativePercent": "1.29%",
+              "function": "memeqbody"
+            },
+            {
+              "flat": "0.18s",
+              "flatPercent": "1.06%",
+              "cumulative": "0.18s",
+              "cumulativePercent": "1.06%",
+              "function": "runtime.semasleep"
+            },
+            {
+              "flat": "0.17s",
+              "flatPercent": "1%",
+              "cumulative": "0.62s",
+              "cumulativePercent": "3.63%",
+              "function": "excellens/internal/workbook.(*chunkColumnDict).writeTextBytesAndMatchSlow"
+            },
+            {
+              "flat": "0.16s",
+              "flatPercent": "0.94%",
+              "cumulative": "0.17s",
+              "cumulativePercent": "1%",
+              "function": "excellens/internal/workbook.mergeChunkColumnDicts"
+            },
+            {
+              "flat": "0.16s",
+              "flatPercent": "0.94%",
+              "cumulative": "0.16s",
+              "cumulativePercent": "0.94%",
+              "function": "internal/runtime/maps.memHashAES"
+            },
+            {
+              "flat": "0.15s",
+              "flatPercent": "0.88%",
+              "cumulative": "0.15s",
+              "cumulativePercent": "0.88%",
+              "function": "runtime.memclrNoHeapPointers"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "0.76%",
+              "cumulative": "0.30s",
+              "cumulativePercent": "1.76%",
+              "function": "fmt.(*pp).doPrintf"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "0.64%",
+              "cumulative": "0.11s",
+              "cumulativePercent": "0.64%",
+              "function": "encoding/binary.littleEndian.Uint64 (inline)"
+            },
+            {
+              "flat": "0.10s",
+              "flatPercent": "0.59%",
+              "cumulative": "0.42s",
+              "cumulativePercent": "2.46%",
+              "function": "runtime.mapaccess2_faststr"
+            },
+            {
+              "flat": "0.10s",
+              "flatPercent": "0.59%",
+              "cumulative": "0.10s",
+              "cumulativePercent": "0.59%",
+              "function": "runtime.memmove"
+            },
+            {
+              "flat": "0.06s",
+              "flatPercent": "0.35%",
+              "cumulative": "0.09s",
+              "cumulativePercent": "0.53%",
+              "function": "runtime.mallocgcTinySC2"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "783.05MB",
+              "flatPercent": "51.39%",
+              "cumulative": "1077.48MB",
+              "cumulativePercent": "70.71%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel"
+            },
+            {
+              "flat": "294.43MB",
+              "flatPercent": "19.32%",
+              "cumulative": "294.43MB",
+              "cumulativePercent": "19.32%",
+              "function": "excellens/internal/rowindex.(*RowSorter).grow"
+            },
+            {
+              "flat": "185.06MB",
+              "flatPercent": "12.14%",
+              "cumulative": "328.41MB",
+              "cumulativePercent": "21.55%",
+              "function": "excellens/internal/workbook.(*Workbook).filterRowOrderParallel.func3"
+            },
+            {
+              "flat": "131.84MB",
+              "flatPercent": "8.65%",
+              "cumulative": "131.84MB",
+              "cumulativePercent": "8.65%",
+              "function": "excellens/internal/workbook.init.func4"
+            },
+            {
+              "flat": "43.50MB",
+              "flatPercent": "2.85%",
+              "cumulative": "76.03MB",
+              "cumulativePercent": "4.99%",
+              "function": "excellens/internal/workbook.makeScaleCSV"
+            },
+            {
+              "flat": "16.88MB",
+              "flatPercent": "1.11%",
+              "cumulative": "16.88MB",
+              "cumulativePercent": "1.11%",
+              "function": "excellens/internal/rowindex.(*RowSorter).sortChunk"
+            },
+            {
+              "flat": "13.50MB",
+              "flatPercent": "0.89%",
+              "cumulative": "14MB",
+              "cumulativePercent": "0.92%",
+              "function": "fmt.Sprintf"
+            },
+            {
+              "flat": "12.15MB",
+              "flatPercent": "0.8%",
+              "cumulative": "13.31MB",
+              "cumulativePercent": "0.87%",
+              "function": "excellens/internal/rowindex.(*RowOffsetBuilder).Append"
+            },
+            {
+              "flat": "9.56MB",
+              "flatPercent": "0.63%",
+              "cumulative": "9.56MB",
+              "cumulativePercent": "0.63%",
+              "function": "excellens/internal/rowindex.(*RowOrderBuilder).Finish"
+            },
+            {
+              "flat": "7.72MB",
+              "flatPercent": "0.51%",
+              "cumulative": "7.72MB",
+              "cumulativePercent": "0.51%",
+              "function": "excellens/internal/rowindex.(*RowOrderBuilder).Add"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "294.43MB",
+              "cumulativePercent": "19.32%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Add"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "24.60MB",
+              "cumulativePercent": "1.61%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Finish (inline)"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "7.72MB",
+              "cumulativePercent": "0.51%",
+              "function": "excellens/internal/rowindex.(*RowSorter).Finish.func1"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "24.60MB",
+              "cumulativePercent": "1.61%",
+              "function": "excellens/internal/rowindex.(*RowSorter).finishRecords"
+            },
+            {
+              "flat": "0",
+              "flatPercent": "0%",
+              "cumulative": "1111.64MB",
+              "cumulativePercent": "72.95%",
+              "function": "excellens/internal/workbook.(*Workbook).FilterRowOrder"
+            }
+          ]
+        }
+      },
+      "pivot": {
+        "before": {
+          "benchmark": "BenchmarkPivotEngineSerialVsSharded/ledger-6metrics-with-stddev/sharded-slots-4-12",
+          "nsPerOp": 3179013.0,
+          "bytesPerOp": 263423,
+          "allocsPerOp": 6749,
+          "cpuTop": [
+            {
+              "flat": "3.44s",
+              "flatPercent": "20.39%",
+              "cumulative": "14.12s",
+              "cumulativePercent": "83.70%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1.1"
+            },
+            {
+              "flat": "1.43s",
+              "flatPercent": "8.48%",
+              "cumulative": "2.45s",
+              "cumulativePercent": "14.52%",
+              "function": "excellens/internal/analysis.(*accumulator).add"
+            },
+            {
+              "flat": "1.43s",
+              "flatPercent": "8.48%",
+              "cumulative": "1.89s",
+              "cumulativePercent": "11.20%",
+              "function": "excellens/internal/analysis.metricPlan.prepareSlots"
+            },
+            {
+              "flat": "1.37s",
+              "flatPercent": "8.12%",
+              "cumulative": "2.08s",
+              "cumulativePercent": "12.33%",
+              "function": "internal/runtime/maps.(*Map).getWithoutKeySmallFastStr"
+            },
+            {
+              "flat": "1.27s",
+              "flatPercent": "7.53%",
+              "cumulative": "15.41s",
+              "cumulativePercent": "91.35%",
+              "function": "excellens/internal/analysis.BenchmarkPivotEngineSerialVsSharded.func2.2"
+            },
+            {
+              "flat": "1.19s",
+              "flatPercent": "7.05%",
+              "cumulative": "1.19s",
+              "cumulativePercent": "7.05%",
+              "function": "internal/runtime/maps.memHashAES"
+            },
+            {
+              "flat": "1.11s",
+              "flatPercent": "6.58%",
+              "cumulative": "4.32s",
+              "cumulativePercent": "25.61%",
+              "function": "runtime.mapaccess2_faststr"
+            },
+            {
+              "flat": "0.68s",
+              "flatPercent": "4.03%",
+              "cumulative": "0.71s",
+              "cumulativePercent": "4.21%",
+              "function": "excellens/internal/analysis.(*issuePlan).visitSlots"
+            },
+            {
+              "flat": "0.30s",
+              "flatPercent": "1.78%",
+              "cumulative": "0.45s",
+              "cumulativePercent": "2.67%",
+              "function": "excellens/internal/analysis.cmpFixed128"
+            },
+            {
+              "flat": "0.30s",
+              "flatPercent": "1.78%",
+              "cumulative": "0.30s",
+              "cumulativePercent": "1.78%",
+              "function": "internal/runtime/maps.ctrlGroup.matchH2 (inline)"
+            },
+            {
+              "flat": "0.27s",
+              "flatPercent": "1.60%",
+              "cumulative": "2.13s",
+              "cumulativePercent": "12.63%",
+              "function": "excellens/internal/analysis.(*groupTable).getOrCreate1"
+            },
+            {
+              "flat": "0.26s",
+              "flatPercent": "1.54%",
+              "cumulative": "0.26s",
+              "cumulativePercent": "1.54%",
+              "function": "excellens/internal/analysis.matchCompiledLogicSlots"
+            },
+            {
+              "flat": "0.25s",
+              "flatPercent": "1.48%",
+              "cumulative": "0.26s",
+              "cumulativePercent": "1.54%",
+              "function": "context.(*cancelCtx).Err"
+            },
+            {
+              "flat": "0.23s",
+              "flatPercent": "1.36%",
+              "cumulative": "0.43s",
+              "cumulativePercent": "2.55%",
+              "function": "excellens/internal/analysis.numericExactOrEmpty (inline)"
+            },
+            {
+              "flat": "0.23s",
+              "flatPercent": "1.36%",
+              "cumulative": "0.49s",
+              "cumulativePercent": "2.90%",
+              "function": "excellens/internal/analysis.queryFilters.matchesSlots"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "181.01MB",
+              "flatPercent": "35.06%",
+              "cumulative": "181.01MB",
+              "cumulativePercent": "35.06%",
+              "function": "math/big.nat.make (inline)"
+            },
+            {
+              "flat": "85.55MB",
+              "flatPercent": "16.57%",
+              "cumulative": "318.06MB",
+              "cumulativePercent": "61.60%",
+              "function": "excellens/internal/analysis.finalizePivot"
+            },
+            {
+              "flat": "76.52MB",
+              "flatPercent": "14.82%",
+              "cumulative": "119.03MB",
+              "cumulativePercent": "23.05%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1.1"
+            },
+            {
+              "flat": "49.31MB",
+              "flatPercent": "9.55%",
+              "cumulative": "51.81MB",
+              "cumulativePercent": "10.04%",
+              "function": "excellens/internal/analysis.BenchmarkPivotEngineSerialVsSharded.func1"
+            },
+            {
+              "flat": "25.50MB",
+              "flatPercent": "4.94%",
+              "cumulative": "25.50MB",
+              "cumulativePercent": "4.94%",
+              "function": "excellens/internal/analysis.newMetricGroup (inline)"
+            },
+            {
+              "flat": "17.01MB",
+              "flatPercent": "3.29%",
+              "cumulative": "42.51MB",
+              "cumulativePercent": "8.23%",
+              "function": "excellens/internal/analysis.(*groupTable).getOrCreate1"
+            },
+            {
+              "flat": "13.50MB",
+              "flatPercent": "2.61%",
+              "cumulative": "23MB",
+              "cumulativePercent": "4.45%",
+              "function": "excellens/internal/analysis.fixed128ToRat"
+            },
+            {
+              "flat": "10MB",
+              "flatPercent": "1.94%",
+              "cumulative": "73.50MB",
+              "cumulativePercent": "14.24%",
+              "function": "math/big.(*Rat).FloatString"
+            },
+            {
+              "flat": "9MB",
+              "flatPercent": "1.74%",
+              "cumulative": "9MB",
+              "cumulativePercent": "1.74%",
+              "function": "math/big.rsh"
+            },
+            {
+              "flat": "7.50MB",
+              "flatPercent": "1.45%",
+              "cumulative": "328.06MB",
+              "cumulativePercent": "63.54%",
+              "function": "excellens/internal/analysis.runLevelSharded"
+            },
+            {
+              "flat": "7.50MB",
+              "flatPercent": "1.45%",
+              "cumulative": "8.50MB",
+              "cumulativePercent": "1.65%",
+              "function": "math/big.nat.itoa"
+            },
+            {
+              "flat": "7MB",
+              "flatPercent": "1.36%",
+              "cumulative": "129.03MB",
+              "cumulativePercent": "24.99%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1"
+            },
+            {
+              "flat": "4MB",
+              "flatPercent": "0.77%",
+              "cumulative": "59.50MB",
+              "cumulativePercent": "11.52%",
+              "function": "excellens/internal/analysis.sqrtRat"
+            },
+            {
+              "flat": "2MB",
+              "flatPercent": "0.39%",
+              "cumulative": "121.03MB",
+              "cumulativePercent": "23.44%",
+              "function": "excellens/internal/analysis.BenchmarkPivotEngineSerialVsSharded.func2.2"
+            },
+            {
+              "flat": "2MB",
+              "flatPercent": "0.39%",
+              "cumulative": "3.50MB",
+              "cumulativePercent": "0.68%",
+              "function": "excellens/internal/analysis.ufixed128ToRat"
+            }
+          ]
+        },
+        "after": {
+          "benchmark": "BenchmarkPivotEngineSerialVsSharded/ledger-6metrics-with-stddev/sharded-slots-4-12",
+          "nsPerOp": 3177539.0,
+          "bytesPerOp": 263445,
+          "allocsPerOp": 6749,
+          "cpuTop": [
+            {
+              "flat": "2.08s",
+              "flatPercent": "23.74%",
+              "cumulative": "7.13s",
+              "cumulativePercent": "81.39%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1.1"
+            },
+            {
+              "flat": "1.13s",
+              "flatPercent": "12.90%",
+              "cumulative": "1.83s",
+              "cumulativePercent": "20.89%",
+              "function": "excellens/internal/analysis.(*accumulator).add"
+            },
+            {
+              "flat": "0.96s",
+              "flatPercent": "10.96%",
+              "cumulative": "1.26s",
+              "cumulativePercent": "14.38%",
+              "function": "excellens/internal/analysis.metricPlan.prepareSlots"
+            },
+            {
+              "flat": "0.63s",
+              "flatPercent": "7.19%",
+              "cumulative": "7.82s",
+              "cumulativePercent": "89.27%",
+              "function": "excellens/internal/analysis.BenchmarkPivotEngineSerialVsSharded.func2.2"
+            },
+            {
+              "flat": "0.53s",
+              "flatPercent": "6.05%",
+              "cumulative": "1.07s",
+              "cumulativePercent": "12.21%",
+              "function": "runtime.mapaccess2_faststr"
+            },
+            {
+              "flat": "0.35s",
+              "flatPercent": "4.00%",
+              "cumulative": "0.39s",
+              "cumulativePercent": "4.45%",
+              "function": "excellens/internal/analysis.(*issuePlan).visitSlots"
+            },
+            {
+              "flat": "0.21s",
+              "flatPercent": "2.40%",
+              "cumulative": "1.37s",
+              "cumulativePercent": "15.64%",
+              "function": "excellens/internal/analysis.(*groupTable).getOrCreate1"
+            },
+            {
+              "flat": "0.21s",
+              "flatPercent": "2.40%",
+              "cumulative": "0.27s",
+              "cumulativePercent": "3.08%",
+              "function": "excellens/internal/analysis.numericExactOrEmpty (inline)"
+            },
+            {
+              "flat": "0.16s",
+              "flatPercent": "1.83%",
+              "cumulative": "0.31s",
+              "cumulativePercent": "3.54%",
+              "function": "excellens/internal/analysis.cmpFixed128"
+            },
+            {
+              "flat": "0.15s",
+              "flatPercent": "1.71%",
+              "cumulative": "0.15s",
+              "cumulativePercent": "1.71%",
+              "function": "internal/runtime/maps.memHashAES"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "1.48%",
+              "cumulative": "0.13s",
+              "cumulativePercent": "1.48%",
+              "function": "context.(*cancelCtx).Err"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "1.48%",
+              "cumulative": "0.13s",
+              "cumulativePercent": "1.48%",
+              "function": "excellens/internal/analysis.(*accumulator).isRatMode (inline)"
+            },
+            {
+              "flat": "0.13s",
+              "flatPercent": "1.48%",
+              "cumulative": "0.13s",
+              "cumulativePercent": "1.48%",
+              "function": "internal/runtime/maps.ctrlGroup.matchH2 (inline)"
+            },
+            {
+              "flat": "0.12s",
+              "flatPercent": "1.37%",
+              "cumulative": "0.12s",
+              "cumulativePercent": "1.37%",
+              "function": "excellens/internal/analysis.cmpInt128 (inline)"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "1.26%",
+              "cumulative": "0.11s",
+              "cumulativePercent": "1.26%",
+              "function": "excellens/internal/analysis.squareFixed128"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "106MB",
+              "flatPercent": "33.11%",
+              "cumulative": "106MB",
+              "cumulativePercent": "33.11%",
+              "function": "math/big.nat.make (inline)"
+            },
+            {
+              "flat": "52.82MB",
+              "flatPercent": "16.50%",
+              "cumulative": "54.82MB",
+              "cumulativePercent": "17.12%",
+              "function": "excellens/internal/analysis.BenchmarkPivotEngineSerialVsSharded.func1"
+            },
+            {
+              "flat": "45.01MB",
+              "flatPercent": "14.06%",
+              "cumulative": "67.02MB",
+              "cumulativePercent": "20.93%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1.1"
+            },
+            {
+              "flat": "39.51MB",
+              "flatPercent": "12.34%",
+              "cumulative": "182.52MB",
+              "cumulativePercent": "57.00%",
+              "function": "excellens/internal/analysis.finalizePivot"
+            },
+            {
+              "flat": "13MB",
+              "flatPercent": "4.06%",
+              "cumulative": "13MB",
+              "cumulativePercent": "4.06%",
+              "function": "excellens/internal/analysis.newMetricGroup (inline)"
+            },
+            {
+              "flat": "9MB",
+              "flatPercent": "2.81%",
+              "cumulative": "22.01MB",
+              "cumulativePercent": "6.87%",
+              "function": "excellens/internal/analysis.(*groupTable).getOrCreate1"
+            },
+            {
+              "flat": "8MB",
+              "flatPercent": "2.50%",
+              "cumulative": "8MB",
+              "cumulativePercent": "2.50%",
+              "function": "math/big.rsh"
+            },
+            {
+              "flat": "8MB",
+              "flatPercent": "2.50%",
+              "cumulative": "11MB",
+              "cumulativePercent": "3.44%",
+              "function": "excellens/internal/analysis.fixed128ToRat"
+            },
+            {
+              "flat": "6MB",
+              "flatPercent": "1.87%",
+              "cumulative": "41.50MB",
+              "cumulativePercent": "12.96%",
+              "function": "math/big.(*Rat).FloatString"
+            },
+            {
+              "flat": "5MB",
+              "flatPercent": "1.56%",
+              "cumulative": "7.50MB",
+              "cumulativePercent": "2.34%",
+              "function": "math/big.nat.itoa"
+            },
+            {
+              "flat": "4MB",
+              "flatPercent": "1.25%",
+              "cumulative": "71.52MB",
+              "cumulativePercent": "22.34%",
+              "function": "excellens/internal/analysis.runLevelSharded.func1"
+            },
+            {
+              "flat": "3.50MB",
+              "flatPercent": "1.09%",
+              "cumulative": "186.02MB",
+              "cumulativePercent": "58.10%",
+              "function": "excellens/internal/analysis.runLevelSharded"
+            },
+            {
+              "flat": "3.50MB",
+              "flatPercent": "1.09%",
+              "cumulative": "50.50MB",
+              "cumulativePercent": "15.77%",
+              "function": "excellens/internal/analysis.sqrtRat"
+            },
+            {
+              "flat": "2.50MB",
+              "flatPercent": "0.78%",
+              "cumulative": "2.50MB",
+              "cumulativePercent": "0.78%",
+              "function": "runtime.mallocgc"
+            },
+            {
+              "flat": "2.50MB",
+              "flatPercent": "0.78%",
+              "cumulative": "2.50MB",
+              "cumulativePercent": "0.78%",
+              "function": "strings.NewReader (inline)"
+            }
+          ]
+        }
+      },
+      "edit": {
+        "before": {
+          "benchmark": "BenchmarkH1InlineStrPipeline100K-12",
+          "nsPerOp": 527824633.0,
+          "bytesPerOp": 23019237,
+          "allocsPerOp": 16377,
+          "cpuTop": [
+            {
+              "flat": "1.58s",
+              "flatPercent": "18.16%",
+              "cumulative": "1.58s",
+              "cumulativePercent": "18.16%",
+              "function": "crypto/internal/fips140/sha256.blockAVX2"
+            },
+            {
+              "flat": "1.10s",
+              "flatPercent": "12.64%",
+              "cumulative": "1.61s",
+              "cumulativePercent": "18.51%",
+              "function": "compress/flate.(*decompressor).huffSym"
+            },
+            {
+              "flat": "0.99s",
+              "flatPercent": "11.38%",
+              "cumulative": "3.81s",
+              "cumulativePercent": "43.79%",
+              "function": "compress/flate.(*decompressor).huffmanBlock"
+            },
+            {
+              "flat": "0.95s",
+              "flatPercent": "10.92%",
+              "cumulative": "2.87s",
+              "cumulativePercent": "32.99%",
+              "function": "excellens/internal/editfile.(*xlsxPackage).scanSheetStream.func3"
+            },
+            {
+              "flat": "0.51s",
+              "flatPercent": "5.86%",
+              "cumulative": "0.83s",
+              "cumulativePercent": "9.54%",
+              "function": "bufio.(*Reader).ReadByte"
+            },
+            {
+              "flat": "0.44s",
+              "flatPercent": "5.06%",
+              "cumulative": "0.45s",
+              "cumulativePercent": "5.17%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "0.43s",
+              "flatPercent": "4.94%",
+              "cumulative": "0.43s",
+              "cumulativePercent": "4.94%",
+              "function": "runtime.memmove"
+            },
+            {
+              "flat": "0.28s",
+              "flatPercent": "3.22%",
+              "cumulative": "0.68s",
+              "cumulativePercent": "7.82%",
+              "function": "compress/flate.(*fastEncL1).encode"
+            },
+            {
+              "flat": "0.22s",
+              "flatPercent": "2.53%",
+              "cumulative": "0.28s",
+              "cumulativePercent": "3.22%",
+              "function": "compress/flate.(*huffmanBitWriter).writeTokens"
+            },
+            {
+              "flat": "0.19s",
+              "flatPercent": "2.18%",
+              "cumulative": "0.40s",
+              "cumulativePercent": "4.60%",
+              "function": "compress/flate.(*dictDecoder).tryWriteCopy (inline)"
+            },
+            {
+              "flat": "0.14s",
+              "flatPercent": "1.61%",
+              "cumulative": "0.47s",
+              "cumulativePercent": "5.40%",
+              "function": "compress/flate.(*decompressor).moreBits"
+            },
+            {
+              "flat": "0.14s",
+              "flatPercent": "1.61%",
+              "cumulative": "0.14s",
+              "cumulativePercent": "1.61%",
+              "function": "compress/flate.(*dictDecoder).writeByte (inline)"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "1.26%",
+              "cumulative": "0.17s",
+              "cumulativePercent": "1.95%",
+              "function": "compress/flate.(*dictDecoder).writeCopy (inline)"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "1.26%",
+              "cumulative": "0.11s",
+              "cumulativePercent": "1.26%",
+              "function": "excellens/internal/editfile.validDecimalBytes"
+            },
+            {
+              "flat": "0.10s",
+              "flatPercent": "1.15%",
+              "cumulative": "0.16s",
+              "cumulativePercent": "1.84%",
+              "function": "compress/flate.matchLen"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "236.55MB",
+              "flatPercent": "45.20%",
+              "cumulative": "236.55MB",
+              "cumulativePercent": "45.20%",
+              "function": "strings.(*Builder).WriteString (inline)"
+            },
+            {
+              "flat": "104.51MB",
+              "flatPercent": "19.97%",
+              "cumulative": "352.72MB",
+              "cumulativePercent": "67.39%",
+              "function": "excellens/internal/editfile.buildLarge100KXLSXWithOptions.func3"
+            },
+            {
+              "flat": "60.90MB",
+              "flatPercent": "11.64%",
+              "cumulative": "60.90MB",
+              "cumulativePercent": "11.64%",
+              "function": "bytes.growSlice"
+            },
+            {
+              "flat": "40.48MB",
+              "flatPercent": "7.73%",
+              "cumulative": "66.09MB",
+              "cumulativePercent": "12.63%",
+              "function": "excellens/internal/opc.newParallelDeflateWriter"
+            },
+            {
+              "flat": "10.24MB",
+              "flatPercent": "1.96%",
+              "cumulative": "19.09MB",
+              "cumulativePercent": "3.65%",
+              "function": "compress/flate.NewWriter (inline)"
+            },
+            {
+              "flat": "8.26MB",
+              "flatPercent": "1.58%",
+              "cumulative": "8.26MB",
+              "cumulativePercent": "1.58%",
+              "function": "excellens/internal/opc.newAsyncVerifyReader"
+            },
+            {
+              "flat": "8.07MB",
+              "flatPercent": "1.54%",
+              "cumulative": "8.07MB",
+              "cumulativePercent": "1.54%",
+              "function": "compress/flate.(*fastGen).reset"
+            },
+            {
+              "flat": "6.72MB",
+              "flatPercent": "1.28%",
+              "cumulative": "6.72MB",
+              "cumulativePercent": "1.28%",
+              "function": "compress/flate.(*fastGen).addBlock"
+            },
+            {
+              "flat": "6MB",
+              "flatPercent": "1.15%",
+              "cumulative": "6MB",
+              "cumulativePercent": "1.15%",
+              "function": "internal/strconv.FormatInt"
+            },
+            {
+              "flat": "5.69MB",
+              "flatPercent": "1.09%",
+              "cumulative": "5.69MB",
+              "cumulativePercent": "1.09%",
+              "function": "compress/flate.newFastEnc (inline)"
+            },
+            {
+              "flat": "3.96MB",
+              "flatPercent": "0.76%",
+              "cumulative": "6.51MB",
+              "cumulativePercent": "1.24%",
+              "function": "excellens/internal/opc.Receipt.VerifyWith.func3"
+            },
+            {
+              "flat": "3.51MB",
+              "flatPercent": "0.67%",
+              "cumulative": "3.51MB",
+              "cumulativePercent": "0.67%",
+              "function": "runtime.mallocgc"
+            },
+            {
+              "flat": "3.18MB",
+              "flatPercent": "0.61%",
+              "cumulative": "3.18MB",
+              "cumulativePercent": "0.61%",
+              "function": "excellens/internal/editfile.init.func2"
+            },
+            {
+              "flat": "2.66MB",
+              "flatPercent": "0.51%",
+              "cumulative": "8.85MB",
+              "cumulativePercent": "1.69%",
+              "function": "compress/flate.(*compressor).init"
+            },
+            {
+              "flat": "2.04MB",
+              "flatPercent": "0.39%",
+              "cumulative": "2.68MB",
+              "cumulativePercent": "0.51%",
+              "function": "runtime/pprof.(*profileBuilder).emitLocation"
+            }
+          ]
+        },
+        "after": {
+          "benchmark": "BenchmarkH1InlineStrPipeline100K-12",
+          "nsPerOp": 304386600.0,
+          "bytesPerOp": 22820844,
+          "allocsPerOp": 8439,
+          "cpuTop": [
+            {
+              "flat": "1.29s",
+              "flatPercent": "21.86%",
+              "cumulative": "1.96s",
+              "cumulativePercent": "33.22%",
+              "function": "github.com/klauspost/compress/flate.(*decompressor).huffmanBufioReader"
+            },
+            {
+              "flat": "1.20s",
+              "flatPercent": "20.34%",
+              "cumulative": "1.20s",
+              "cumulativePercent": "20.34%",
+              "function": "crypto/internal/fips140/sha256.blockAVX2"
+            },
+            {
+              "flat": "0.68s",
+              "flatPercent": "11.53%",
+              "cumulative": "1.65s",
+              "cumulativePercent": "27.97%",
+              "function": "excellens/internal/editfile.(*xlsxPackage).scanSheetStream.func3"
+            },
+            {
+              "flat": "0.36s",
+              "flatPercent": "6.10%",
+              "cumulative": "0.36s",
+              "cumulativePercent": "6.10%",
+              "function": "runtime.memmove"
+            },
+            {
+              "flat": "0.28s",
+              "flatPercent": "4.75%",
+              "cumulative": "0.28s",
+              "cumulativePercent": "4.75%",
+              "function": "runtime.cgocall"
+            },
+            {
+              "flat": "0.24s",
+              "flatPercent": "4.07%",
+              "cumulative": "0.46s",
+              "cumulativePercent": "7.80%",
+              "function": "compress/flate.(*fastEncL1).encode"
+            },
+            {
+              "flat": "0.22s",
+              "flatPercent": "3.73%",
+              "cumulative": "0.28s",
+              "cumulativePercent": "4.75%",
+              "function": "compress/flate.(*huffmanBitWriter).writeTokens"
+            },
+            {
+              "flat": "0.16s",
+              "flatPercent": "2.71%",
+              "cumulative": "0.32s",
+              "cumulativePercent": "5.42%",
+              "function": "github.com/klauspost/compress/flate.(*dictDecoder).tryWriteCopy (inline)"
+            },
+            {
+              "flat": "0.11s",
+              "flatPercent": "1.86%",
+              "cumulative": "0.13s",
+              "cumulativePercent": "2.20%",
+              "function": "runtime.preemptM"
+            },
+            {
+              "flat": "0.10s",
+              "flatPercent": "1.69%",
+              "cumulative": "0.10s",
+              "cumulativePercent": "1.69%",
+              "function": "github.com/klauspost/compress/flate.(*dictDecoder).writeByte (inline)"
+            },
+            {
+              "flat": "0.07s",
+              "flatPercent": "1.19%",
+              "cumulative": "0.10s",
+              "cumulativePercent": "1.69%",
+              "function": "compress/flate.matchLen"
+            },
+            {
+              "flat": "0.07s",
+              "flatPercent": "1.19%",
+              "cumulative": "0.07s",
+              "cumulativePercent": "1.19%",
+              "function": "runtime.semasleep"
+            },
+            {
+              "flat": "0.07s",
+              "flatPercent": "1.19%",
+              "cumulative": "0.07s",
+              "cumulativePercent": "1.19%",
+              "function": "runtime.sysUnusedOS"
+            },
+            {
+              "flat": "0.06s",
+              "flatPercent": "1.02%",
+              "cumulative": "0.16s",
+              "cumulativePercent": "2.71%",
+              "function": "github.com/klauspost/compress/flate.(*dictDecoder).writeCopy (inline)"
+            },
+            {
+              "flat": "0.06s",
+              "flatPercent": "1.02%",
+              "cumulative": "0.06s",
+              "cumulativePercent": "1.02%",
+              "function": "hash/crc32.ieeeCLMUL"
+            }
+          ],
+          "allocTop": [
+            {
+              "flat": "230.55MB",
+              "flatPercent": "43.55%",
+              "cumulative": "230.55MB",
+              "cumulativePercent": "43.55%",
+              "function": "strings.(*Builder).WriteString (inline)"
+            },
+            {
+              "flat": "106.51MB",
+              "flatPercent": "20.12%",
+              "cumulative": "348.09MB",
+              "cumulativePercent": "65.76%",
+              "function": "excellens/internal/editfile.buildLarge100KXLSXWithOptions.func3"
+            },
+            {
+              "flat": "57.25MB",
+              "flatPercent": "10.82%",
+              "cumulative": "57.25MB",
+              "cumulativePercent": "10.82%",
+              "function": "bytes.growSlice"
+            },
+            {
+              "flat": "47.42MB",
+              "flatPercent": "8.96%",
+              "cumulative": "73.03MB",
+              "cumulativePercent": "13.80%",
+              "function": "excellens/internal/opc.newParallelDeflateWriter"
+            },
+            {
+              "flat": "11.52MB",
+              "flatPercent": "2.18%",
+              "cumulative": "22.72MB",
+              "cumulativePercent": "4.29%",
+              "function": "compress/flate.NewWriter (inline)"
+            },
+            {
+              "flat": "9.41MB",
+              "flatPercent": "1.78%",
+              "cumulative": "9.41MB",
+              "cumulativePercent": "1.78%",
+              "function": "compress/flate.(*fastGen).reset"
+            },
+            {
+              "flat": "8.90MB",
+              "flatPercent": "1.68%",
+              "cumulative": "8.90MB",
+              "cumulativePercent": "1.68%",
+              "function": "excellens/internal/opc.newAsyncVerifyReader"
+            },
+            {
+              "flat": "8.54MB",
+              "flatPercent": "1.61%",
+              "cumulative": "8.54MB",
+              "cumulativePercent": "1.61%",
+              "function": "compress/flate.newFastEnc (inline)"
+            },
+            {
+              "flat": "7.40MB",
+              "flatPercent": "1.40%",
+              "cumulative": "7.40MB",
+              "cumulativePercent": "1.40%",
+              "function": "compress/flate.(*fastGen).addBlock"
+            },
+            {
+              "flat": "6MB",
+              "flatPercent": "1.13%",
+              "cumulative": "6MB",
+              "cumulativePercent": "1.13%",
+              "function": "internal/strconv.FormatInt"
+            },
+            {
+              "flat": "4.45MB",
+              "flatPercent": "0.84%",
+              "cumulative": "4.45MB",
+              "cumulativePercent": "0.84%",
+              "function": "bufio.NewWriterSize (inline)"
+            },
+            {
+              "flat": "3.81MB",
+              "flatPercent": "0.72%",
+              "cumulative": "3.81MB",
+              "cumulativePercent": "0.72%",
+              "function": "excellens/internal/editfile.init.func2"
+            },
+            {
+              "flat": "3.09MB",
+              "flatPercent": "0.58%",
+              "cumulative": "3.09MB",
+              "cumulativePercent": "0.58%",
+              "function": "github.com/klauspost/compress/flate.(*dictDecoder).init (inline)"
+            },
+            {
+              "flat": "2.66MB",
+              "flatPercent": "0.5%",
+              "cumulative": "11.20MB",
+              "cumulativePercent": "2.12%",
+              "function": "compress/flate.(*compressor).init"
+            },
+            {
+              "flat": "2.54MB",
+              "flatPercent": "0.48%",
+              "cumulative": "3.05MB",
+              "cumulativePercent": "0.58%",
+              "function": "excellens/internal/editfile.writePartPatches"
+            }
+          ]
+        }
+      }
+    },
+    "experiments": {
+      "denseRowChecks": [
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 23132958.0,
+          "bytesPerOp": 455098
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 22404889.0,
+          "bytesPerOp": 94791
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 42351531.0,
+          "bytesPerOp": 41596971
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 48143262.0,
+          "bytesPerOp": 42082832
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 19125217.0,
+          "bytesPerOp": 402516
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 19168789.0,
+          "bytesPerOp": 54489
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 39591607.0,
+          "bytesPerOp": 18428971
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 39518973.0,
+          "bytesPerOp": 20062423
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 19630947.0,
+          "bytesPerOp": 402457
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 19585683.0,
+          "bytesPerOp": 296824
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 38929808.0,
+          "bytesPerOp": 19852788
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 37426338.0,
+          "bytesPerOp": 18605937
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 19895954.0,
+          "bytesPerOp": 421681
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 20782319.0,
+          "bytesPerOp": 97530
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 49205317.0,
+          "bytesPerOp": 41125263
+        },
+        {
+          "variant": "before",
+          "case": "BenchmarkScaleCSV1M/filter-sort2-cold-12",
+          "nsPerOp": 47055608.0,
+          "bytesPerOp": 40336878
+        }
+      ],
+      "asciiScans": {
+        "order": [
+          "original",
+          "private-file-cursor",
+          "SWAR",
+          "SWAR",
+          "private-file-cursor",
+          "original"
+        ],
+        "runsPerBlock": 2,
+        "nsPerOp": [
+          18719245,
+          18184386,
+          19020427,
+          18966671,
+          23289285,
+          23653293,
+          23399200,
+          24175858,
+          18841873,
+          18934965,
+          20324379,
+          21963327
+        ],
+        "decision": "Retain standard byte search and positional file reads. The SWAR variant was slower; the private cursor provided no clear benefit."
+      },
+      "inflateEqualSHA256": {
+        "variants": [
+          "Go standard, default input",
+          "Go standard, 64 KiB input",
+          "vendored flate, 64 KiB input"
+        ],
+        "medianMs": [
+          682.962,
+          659.562,
+          584.729
+        ],
+        "roundsEach": 6,
+        "unchangedDigest": true
+      },
+      "largeFingerprintBuffer": {
+        "variants": [
+          "existing os.File WriterTo",
+          "256 KiB reader buffer",
+          "1 MiB reader buffer"
+        ],
+        "medianMs": [
+          430.368,
+          428.096,
+          424.609
+        ],
+        "roundsEach": 8,
+        "unchangedDigest": true
+      },
+      "smallFingerprint": {
+        "fileBytes": 4320,
+        "methods": [
+          "unused CopyBuffer argument",
+          "io.Copy to the identical SHA-256 stream"
+        ],
+        "medianNS": [
+          129271.5,
+          21369.0
+        ],
+        "medianBytes": [
+          1082183.0,
+          32993.0
+        ],
+        "roundsEach": 6
+      },
+      "windowsMappedViews": [
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 20546056.0,
+          "bytesPerOp": 280168
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 21932948.0,
+          "bytesPerOp": 117060
+        },
+        {
+          "variant": "map",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 31460473.0,
+          "bytesPerOp": 31487
+        },
+        {
+          "variant": "map",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 32030538.0,
+          "bytesPerOp": 30750
+        },
+        {
+          "variant": "map",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 30847892.0,
+          "bytesPerOp": 31505
+        },
+        {
+          "variant": "map",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 33250212.0,
+          "bytesPerOp": 30978
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 21644326.0,
+          "bytesPerOp": 295552
+        },
+        {
+          "variant": "shape",
+          "case": "BenchmarkScaleCSV1M/search-tail-12",
+          "nsPerOp": 23607068.0,
+          "bytesPerOp": 73873
+        }
+      ]
+    },
+    "profilesMethod": "Windows Go test CPU/alloc_space profiles with Go 1.27.4 and -benchmem. Profiled timings include profiler overhead and fixture preparation in the CPU samples; use service pairs and unprofiled interleaved measurements for timings. Large fixture generator allocations were excluded when attributing production hotspots.",
+    "staticReview": [
+      "Common OOXML start tags were scanned by fastTagEnd and xmlCellAttributes separately. Fused parser delegates uncommon forms to the previous parser.",
+      "The parallel filter allocated a serial cache builder, chunk arrays and final arrays for the same rows; only disjoint output slices are now allocated and published after complete success.",
+      "The sharded pivot looked up a seen column even on an admitted bucket. Existing per-group bucket now establishes admission.",
+      "os.File implements WriterTo and ignores the supplied io.CopyBuffer argument. Removed dead MiB allocations from the file and WAL fingerprint paths.",
+      "The vendored pure-Go Deflate reader uses a 64 KiB input buffer per active reader and a reusable decoder, preserving archive/zip CRC and size validation. Existing module version, vendor and license retained."
+    ],
+    "negativeResults": [
+      "Bounded Windows file views slowed the million-row eight-column search and were removed.",
+      "The four-shard six-metric arithmetic microbenchmark was flat. Some sparse search profile runs were slower; the unprofiled paired F3 HTTP medians are reported independently.",
+      "The SHA-256 buffer-size experiment did not show meaningful large-file time savings. Fingerprint changes target cold allocations. No new cross-process trust is introduced."
+    ]
+  },
+  "realWorkbookDifferential": {
+    "method": "First audit candidate and deep pass used separate empty cache roots. For every worksheet, hash name, dimensions, indexed records and every source row offset. Decode up to 64 spread rows x 64 columns per sheet with original types, values, coordinates, formulas and display data; compare hashes and rehash source.",
+    "samples": [
+      {
+        "sample": "I1",
+        "result": "PASS",
+        "sourceUnchanged": true,
+        "comparison": {
+          "Sheets": 4,
+          "IndexedRows": 16381,
+          "SampledRows": 160,
+          "SampledCells": 8448,
+          "Digest": "0d3fbae550fd11bd114ee6f35143744ffd014afab493acdd1d4f0f1e3c8388ac"
+        }
+      },
+      {
+        "sample": "I2",
+        "result": "PASS",
+        "sourceUnchanged": true,
+        "comparison": {
+          "Sheets": 1,
+          "IndexedRows": 38347,
+          "SampledRows": 64,
+          "SampledCells": 833,
+          "Digest": "20180f663091d10c45499be4939861cdcf9594a05c9ce2e779e4919ca6c5848c"
+        }
+      },
+      {
+        "sample": "I3",
+        "result": "PASS",
+        "sourceUnchanged": true,
+        "comparison": {
+          "Sheets": 1,
+          "IndexedRows": 63397,
+          "SampledRows": 64,
+          "SampledCells": 896,
+          "Digest": "4587170f0e140353fa758154b2e025c9c6a3fb9e77bd184eff4d7176e702d90e"
+        }
+      },
+      {
+        "sample": "I4",
+        "result": "PASS",
+        "sourceUnchanged": true,
+        "comparison": {
+          "Sheets": 80,
+          "IndexedRows": 135405,
+          "SampledRows": 4966,
+          "SampledCells": 162039,
+          "Digest": "19fb7f5e43e58eed64087ef09faaedc86552ad516acb08d2b01e169232e12263"
+        }
+      }
+    ],
+    "totals": {
+      "Sheets": 86,
+      "IndexedRows": 253530,
+      "SampledRows": 5254,
+      "SampledCells": 172216
+    }
+  },
+  "asReceivedToFinalHTTP": {
+    "method": "Direct six alternating A/B pairs between the as-received optimized tree (before-probe) and the final release inputs (deep-final-probe). Same input digests, fresh isolated service and storage per run. F2/F3 checked against the independent oracle and every dense search returned 147456 hits.",
+    "medians": {
+      "F2": {
+        "pivotMs": {
+          "before": 165.11,
+          "deep-final": 119.84
+        },
+        "searchTailMs": {
+          "before": 38.01,
+          "deep-final": 32.935
+        },
+        "filterSortMs": {
+          "before": 66.225,
+          "deep-final": 61.58
+        },
+        "randomJumpMedianMs": {
+          "before": 2.394,
+          "deep-final": 2.274
+        },
+        "peakWSetMB": {
+          "before": 65.52,
+          "deep-final": 69.435
+        }
+      },
+      "F3": {
+        "pivotMs": {
+          "before": 138.44,
+          "deep-final": 123.89
+        },
+        "searchTailMs": {
+          "before": 24.865,
+          "deep-final": 20.775
+        },
+        "filterSortMs": {
+          "before": 46.765,
+          "deep-final": 46.41
+        },
+        "randomJumpMedianMs": {
+          "before": 2.3,
+          "deep-final": 2.144
+        },
+        "peakWSetMB": {
+          "before": 76.735,
+          "deep-final": 72.95
+        }
+      },
+      "dense": {
+        "hits": {
+          "before": 147456.0,
+          "deep-final": 147456.0
+        },
+        "elapsedMs": {
+          "before": 233.805,
+          "deep-final": 198.895
+        },
+        "peakWSetMB": {
+          "before": 136.625,
+          "deep-final": 54.015
+        }
+      }
+    },
+    "runs": [
+      {
+        "version": "before",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 130.54,
+          "searchTailMs": 29.5,
+          "filterSortMs": 62.61,
+          "randomJumpMedianMs": 2.077,
+          "peakWSetMB": 72.56
+        },
+        "F3": {
+          "pivotMs": 155.87,
+          "searchTailMs": 20.99,
+          "filterSortMs": 46.28,
+          "randomJumpMedianMs": 3.093,
+          "peakWSetMB": 72.97
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 273.16,
+          "peakWSetMB": 145.21
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 1,
+        "F2": {
+          "pivotMs": 116.72,
+          "searchTailMs": 29.65,
+          "filterSortMs": 58.54,
+          "randomJumpMedianMs": 2.324,
+          "peakWSetMB": 62.34
+        },
+        "F3": {
+          "pivotMs": 113.57,
+          "searchTailMs": 11.8,
+          "filterSortMs": 47.7,
+          "randomJumpMedianMs": 2.111,
+          "peakWSetMB": 76.02
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 242.92,
+          "peakWSetMB": 54.79
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 165.83,
+          "searchTailMs": 193.28,
+          "filterSortMs": 102.35,
+          "randomJumpMedianMs": 2.853,
+          "peakWSetMB": 74.16
+        },
+        "F3": {
+          "pivotMs": 140.78,
+          "searchTailMs": 38.72,
+          "filterSortMs": 42.68,
+          "randomJumpMedianMs": 2.493,
+          "peakWSetMB": 72.4
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 194.37,
+          "peakWSetMB": 54.59
+        }
+      },
+      {
+        "version": "before",
+        "pair": 2,
+        "F2": {
+          "pivotMs": 195.16,
+          "searchTailMs": 38.93,
+          "filterSortMs": 82.07,
+          "randomJumpMedianMs": 2.686,
+          "peakWSetMB": 63.06
+        },
+        "F3": {
+          "pivotMs": 141.01,
+          "searchTailMs": 25.62,
+          "filterSortMs": 46.75,
+          "randomJumpMedianMs": 2.261,
+          "peakWSetMB": 76.66
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 226.53,
+          "peakWSetMB": 130.94
+        }
+      },
+      {
+        "version": "before",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 164.44,
+          "searchTailMs": 42.37,
+          "filterSortMs": 61.57,
+          "randomJumpMedianMs": 2.395,
+          "peakWSetMB": 64.37
+        },
+        "F3": {
+          "pivotMs": 135.87,
+          "searchTailMs": 24.11,
+          "filterSortMs": 53.12,
+          "randomJumpMedianMs": 2.267,
+          "peakWSetMB": 74.27
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 240.65,
+          "peakWSetMB": 137.34
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 3,
+        "F2": {
+          "pivotMs": 125.39,
+          "searchTailMs": 25.78,
+          "filterSortMs": 61.64,
+          "randomJumpMedianMs": 2.277,
+          "peakWSetMB": 69.53
+        },
+        "F3": {
+          "pivotMs": 126.83,
+          "searchTailMs": 32.44,
+          "filterSortMs": 44.35,
+          "randomJumpMedianMs": 2.084,
+          "peakWSetMB": 73.14
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 200.18,
+          "peakWSetMB": 53.44
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 107.86,
+          "searchTailMs": 36.22,
+          "filterSortMs": 73.42,
+          "randomJumpMedianMs": 2.272,
+          "peakWSetMB": 64.61
+        },
+        "F3": {
+          "pivotMs": 138.15,
+          "searchTailMs": 15.64,
+          "filterSortMs": 46.42,
+          "randomJumpMedianMs": 2.147,
+          "peakWSetMB": 73.02
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 221.86,
+          "peakWSetMB": 53.01
+        }
+      },
+      {
+        "version": "before",
+        "pair": 4,
+        "F2": {
+          "pivotMs": 165.78,
+          "searchTailMs": 37.09,
+          "filterSortMs": 70.46,
+          "randomJumpMedianMs": 2.275,
+          "peakWSetMB": 62.16
+        },
+        "F3": {
+          "pivotMs": 120.07,
+          "searchTailMs": 28.01,
+          "filterSortMs": 46.78,
+          "randomJumpMedianMs": 2.261,
+          "peakWSetMB": 77.28
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 226.96,
+          "peakWSetMB": 146.3
+        }
+      },
+      {
+        "version": "before",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 189.43,
+          "searchTailMs": 33.94,
+          "filterSortMs": 62.87,
+          "randomJumpMedianMs": 2.758,
+          "peakWSetMB": 66.67
+        },
+        "F3": {
+          "pivotMs": 181.71,
+          "searchTailMs": 26.8,
+          "filterSortMs": 61.31,
+          "randomJumpMedianMs": 3.222,
+          "peakWSetMB": 76.81
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 267.91,
+          "peakWSetMB": 133.05
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 5,
+        "F2": {
+          "pivotMs": 122.96,
+          "searchTailMs": 49.97,
+          "filterSortMs": 57.19,
+          "randomJumpMedianMs": 2.179,
+          "peakWSetMB": 69.34
+        },
+        "F3": {
+          "pivotMs": 120.95,
+          "searchTailMs": 25.91,
+          "filterSortMs": 46.52,
+          "randomJumpMedianMs": 2.141,
+          "peakWSetMB": 70.41
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 189.3,
+          "peakWSetMB": 55.51
+        }
+      },
+      {
+        "version": "deep-final",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 107.18,
+          "searchTailMs": 26.07,
+          "filterSortMs": 61.52,
+          "randomJumpMedianMs": 2.234,
+          "peakWSetMB": 72.64
+        },
+        "F3": {
+          "pivotMs": 118.38,
+          "searchTailMs": 14.86,
+          "filterSortMs": 46.4,
+          "randomJumpMedianMs": 2.348,
+          "peakWSetMB": 72.88
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 197.61,
+          "peakWSetMB": 53.11
+        }
+      },
+      {
+        "version": "before",
+        "pair": 6,
+        "F2": {
+          "pivotMs": 135.54,
+          "searchTailMs": 40.83,
+          "filterSortMs": 69.58,
+          "randomJumpMedianMs": 2.394,
+          "peakWSetMB": 67.32
+        },
+        "F3": {
+          "pivotMs": 132.23,
+          "searchTailMs": 15.83,
+          "filterSortMs": 45.73,
+          "randomJumpMedianMs": 2.334,
+          "peakWSetMB": 76.83
+        },
+        "dense": {
+          "hits": 147456,
+          "elapsedMs": 222.92,
+          "peakWSetMB": 135.91
+        }
+      }
+    ]
+  },
+  "engineering": {
+    "standardSteps": 7,
+    "windowsRaceSteps": 8,
+    "uiTests": 667,
+    "GoLintAnalyzers": 14,
+    "GoLintIssues": 0,
+    "benchmarkHarnessUnitTests": 4,
+    "publicStandardGate": "PASS",
+    "independentPrivatePublicCoreInputGitBlobs": 3490,
+    "runtimeCGO": false,
+    "goToolchain": "go1.27.4",
+    "deflateModule": "github.com/klauspost/compress v1.20.5, already vendored at this version"
+  },
+  "finalBrowser": {
+    "comparedQueries": 4,
+    "chartModes": 17,
+    "independentlyDecodedPackages": 40,
+    "functionalResult": "PASS",
+    "cleanup": {
+      "code": "EPERM",
+      "operation": "remove isolated QA directory"
+    }
+  }
+}

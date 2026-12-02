@@ -96,7 +96,7 @@ func (p *xlsxPackage) rewriteArray(ctx context.Context, dst io.Writer, src *work
 		}
 		patches[anchor] = editdoc.Value{Kind: "formula", Raw: parsed.ArrayStorageFormula()}
 		request[anchor] = sourceFormulaTag{kind: "array", dynamic: dynamic, area: r}
-		if exists && old == request[anchor] && patches[anchor].Raw == b.cells[anchor].value.Raw {
+		if baseVal, _ := b.cellValue(anchor); exists && old == request[anchor] && patches[anchor].Raw == baseVal.Raw {
 			return opc.Receipt{}, editdoc.ErrNoChange
 		}
 	}
@@ -187,7 +187,7 @@ func (p *xlsxPackage) writeArrayResults(ctx context.Context, b *CalculationBook,
 		values.overlay = map[editdoc.Address]editdoc.Value{}
 	}
 	for a := range calc.Arrays {
-		if old := b.cells[a].tag; old.kind == "array" {
+		if old := b.cellTag(a); old.kind == "array" {
 			cells, err := old.area.addresses(a.Sheet)
 			if err != nil {
 				return err

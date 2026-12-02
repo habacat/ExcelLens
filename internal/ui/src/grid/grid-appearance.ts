@@ -60,16 +60,47 @@ export class GridAppearance {
   }
 
   private readonly cellStyleCache = new Map<string, string>();
+  private styleLoadGeneration = 0;
 
   async loadStylePalette(): Promise<void> {
     const { S, api, toast } = this.d;
+    const generation = ++this.styleLoadGeneration;
+    const workbookKey = S.workbookKey;
+    const book = S.book;
+    const wasOpened = S.opened;
     try {
       const response = await api('/api/styles', undefined, decodeStylesWire);
+      if (
+        generation !== this.styleLoadGeneration ||
+        S.workbookKey !== workbookKey ||
+        S.book !== book ||
+        (wasOpened && !S.opened)
+      ) {
+        return;
+      }
+      const hadStyles = S.styles.length > 0;
       S.styles = [...(response.styles ?? [])];
+      this.cellStyleCache.clear();
       if (response.richTextNotice) toast(response.richTextNotice, 'warning');
+      if (S.showStyles && (hadStyles || S.styles.length > 0) && (S.indexReady || S.previewOnly)) {
+        this.d.repaint();
+      }
     } catch (error: unknown) {
+      if (
+        generation !== this.styleLoadGeneration ||
+        S.workbookKey !== workbookKey ||
+        S.book !== book ||
+        (wasOpened && !S.opened)
+      ) {
+        return;
+      }
+      const hadStyles = S.styles.length > 0;
       S.styles = [];
+      this.cellStyleCache.clear();
       toast(localize('ui.gridAppearance.originalFormatTemporarilyUnavailable', { detail: errorMessage(error) }), 'error');
+      if (S.showStyles && hadStyles && (S.indexReady || S.previewOnly)) {
+        this.d.repaint();
+      }
     }
   }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 
 	"excellens/internal/formats"
 	"excellens/internal/searchdsl"
@@ -57,8 +59,6 @@ func (w *Workbook) searchAdvancedResumable(ctx context.Context, idx *SheetIndex,
 	if len(columns) > 512 {
 		return state, fmt.Errorf("工作表有%d列；无指定列的全行搜索最多512列，请增加列条件", len(columns))
 	}
-	// A scoped query can use the sparse row reader. Unscoped queries use the
-	// verified full-range reader; never silently omit columns beyond a limit.
 	sort.Ints(columns)
 	matches := state.Matches
 	scanned := state.Next
@@ -67,75 +67,110 @@ func (w *Workbook) searchAdvancedResumable(ctx context.Context, idx *SheetIndex,
 		state.Complete = true
 		return state, saveSearchCheckpoint(state, save, true, stream)
 	}
-	for start := state.Next; start < total; start += 128 {
-		if err := ctx.Err(); err != nil {
-			return state, err
-		}
-		end := min(start+128, total)
-		var rows []RowData
-		if len(columns) <= 80 {
-			indices := make([]int, end-start)
-			for i := range indices {
-				indices[i] = start + i
+
+	file, err := os.Open(idx.XMLPath)
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = file.Close() }()
+	isODS := idx.ODSRuns() != nil || (w.source != nil && w.source.ods != nil)
+	rowStream := indexedStream{f: file, idx: idx, sequential: !isODS}
+	defer rowStream.release()
+
+	firstCol, lastCol := 1, 0
+	var cf columnFilter
+	var colFilterPtr *columnFilter
+	var selected map[int]struct{}
+	if len(columns) > 0 {
+		firstCol = columns[0]
+		lastCol = columns[len(columns)-1]
+		cf.initFromSlice(columns)
+		colFilterPtr = &cf
+		if isODS {
+			selected = make(map[int]struct{}, len(columns))
+			for _, col := range columns {
+				selected[col] = struct{}{}
 			}
-			rows, err = w.ReadRowsSparseContext(ctx, idx, indices, columns)
-		} else {
-			// A one-time full-range read is more predictable than repeatedly
-			// opening an XML file for groups of 80 columns.
-			rows, err = w.ReadRowsContext(ctx, idx, start, end-start, 1, columns[len(columns)-1])
 		}
-		if err != nil {
-			return state, err
-		}
-		if len(rows) != end-start {
-			return state, errors.New("搜索读取记录数与来源索引不一致")
-		}
-		for offset, row := range rows {
-			if row.Number != idx.RowAt(start+offset).Number {
-				return state, errors.New("搜索读取顺序与来源索引不一致")
-			}
-			scanned++
-			cells := make(map[int]searchdsl.Cell, len(row.Cells))
-			for _, cell := range row.Cells {
-				cells[cell.Col] = searchdsl.Cell{Column: cell.Col, Display: cell.Display, Raw: cell.Raw, Formula: cell.Formula,
-					Numeric: cell.Type == "n" || cell.Type == "", MissingCache: cell.CacheMissing}
-			}
-			if expr.Matches(searchdsl.Row{Sheet: sheet, Cells: cells}, schema) {
-				col := 1
-				if len(columns) == 1 {
-					col = columns[0]
-				} else {
-					// Point the user to a populated source cell on that row.
-					for _, c := range row.Cells {
-						if c.Raw != "" || c.Formula != "" {
-							col = c.Col
-							break
-						}
-					}
-				}
-				ref := fmt.Sprintf("%s%d", ColumnName(col), row.Number)
-				matched := cells[col]
-				hit := SearchResult{Sheet: sheet, Ref: ref, Row: row.Number, Col: col, Value: matched.Display, Formula: matched.Formula}
-				if err := budget.collect(&matches, hit); err != nil {
-					return state, err
-				}
-				if len(matches) >= limit {
-					state.Matches, state.Complete, state.Truncated = matches, true, true
-					if err := saveSearchCheckpoint(state, save, true, stream); err != nil {
-						return state, err
-					}
-					if progress != nil {
-						progress(scanned, total, matches)
-					}
-					return state, nil
-				}
-			}
-			state.Next, state.Matches, state.Complete = scanned, matches, scanned == total
-			if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {
+	}
+	scratch := make([]CellData, 0, min(max(len(columns), 1), 64))
+	readOpts := RowReadOptions{
+		FormatValue:    true,
+		IncludeFormula: true,
+		OmitRef:        true,
+		colFilter:      colFilterPtr,
+		cellScratch:    &scratch,
+	}
+	cells := make(map[int]searchdsl.Cell, len(columns))
+
+	for pos := state.Next; pos < total; pos++ {
+		if (pos-state.Next)&63 == 0 || isODS {
+			if err := ctx.Err(); err != nil {
 				return state, err
 			}
 		}
-		if progress != nil {
+		var row RowData
+		if len(columns) > 0 {
+			row, err = rowStream.readWithOptions(w, pos, firstCol, lastCol, selected, readOpts)
+			if err != nil {
+				return state, err
+			}
+			if row.Number != idx.RowAt(pos).Number {
+				return state, errors.New("搜索读取顺序与来源索引不一致")
+			}
+		} else {
+			row = RowData{Number: idx.RowAt(pos).Number}
+		}
+		scanned++
+		clear(cells)
+		for _, cell := range row.Cells {
+			cells[cell.Col] = searchdsl.Cell{
+				Column:       cell.Col,
+				Display:      cell.Display,
+				Raw:          cell.Raw,
+				Formula:      cell.Formula,
+				Numeric:      cell.Type == "n" || cell.Type == "",
+				MissingCache: cell.CacheMissing,
+			}
+		}
+		if expr.Matches(searchdsl.Row{Sheet: sheet, Cells: cells}, schema) {
+			col := 1
+			if len(columns) == 1 {
+				col = columns[0]
+			} else {
+				// Point the user to a populated source cell on that row.
+				for _, c := range row.Cells {
+					if c.Raw != "" || c.Formula != "" {
+						col = c.Col
+						break
+					}
+				}
+			}
+			ref := ColumnName(col) + strconv.Itoa(row.Number)
+			matched := cells[col]
+			hit := SearchResult{Sheet: sheet, Ref: ref, Row: row.Number, Col: col, Value: matched.Display, Formula: matched.Formula}
+			if err := budget.collect(&matches, hit); err != nil {
+				clear(scratch[:min(len(row.Cells), cap(scratch))])
+				return state, err
+			}
+			if len(matches) >= limit {
+				clear(scratch[:min(len(row.Cells), cap(scratch))])
+				state.Matches, state.Complete, state.Truncated = matches, true, true
+				if err := saveSearchCheckpoint(state, save, true, stream); err != nil {
+					return state, err
+				}
+				if progress != nil {
+					progress(scanned, total, matches)
+				}
+				return state, nil
+			}
+		}
+		clear(scratch[:min(len(row.Cells), cap(scratch))])
+		state.Next, state.Matches, state.Complete = scanned, matches, scanned == total
+		if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {
+			return state, err
+		}
+		if progress != nil && (scanned == total || scanned&127 == 0) {
 			progress(scanned, total, matches)
 		}
 	}

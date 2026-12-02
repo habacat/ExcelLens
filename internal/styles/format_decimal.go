@@ -11,127 +11,14 @@ import (
 )
 
 func FormatDecimalDisplay(raw, format string, id int) (string, bool) {
-	if format == "" {
-		switch id {
-		case 1:
-			format = "0"
-		case 2:
-			format = "0.00"
-		case 3:
-			format = "#,##0"
-		case 4:
-			format = "#,##0.00"
-		case 5, 6:
-			format = `$#,##0;($#,##0)`
-		case 7, 8:
-			format = `$#,##0.00;($#,##0.00)`
-		case 9:
-			format = "0%"
-		case 10:
-			format = "0.00%"
-		case 37, 38, 41, 42:
-			format = `#,##0;(#,##0);"-"`
-		case 39, 40, 43, 44:
-			format = `#,##0.00;(#,##0.00);"-"`
-		default:
-			return "", false
-		}
-	}
-	n, ok := excelformula.ParseDecimal(raw)
-	if !ok {
+	if format == "" && builtinDecimalCode(id) == "" {
 		return "", false
 	}
-	if strings.EqualFold(strings.TrimSpace(format), "General") {
-		return decimalGeneralDisplay(n)
-	}
-	sections := SplitFormatSections(format)
-	section := numericFormatSection(sections, n.Negative, n.Digits == "0")
-	if IsDateFormat(section) || ambiguousFixedLiterals(section) {
-		return "", false
-	}
-	clean, first, last, parens := cleanNumberFormat(section)
-	if strings.EqualFold(strings.TrimSpace(clean), "General") && !strings.ContainsAny(section, `"\_*`) {
-		// A color directive does not turn the General keyword into literal
-		// text. Quoted/escaped "General" must remain a literal instead.
-		return decimalGeneralDisplay(n)
-	}
-	if n.Digits == "0" && len(sections) >= 3 {
-		if dash, ok := formatZeroSectionDash(section); ok {
-			return dash, true
-		}
-	}
-	if first == -1 {
-		return clean, true
-	}
-	spec := clean[first : last+1]
-	parts := strings.Split(spec, ".")
-	if len(parts) > 2 {
-		return "", false
-	}
-	grouping := parts[0] == "#,##0"
-	minimumInteger := 1
-	if !grouping {
-		if strings.Trim(parts[0], "0") != "" || parts[0] == "" {
-			return "", false
-		}
-		minimumInteger = len(parts[0])
-	}
-	decimals := 0
-	if len(parts) == 2 {
-		if strings.Trim(parts[1], "0") != "" || len(parts[1]) > 10 {
-			return "", false
-		}
-		decimals = len(parts[1])
-	}
-	prefix, suffix := clean[:first], clean[last+1:]
-	percent := strings.Count(prefix+suffix, "%")
-	if percent > 1 {
-		return "", false
-	}
-	text, ok := decimalFixedAbs(n, decimals, percent*2, minimumInteger, grouping)
-	if !ok {
-		return "", false
-	}
-	// Keep literal placement, including a percent sign before the mask.
-	text = prefix + text + suffix
-	if n.Negative {
-		if parens {
-			if !strings.HasPrefix(text, "(") {
-				text = "(" + strings.TrimPrefix(text, "-") + ")"
-			}
-		} else if !strings.HasPrefix(text, "-") {
-			text = "-" + text
-		}
-	}
-	if len(text) > formats.NumericDisplayBytes {
-		return "", false
-	}
-	return text, true
+	return resolveCompiledFormat(id, format).formatDecimalOnly(raw)
 }
 
 func decimalGeneralDisplay(n excelformula.Decimal) (string, bool) {
-	decimals := max(0, -n.Exponent)
-	if decimals > formats.NumericDisplayBytes {
-		return "", false
-	}
-	text, ok := decimalFixedAbs(n, int(decimals), 0, 1, false)
-	if n.Negative {
-		text = "-" + text
-	}
-	return text, ok
-}
-
-func numericFormatSection(sections []string, negative, zero bool) string {
-	if len(sections) == 1 {
-		return sections[0]
-	}
-	if negative {
-		return sections[1]
-	}
-	if !zero || len(sections) == 2 {
-		return sections[0]
-	}
-	return sections[2]
+	return formatDecimalGeneralParts([]byte(n.Digits), n.Exponent, n.Negative, n.Digits == "0")
 }
 
 // Quoted/escaped digit placeholders cannot be inferred from the cleaned mask.
@@ -170,55 +57,133 @@ func ambiguousFixedLiterals(section string) bool {
 }
 
 func decimalFixedAbs(n excelformula.Decimal, decimals, shift, minimumInteger int, grouping bool) (string, bool) {
-	point := int64(len(n.Digits)) + n.Exponent + int64(shift)
+	return formatDecimalWithAffix([]byte(n.Digits), n.Exponent, n.Digits == "0", decimals, shift, minimumInteger, grouping, "", "")
+}
+
+func formatDecimalWithAffix(digits []byte, exponent int64, isZero bool, decimals, shift, minimumInteger int, grouping bool, prefix, suffix string) (string, bool) {
+	point := int64(len(digits)) + exponent + int64(shift)
 	cut := point + int64(decimals)
 	if decimals < 0 || minimumInteger < 1 || max(point, int64(minimumInteger))+int64(decimals)+2 > formats.NumericDisplayBytes {
 		return "", false
 	}
-	digits := "0"
-	if n.Digits != "0" && cut >= 0 {
+	minDigits := decimals + minimumInteger
+	var dBuf [128]byte
+	var d []byte
+	allocDigits := func(n int) []byte {
+		if n <= len(dBuf) {
+			return dBuf[:n]
+		}
+		return make([]byte, n)
+	}
+
+	if isZero || cut < 0 {
+		totalLen := max(1, minDigits)
+		d = allocDigits(totalLen)
+		for i := range d {
+			d[i] = '0'
+		}
+	} else {
 		if cut > formats.NumericDisplayBytes {
 			return "", false
 		}
 		end := int(cut)
-		if end < len(n.Digits) {
-			digits = n.Digits[:end]
-			if n.Digits[end] >= '5' {
-				b := []byte(digits)
-				i := len(b) - 1
-				for i >= 0 && b[i] == '9' {
-					b[i] = '0'
-					i--
+		if end < len(digits) {
+			if digits[end] >= '5' {
+				carryIdx := end - 1
+				for carryIdx >= 0 && digits[carryIdx] == '9' {
+					carryIdx--
 				}
-				if i >= 0 {
-					b[i]++
-					digits = string(b)
+				if carryIdx < 0 {
+					rawLen := end + 1
+					pad := max(0, minDigits-rawLen)
+					d = allocDigits(pad + rawLen)
+					for i := 0; i < pad; i++ {
+						d[i] = '0'
+					}
+					d[pad] = '1'
+					for i := pad + 1; i < len(d); i++ {
+						d[i] = '0'
+					}
 				} else {
-					digits = "1" + string(b)
+					rawLen := end
+					pad := max(0, minDigits-rawLen)
+					d = allocDigits(pad + rawLen)
+					for i := 0; i < pad; i++ {
+						d[i] = '0'
+					}
+					copy(d[pad:], digits[:carryIdx])
+					d[pad+carryIdx] = digits[carryIdx] + 1
+					for i := pad + carryIdx + 1; i < len(d); i++ {
+						d[i] = '0'
+					}
 				}
+			} else {
+				rawLen := end
+				pad := max(0, minDigits-rawLen)
+				d = allocDigits(pad + rawLen)
+				for i := 0; i < pad; i++ {
+					d[i] = '0'
+				}
+				copy(d[pad:], digits[:end])
 			}
 		} else {
-			digits = n.Digits + strings.Repeat("0", end-len(n.Digits))
-		}
-	}
-	if len(digits) < decimals+minimumInteger {
-		digits = strings.Repeat("0", decimals+minimumInteger-len(digits)) + digits
-	}
-	whole, fraction := digits, ""
-	if decimals > 0 {
-		whole, fraction = digits[:len(digits)-decimals], "."+digits[len(digits)-decimals:]
-	}
-	if grouping {
-		var out strings.Builder
-		out.Grow(len(whole) + len(whole)/3 + len(fraction))
-		for i := range whole {
-			if i > 0 && (len(whole)-i)%3 == 0 {
-				out.WriteByte(',')
+			rawLen := end
+			pad := max(0, minDigits-rawLen)
+			d = allocDigits(pad + rawLen)
+			for i := 0; i < pad; i++ {
+				d[i] = '0'
 			}
-			out.WriteByte(whole[i])
+			copy(d[pad:], digits)
+			for i := pad + len(digits); i < len(d); i++ {
+				d[i] = '0'
+			}
 		}
-		out.WriteString(fraction)
-		return out.String(), out.Len() <= formats.NumericDisplayBytes
 	}
-	return whole + fraction, true
+
+	wholeLen := len(d) - decimals
+	commas := 0
+	if grouping && wholeLen > 3 {
+		commas = (wholeLen - 1) / 3
+	}
+	dotLen := 0
+	if decimals > 0 {
+		dotLen = 1
+	}
+	numLen := wholeLen + commas + dotLen + decimals
+	totalOut := len(prefix) + numLen + len(suffix)
+	if totalOut > formats.NumericDisplayBytes {
+		return "", false
+	}
+
+	var outBuf [160]byte
+	var out []byte
+	if totalOut <= len(outBuf) {
+		out = outBuf[:totalOut]
+	} else {
+		out = make([]byte, totalOut)
+	}
+	pos := copy(out, prefix)
+	if commas > 0 {
+		firstGroup := wholeLen % 3
+		if firstGroup == 0 {
+			firstGroup = 3
+		}
+		pos += copy(out[pos:], d[:firstGroup])
+		for i := firstGroup; i < wholeLen; i += 3 {
+			out[pos] = ','
+			out[pos+1] = d[i]
+			out[pos+2] = d[i+1]
+			out[pos+3] = d[i+2]
+			pos += 4
+		}
+	} else {
+		pos += copy(out[pos:], d[:wholeLen])
+	}
+	if decimals > 0 {
+		out[pos] = '.'
+		pos++
+		pos += copy(out[pos:], d[wholeLen:])
+	}
+	copy(out[pos:], suffix)
+	return string(out), true
 }

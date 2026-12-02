@@ -161,7 +161,7 @@ export interface SheetControllerPanels {
   };
   readonly autoFilterUI?: AutoFilterDropdown | null;
   readonly readingMode?: ReadingMode | null;
-  readonly pictures?: Pictures | null;
+  readonly pictures?: Pick<Pictures, 'reset' | 'load' | 'schedule'> | null;
 }
 
 /** @httpResponse RecoveredTaskStart */
@@ -226,9 +226,24 @@ export interface SheetControllerDeps extends ConditionalStatsDeps {
   readonly panels: SheetControllerPanels;
 }
 
-const delay = (ms: number): Promise<void> =>
+const INDEX_POLL_BACKOFF_MS: readonly number[] = [15, 25, 40, 80, 150];
+const LONG_POLL_THRESHOLD_MS = 50;
+
+const delay = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
-    setTimeout(resolve, ms);
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 
 export function searchKey(mode: string, scope: string, query: string, sheet: string): string {
@@ -366,20 +381,31 @@ export class SheetController {
     jobID: string,
     epoch: number,
     activity: ActivityHandle | null | undefined,
+    signal?: AbortSignal,
   ): Promise<IndexStatusResponse | null> {
     const { S, api, getWorkbookIO } = this.d;
-    while (epoch === S.sheetEpoch) {
-      await delay(320);
+    const wait = this.d.delay ?? ((ms: number) => delay(ms, signal));
+    let attempt = 0;
+    while (epoch === S.sheetEpoch && !signal?.aborted) {
+      const started = performance.now();
       const progress = await api(
-        `/api/index/status?id=${encodeURIComponent(jobID)}`,
-        undefined,
+        `/api/index/status?id=${encodeURIComponent(jobID)}&wait=1`,
+        signal ? { signal } : undefined,
         decodeIndexStatusResponse,
       );
-      if (epoch !== S.sheetEpoch) return null;
+      if (epoch !== S.sheetEpoch || signal?.aborted) return null;
       getWorkbookIO().reportIndexProgress(activity, progress);
       if (progress.status === 'error') throw new Error(progress.error || localize('ui.sheetController.indexCreationFailed'));
       if (progress.status === 'cancelled') throw new Error(localize('ui.sheetController.indexTaskCancelled'));
       if (progress.status === 'done') return progress;
+      const elapsed = performance.now() - started;
+      if (elapsed >= LONG_POLL_THRESHOLD_MS) {
+        attempt = 0;
+      } else {
+        const ms = INDEX_POLL_BACKOFF_MS[Math.min(attempt, INDEX_POLL_BACKOFF_MS.length - 1)] ?? 150;
+        attempt++;
+        await wait(ms);
+      }
     }
     return null;
   }
@@ -567,7 +593,7 @@ export class SheetController {
           void workbookIO.cancelIndex(start.jobId);
         });
         void paintInitialPreview(name, epoch);
-        S.index = await this.pollIndex(start.jobId, epoch, activity);
+        S.index = await this.pollIndex(start.jobId, epoch, activity, opening.signal);
       }
       if (epoch !== S.sheetEpoch || !S.index) return undefined;
       S.indexJob = null;
@@ -585,13 +611,40 @@ export class SheetController {
       S.usedMaxCol = Math.max(1, S.index.maxCol ?? 1);
       S.dimension =
         S.index.usedDimension || S.index.dimension || `A1:${colName(S.usedMaxCol)}${S.usedMaxRow}`;
-      try {
-        const sizes =
-          warm?.layout ??
-          (await api(`/api/layout?sheet=${encodeURIComponent(name)}`, {
+      const layoutTask: Promise<
+        { readonly ok: true; readonly value: SheetLayoutResponse } | { readonly ok: false; readonly error: unknown }
+      > = warm
+        ? Promise.resolve({ ok: true as const, value: warm.layout })
+        : api(`/api/layout?sheet=${encodeURIComponent(name)}`, {
             signal: opening.signal,
-          }, decodeSheetLayoutResponse));
-        if (epoch !== S.sheetEpoch) return undefined;
+          }, decodeSheetLayoutResponse).then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error }),
+          );
+      const viewTask: Promise<{ readonly rows: number; readonly cols: number } | null> = warm
+        ? Promise.resolve(warm.freeze)
+        : api(`/api/view?sheet=${encodeURIComponent(name)}`, {
+            signal: opening.signal,
+          }, decodeFreezeViewResponse).then(
+            (value) => ({ rows: value.rows || 0, cols: value.cols || 0 }),
+            () => null,
+          );
+      const previousRows = panels.rowViews?.cache.get(name);
+      const rowViewsTask: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> =
+        panels.rowViews
+          ? panels.rowViews.prepare({ signal: opening.signal }).then(
+              () => ({ ok: true as const }),
+              (error: unknown) => ({ ok: false as const, error }),
+            )
+          : Promise.resolve({ ok: true as const });
+      const [layoutResult, viewResult, rowViewsResult] = await Promise.all([
+        layoutTask,
+        viewTask,
+        rowViewsTask,
+      ]);
+      if (epoch !== S.sheetEpoch || opening.signal.aborted) return undefined;
+      if (layoutResult.ok) {
+        const sizes = layoutResult.value;
         S.sheetLayout = sizes;
         mergedCells.load(sizes.sourceMerges);
         S.rowSizes = { ...(sizes.rows ?? {}) };
@@ -607,8 +660,7 @@ export class SheetController {
         S.columnOverrides = { ...(sizes.columnVisibility ?? {}) };
         applyColumnVisibility();
         setDisplayFontSelection(sizes.font && fontExists(sizes.font) ? sizes.font : '');
-      } catch (error: unknown) {
-        if (epoch !== S.sheetEpoch || opening.signal.aborted) return undefined;
+      } else {
         mergedCells.load([]);
         S.rowSizes = {};
         S.columnWidths = {};
@@ -617,21 +669,9 @@ export class SheetController {
         S.columnOverrides = {};
         applyColumnVisibility();
         setDisplayFontSelection('');
-        toast(localize('ui.sheetController.failedReadColumnLayout', { detail: errorMessage(error) }), 'error');
+        toast(localize('ui.sheetController.failedReadColumnLayout', { detail: errorMessage(layoutResult.error) }), 'error');
       }
-      try {
-        const view =
-          warm?.freeze ??
-          (await api(`/api/view?sheet=${encodeURIComponent(name)}`, {
-            signal: opening.signal,
-          }, decodeFreezeViewResponse));
-        if (epoch !== S.sheetEpoch) return undefined;
-        S.freeze = { rows: view.rows || 0, cols: view.cols || 0 };
-      } catch {
-        if (epoch !== S.sheetEpoch || opening.signal.aborted) return undefined;
-        S.freeze = { rows: 0, cols: 0 };
-      }
-      if (epoch !== S.sheetEpoch) return undefined;
+      S.freeze = viewResult ? { rows: viewResult.rows || 0, cols: viewResult.cols || 0 } : { rows: 0, cols: 0 };
       S.indexReady = true;
       this.updateAutoFilterButton();
       this.updateFreezeUI();
@@ -648,12 +688,8 @@ export class SheetController {
         S.maxCol = Math.min(sourceColLimit(), Math.max(S.maxCol, warm.maxCol));
       }
       if (panels.rowViews) {
-        const previousRows = panels.rowViews.cache.get(name);
-        try {
-          await panels.rowViews.prepare({ signal: opening.signal });
-        } catch (error: unknown) {
-          if (epoch !== S.sheetEpoch || opening.signal.aborted) return undefined;
-          if (!S.filtered || !isExpiredFilter(error)) throw error;
+        if (!rowViewsResult.ok) {
+          if (!S.filtered || !isExpiredFilter(rowViewsResult.error)) throw rowViewsResult.error;
           S.filtersBySheet.delete(name);
           S.filterTotalsBySheet.delete(name);
           S.filterId = '';
@@ -673,19 +709,12 @@ export class SheetController {
           if (epoch !== S.sheetEpoch) return undefined;
           toast(localize('ui.sheetController.previousFilterResultsHaveBecome'), 'warning');
         }
-        if (epoch !== S.sheetEpoch) return undefined;
         const preparedVisibility = this.d.S.rowVisibility;
         if (preparedVisibility) geometry.rows.setHidden(preparedVisibility.hidden);
         if (S.filtered) S.filterTotal = filteredBodyCount();
       }
       updateGeometryBase();
       updateCanvasSize();
-      panels.pictures
-        ?.load(name, epoch)
-        .then(() => panels.pictures?.schedule())
-        .catch((error: unknown) => {
-          if (epoch === S.sheetEpoch) toast(localize('ui.sheetController.imageReadingFailed', { detail: errorMessage(error) }), 'error');
-        });
       if (previousView && !targetRef) {
         setVirtualScrollTop(previousView.top);
         grid.scrollLeft = previousView.left;
@@ -766,6 +795,20 @@ export class SheetController {
       else frozenPanes.schedule(true);
       if (epoch !== S.sheetEpoch) return undefined;
       this.finishSheetSwitch(epoch);
+      if (panels.pictures && this.d.fileFormats.source(S.source?.format).pictureMetadata) {
+        const pictures = panels.pictures;
+        queueMicrotask(() => {
+          if (epoch !== S.sheetEpoch) return;
+          pictures
+            .load(name, epoch)
+            .then(() => pictures.schedule())
+            .catch((error: unknown) => {
+              if (epoch === S.sheetEpoch) {
+                toast(localize('ui.sheetController.imageReadingFailed', { detail: errorMessage(error) }), 'error');
+              }
+            });
+        });
+      }
       if (S.showStyles && (!warm?.conditionalStatsReady || !warm.hasConditionalData)) {
         void this.conditional.startConditionalStats(name, epoch, {
           refreshOnReady: Boolean(S.viewportData?.data.conditionalStatsPending),

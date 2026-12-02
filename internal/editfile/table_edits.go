@@ -105,7 +105,7 @@ func (l Layout) prepareChanges(ctx context.Context, f *workbook.EditSourceFile, 
 		// Non-empty source cells already have a verified XF in the immutable
 		// calculation index. Only missing or styled empty anchors need XML.
 		if l.index != nil {
-			anchors = slices.DeleteFunc(anchors, func(a editdoc.Address) bool { _, ok := l.index.cells[a]; return ok })
+			anchors = slices.DeleteFunc(anchors, func(a editdoc.Address) bool { return l.index.hasCell(a) })
 		}
 	}
 	batch, err := l.ReadBatch(ctx, f, addresses, doc.RuleChanges(), anchors...)

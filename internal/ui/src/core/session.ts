@@ -156,7 +156,7 @@ export function createBrowserSession(timers: SessionTimers = DEFAULT_SESSION_TIM
     if (!state.channel) return Promise.resolve();
     const activeChannel = state.channel;
     return new Promise<void>((resolve) => {
-      let claimed = isNative;
+      let claimed = isNative || (!state.resumed && !isValidId(stored));
       let timer: number | undefined;
       const done = (): void => {
         if (timer !== undefined) timers.clearTimeout(timer);

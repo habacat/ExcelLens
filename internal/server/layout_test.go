@@ -142,30 +142,16 @@ func TestSourceDimensionsStaySeparateFromUserOverrides(t *testing.T) {
 func TestColumnVisibilityModeAndOverridesPersist(t *testing.T) {
 	isolateTestStorage(t)
 	file := filepath.Join(t.TempDir(), "columns.xlsx")
-	writeMultiSheetWorkbook(t, file)
+	// Include source hidden-column metadata in the source worksheet XML before indexing,
+	// independent of UI overrides.
+	writeZipArchive(t, file, map[string]string{
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="First" sheetId="1" r:id="rId1"/><sheet name="Second" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B1"/><cols><col min="2" max="4" hidden="1"/><col min="3" max="3" hidden="0"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1+1</f><v>2</v></c></row></sheetData></worksheet>`,
+		"xl/worksheets/sheet2.xml":   `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C1"/><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1+1</f><v>3</v></c><c r="C1"><f>'First'!$A$1+1</f><v>2</v></c></row></sheetData></worksheet>`,
+	})
 	app := prepareFeatureApp(t, file)
 	defer app.Close()
-	// Test XML metadata from the source sheet, independent of UI overrides.
-	wb := app.currentWorkbook()
-	meta, ok := wb.FindSheet("First")
-	if !ok {
-		t.Fatal("sheet missing")
-	}
-	idx := wb.GetCachedIndex(meta.Path)
-	if idx == nil {
-		t.Fatal("index missing")
-	}
-	original, err := os.ReadFile(idx.XMLPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modified := strings.Replace(string(original), "<sheetData>", `<cols><col min="2" max="4" hidden="1"/><col min="3" max="3" hidden="0"/></cols><sheetData>`, 1)
-	if modified == string(original) {
-		t.Skip("fixture sheet uses namespaced sheetData")
-	}
-	if err := os.WriteFile(idx.XMLPath, []byte(modified), 0600); err != nil {
-		t.Fatal(err)
-	}
 	read := func() sheetLayout {
 		var value sheetLayout
 		if err := json.Unmarshal(featureCall(t, app, "GET", "/api/layout?sheet=First", "").Body.Bytes(), &value); err != nil {

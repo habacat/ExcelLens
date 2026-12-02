@@ -5,14 +5,38 @@ import { squarifyTreemap } from './chart-layout.ts';
 import { formatAnalysisNumber } from './numbers.ts';
 import { t as localize } from '../core/i18n.ts';
 
-function annotatePositiveScope(painter: ChartPainter): void {
+function annotatePositiveScope(
+  painter: ChartPainter,
+  fullTotalWeight: number,
+  plottedTotalWeight: number,
+): void {
   const { w, h, result, plan, text } = painter;
   const { allRows, allSeries, points, values, positive, pie } = plan;
-  if (positive.length > pie.length || allRows.length > points.length) {
+  const seriesSuffix = allSeries.length > 1 ? ` ${localize('ui.charts.series')}` : '';
+  const truncatedSuffix = result?.truncated ? localize('ui.charts.categoriesHaveCaptured') : '';
+  if (positive.length > pie.length) {
+    const coverage =
+      fullTotalWeight > 0 ? Math.min(100, (plottedTotalWeight / fullTotalWeight) * 100).toFixed(1) : '0.0';
     painter.scope =
-      localize('ui.charts.plotPositiveValueCategoriesTotal', { count: pie.length, count2: allRows.length }) +
-      (allSeries.length > 1 ? ` ${localize('ui.charts.series')}` : '') +
-      (result?.truncated ? localize('ui.charts.categoriesHaveCaptured') : '');
+      localize('ui.charts.paretoScopeDenominator', {
+        plotted: pie.length,
+        positive: positive.length,
+        total: allRows.length,
+        coverage,
+      }) +
+      seriesSuffix +
+      truncatedSuffix;
+  } else if (result?.truncated) {
+    painter.scope =
+      localize('ui.charts.paretoScopeTruncatedResult', { positive: positive.length }) + seriesSuffix;
+  } else if (positive.length < allRows.length || allSeries.length > 1) {
+    painter.scope =
+      localize('ui.charts.plotPositiveValueCategoriesTotal', {
+        count: pie.length,
+        count2: allRows.length,
+      }) + seriesSuffix;
+  } else {
+    painter.scope = '';
   }
   if (
     points.some((_, i) => {
@@ -28,6 +52,10 @@ function annotatePositiveScope(painter: ChartPainter): void {
  * FineBI-style Pareto (80/20 ABC analysis) chart: descending positive bars on
  * the left axis paired with a cumulative share curve (0%-100%) on the right
  * axis and an 80% threshold guide line.
+ *
+ * Categories are sorted across all valid positive rows before applying the
+ * plotting cap, and shares always use the full valid positive sum of the
+ * current result as denominator so capped views never falsely reach 100%.
  */
 export function paintPareto(painter: ChartPainter): ChartPaintResult['status'] {
   const {
@@ -40,10 +68,11 @@ export function paintPareto(painter: ChartPainter): ChartPaintResult['status'] {
     text(w / 2, h / 2, localize('ui.charts.currentCategoryNoValidPositive'), '#a9b5be');
     return 'ok';
   }
-  const unit = data[0]?.v || 1;
+  const unit = plan.positiveUnit ?? data[0]?.v ?? 1;
   const weights = data.map((d) => d.v / unit);
-  const totalWeight = weights.reduce((s, v) => s + v, 0);
-  if (!Number.isFinite(totalWeight) || totalWeight <= 0) {
+  const plottedTotalWeight = plan.plottedPositiveWeight ?? weights.reduce((s, v) => s + v, 0);
+  const fullTotalWeight = plan.positiveTotalWeight ?? plottedTotalWeight;
+  if (!Number.isFinite(fullTotalWeight) || fullTotalWeight <= 0 || !Number.isFinite(plottedTotalWeight) || plottedTotalWeight <= 0) {
     text(w / 2, h / 2, localize('ui.charts.valueExceedsChartRangeView'), '#b16f72');
     return 'range';
   }
@@ -95,8 +124,8 @@ export function paintPareto(painter: ChartPainter): ChartPaintResult['status'] {
     const point = plan.points[entry.i];
     if (!point) continue;
     runningWeight += weight;
-    const sharePct = (weight / totalWeight) * 100;
-    const cumPct = Math.min(100, (runningWeight / totalWeight) * 100);
+    const sharePct = (weight / fullTotalWeight) * 100;
+    const cumPct = Math.min(100, (runningWeight / fullTotalWeight) * 100);
     const cx = leftEdge + (k + 0.5) * step;
     const barTop = projectWeight(weight);
     const barH = Math.max(1, pBottom - barTop);
@@ -139,12 +168,16 @@ export function paintPareto(painter: ChartPainter): ChartPaintResult['status'] {
     }
   }
 
-  annotatePositiveScope(painter);
+  annotatePositiveScope(painter, fullTotalWeight, plottedTotalWeight);
   return 'ok';
 }
 
 /**
  * FineBI-style squarified treemap for multi-category structural proportions.
+ *
+ * Categories are sorted across all valid positive rows before applying the
+ * plotting cap, and reported shares use the full valid positive sum of the
+ * current result as denominator while explicitly reporting plotted coverage.
  */
 export function paintTreemap(painter: ChartPainter): ChartPaintResult['status'] {
   const {
@@ -155,6 +188,14 @@ export function paintTreemap(painter: ChartPainter): ChartPaintResult['status'] 
   if (!data.length) {
     text(w / 2, h / 2, localize('ui.charts.currentCategoryNoValidPositive'), '#a9b5be');
     return 'ok';
+  }
+  const unit = plan.positiveUnit ?? data[0]?.v ?? 1;
+  const plottedTotalWeight =
+    plan.plottedPositiveWeight ?? data.reduce((s, d) => s + d.v / unit, 0);
+  const fullTotalWeight = plan.positiveTotalWeight ?? plottedTotalWeight;
+  if (!Number.isFinite(fullTotalWeight) || fullTotalWeight <= 0 || !Number.isFinite(plottedTotalWeight) || plottedTotalWeight <= 0) {
+    text(w / 2, h / 2, localize('ui.charts.valueExceedsChartRangeView'), '#b16f72');
+    return 'range';
   }
   const padX = 14;
   const padTop = 14;
@@ -182,7 +223,8 @@ export function paintTreemap(painter: ChartPainter): ChartPaintResult['status'] 
 
     const name = label(point);
     const valDisplay = formatAnalysisNumber(point.values[0], numberSettings);
-    const pctText = `${(box.share * 100).toFixed(1)}%`;
+    const fullShare = box.value / unit / fullTotalWeight;
+    const pctText = `${(fullShare * 100).toFixed(1)}%`;
     const tipText = `${name} · ${valDisplay} (${pctText})`;
     interactive(x, y, bw, bh, box.index, 0, tipText);
 
@@ -198,6 +240,6 @@ export function paintTreemap(painter: ChartPainter): ChartPaintResult['status'] 
     }
   });
 
-  annotatePositiveScope(painter);
+  annotatePositiveScope(painter, fullTotalWeight, plottedTotalWeight);
   return 'ok';
 }

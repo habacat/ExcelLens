@@ -50,6 +50,7 @@ func (a *App) handleIndexStart(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.RLock()
 	maintenance := a.maintenance
+	hasPrewarm := a.hasPrewarmIndexLocked(meta.Path)
 	a.mu.RUnlock()
 	if maintenance {
 		writeMessage(w, http.StatusConflict, "service.sheetHttp.localCacheBeingMaintainedTry")
@@ -60,6 +61,13 @@ func (a *App) handleIndexStart(w http.ResponseWriter, r *http.Request) {
 	ready := cachedIndex != nil
 	a.cacheMu.RUnlock()
 	if ready {
+		if hasPrewarm {
+			a.mu.Lock()
+			if a.wb == wb {
+				a.cancelSupersededPrewarmLocked(meta.Path)
+			}
+			a.mu.Unlock()
+		}
 		writeJSON(w, indexPayload(true, "", meta.Name, cachedIndex))
 		return
 	}
@@ -74,19 +82,62 @@ func (a *App) handleIndexStart(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusConflict, "service.sheetHttp.workbookSwitchedChooseNewWorksheet")
 		return
 	}
+	a.cancelSupersededPrewarmLocked(meta.Path)
 	if existingID := a.indexBySheet[meta.Path]; existingID != "" {
 		if job := a.indexJobs[existingID]; job != nil {
+			job.prewarm = false
 			job.mu.RLock()
 			active := (job.Status == "queued" || job.Status == "running") && job.ctx.Err() == nil
+			doneIdx := job.Index
+			done := job.Status == "done" && doneIdx != nil
 			job.mu.RUnlock()
 			if active {
 				a.mu.Unlock()
 				writeJSON(w, map[string]any{"ready": false, "jobId": existingID})
 				return
 			}
+			if done {
+				a.mu.Unlock()
+				writeJSON(w, indexPayload(true, "", meta.Name, doneIdx))
+				return
+			}
 		}
 		delete(a.indexBySheet, meta.Path)
 	}
+	job := a.createIndexJobLocked(meta)
+	a.mu.Unlock()
+	go a.runIndex(wb, meta, job)
+	writeJSON(w, map[string]any{"ready": false, "jobId": job.ID})
+}
+
+func (a *App) hasPrewarmIndexLocked(keepPath string) bool {
+	for _, job := range a.indexJobs {
+		if job.prewarm && job.Path != keepPath {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) cancelSupersededPrewarmLocked(keepPath string) {
+	for _, job := range a.indexJobs {
+		if !job.prewarm || job.Path == keepPath {
+			continue
+		}
+		job.prewarm = false
+		job.mu.RLock()
+		active := (job.Status == "queued" || job.Status == "running") && job.ctx.Err() == nil
+		job.mu.RUnlock()
+		if active {
+			job.cancel()
+			if a.indexBySheet[job.Path] == job.ID {
+				delete(a.indexBySheet, job.Path)
+			}
+		}
+	}
+}
+
+func (a *App) createIndexJobLocked(meta workbook.SheetMeta) *IndexJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &IndexJob{
 		ID: randomID(), Sheet: meta.Name, Path: meta.Path, Status: "queued",
@@ -94,9 +145,40 @@ func (a *App) handleIndexStart(w http.ResponseWriter, r *http.Request) {
 	}
 	a.indexJobs[job.ID] = job
 	a.indexBySheet[meta.Path] = job.ID
+	return job
+}
+
+// prewarmActiveSheetIndex kicks off indexing for the workbook's active sheet
+// immediately after launch OpenPath succeeds, reusing the standard index job
+// registry so the first POST /api/index/start attaches seamlessly.
+func (a *App) prewarmActiveSheetIndex(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	wb := a.currentWorkbook()
+	if wb == nil || len(wb.Sheets) == 0 {
+		return
+	}
+	tab := wb.ActiveTab
+	if tab < 0 || tab >= len(wb.Sheets) {
+		tab = 0
+	}
+	meta := wb.Sheets[tab]
+	a.cacheMu.RLock()
+	cached := wb.GetCachedIndex(meta.Path)
+	a.cacheMu.RUnlock()
+	if cached != nil || ctx.Err() != nil {
+		return
+	}
+	a.mu.Lock()
+	if ctx.Err() != nil || a.maintenance || a.wb != wb || len(a.indexJobs) > 0 {
+		a.mu.Unlock()
+		return
+	}
+	job := a.createIndexJobLocked(meta)
+	job.prewarm = true
 	a.mu.Unlock()
 	go a.runIndex(wb, meta, job)
-	writeJSON(w, map[string]any{"ready": false, "jobId": job.ID})
 }
 
 func indexPayload(ready bool, jobID, sheet string, idx *workbook.SheetIndex) map[string]any {
@@ -165,6 +247,22 @@ func (a *App) handleIndexStatus(w http.ResponseWriter, r *http.Request) {
 	if job == nil {
 		writeMessage(w, http.StatusNotFound, "service.sheetHttp.indexTaskDoesNotExist")
 		return
+	}
+	if r.URL.Query().Get("wait") == "1" && job.done != nil {
+		job.mu.RLock()
+		active := job.Status == "queued" || job.Status == "running"
+		job.mu.RUnlock()
+		if active {
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-job.done:
+				timer.Stop()
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
 	}
 	job.mu.RLock()
 	out := map[string]any{

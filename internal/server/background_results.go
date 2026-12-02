@@ -2,8 +2,8 @@ package server
 
 import (
 	"context"
-
 	"maps"
+	"path/filepath"
 	"time"
 
 	"excellens/internal/i18n"
@@ -99,6 +99,20 @@ func (s *browserSession) fileName() string {
 	}
 	if wb := s.app.currentWorkbook(); wb != nil {
 		return workbookDisplayName(wb)
+	}
+	s.app.mu.RLock()
+	launchPath := s.app.launchPath
+	launchDone := s.app.launchDone
+	s.app.mu.RUnlock()
+	if launchPath != "" {
+		return filepath.Base(launchPath)
+	}
+	if launchDone != nil {
+		select {
+		case <-launchDone:
+		default:
+			return "正在打开的工作簿"
+		}
 	}
 	s.app.archiveMu.Lock()
 	defer s.app.archiveMu.Unlock()

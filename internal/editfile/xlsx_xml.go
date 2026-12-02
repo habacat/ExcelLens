@@ -12,6 +12,7 @@ type xmlEvent struct {
 	stack    []xml.Name
 	token    xml.Token
 	from, to int
+	rawTag   []byte
 }
 
 func (e xmlEvent) local() string { return e.stack[len(e.stack)-1].Local }
@@ -76,7 +77,7 @@ func walkXMLReader(ctx context.Context, source io.Reader, skip int, visit func(x
 				continue
 			}
 		}
-		if err := visit(xmlEvent{stack, token, from + skip, int(d.InputOffset()) + skip}); err != nil {
+		if err := visit(xmlEvent{stack: stack, token: token, from: from + skip, to: int(d.InputOffset()) + skip}); err != nil {
 			return err
 		}
 		if _, ok := token.(xml.EndElement); ok {

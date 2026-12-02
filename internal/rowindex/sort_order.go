@@ -5,8 +5,11 @@ import (
 	"errors"
 	"math"
 	"math/big"
-	"sort"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -16,10 +19,11 @@ import (
 type SortKey = sourceview.SortKey
 
 type SortValue struct {
-	Text     string
-	Folded   string
-	Number   float64
-	IsNumber bool
+	Text      string
+	Folded    string
+	Number    float64
+	IsNumber  bool
+	IsPercent bool
 }
 
 // A narrow row record indexes a tightly-packed, contiguous comparison-key
@@ -64,41 +68,95 @@ func ExactNumericRat(value string) (*big.Rat, bool) {
 	return r, true
 }
 
-func CompareSortNumeric(a, b string, af, bf float64) int {
-	// Percent scaling can introduce a second floating-point rounding. Resolve
-	// close scaled values exactly as well as ordinary float ties.
-	percent := strings.HasSuffix(strings.TrimSpace(a), "%") || strings.HasSuffix(strings.TrimSpace(b), "%")
-	magnitude := math.Max(math.Abs(af), math.Abs(bf))
-	closeScaled := percent && math.Abs(af-bf) <= 8*(math.Nextafter(magnitude, math.Inf(1))-magnitude)
-	if af < bf && !closeScaled {
-		return -1
+var sortRatHundred = big.NewRat(100, 1)
+
+func hasPercentSuffix(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
 	}
-	if af > bf && !closeScaled {
-		return 1
+	last := s[n-1]
+	if last == '%' {
+		return true
 	}
+	if last > ' ' && last < 0x80 {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimSpace(s), "%")
+}
+
+func compareSortNumericTie(a, b string, pa, pb bool) int {
 	if a == b {
 		return 0
 	}
 	ar, aok := ExactNumericRat(a)
 	br, bok := ExactNumericRat(b)
 	if aok && bok {
-		if strings.HasSuffix(strings.TrimSpace(a), "%") {
-			ar.Quo(ar, big.NewRat(100, 1))
+		if pa {
+			ar.Quo(ar, sortRatHundred)
 		}
-		if strings.HasSuffix(strings.TrimSpace(b), "%") {
-			br.Quo(br, big.NewRat(100, 1))
+		if pb {
+			br.Quo(br, sortRatHundred)
 		}
 		return ar.Cmp(br)
 	}
 	return 0
 }
 
-// The same comparator is used for resident chunks, run validation and merge
-// heads. Categories stay in place when descending: blanks last, numbers before
-// text, then the chosen direction within a category. Source order breaks ties.
-func compareSortRecords(a, b sortRecord, keys []SortKey) int {
+func CompareSortNumeric(a, b string, af, bf float64) int {
+	pa, pb := hasPercentSuffix(a), hasPercentSuffix(b)
+	if !pa && !pb {
+		if af < bf {
+			return -1
+		}
+		if af > bf {
+			return 1
+		}
+		return compareSortNumericTie(a, b, false, false)
+	}
+	// Percent scaling can introduce a second floating-point rounding. Resolve
+	// close scaled values exactly as well as ordinary float ties.
+	magnitude := math.Max(math.Abs(af), math.Abs(bf))
+	closeScaled := math.Abs(af-bf) <= 8*(math.Nextafter(magnitude, math.Inf(1))-magnitude)
+	if af < bf && !closeScaled {
+		return -1
+	}
+	if af > bf && !closeScaled {
+		return 1
+	}
+	return compareSortNumericTie(a, b, pa, pb)
+}
+
+// CompareSortNumericValues compares two numeric SortValues without reading
+// their backing strings on the hot path when neither value carries a percent
+// suffix and float64 values differ.
+func CompareSortNumericValues(a, b SortValue) int {
+	if !a.IsPercent && !b.IsPercent {
+		if a.Number < b.Number {
+			return -1
+		}
+		if a.Number > b.Number {
+			return 1
+		}
+		return compareSortNumericTie(a.Text, b.Text, hasPercentSuffix(a.Text), hasPercentSuffix(b.Text))
+	}
+	magnitude := math.Max(math.Abs(a.Number), math.Abs(b.Number))
+	closeScaled := math.Abs(a.Number-b.Number) <= 8*(math.Nextafter(magnitude, math.Inf(1))-magnitude)
+	if a.Number < b.Number && !closeScaled {
+		return -1
+	}
+	if a.Number > b.Number && !closeScaled {
+		return 1
+	}
+	return compareSortNumericTie(a.Text, b.Text, a.IsPercent || hasPercentSuffix(a.Text), b.IsPercent || hasPercentSuffix(b.Text))
+}
+
+// CompareSortValues compares two multi-key SortValue slices according to keys.
+// Categories stay in place when descending: blanks last, numbers before text,
+// then the chosen direction within a category. Full ties return 0.
+func CompareSortValues(a, b []SortValue, keys []SortKey) int {
 	for k, key := range keys {
-		x, y := a.values[k], b.values[k]
+		x, y := a[k], b[k]
 		if x.Text == "" || y.Text == "" {
 			if x.Text != y.Text {
 				if x.Text == "" {
@@ -116,7 +174,7 @@ func compareSortRecords(a, b sortRecord, keys []SortKey) int {
 		}
 		var cmp int
 		if x.IsNumber {
-			cmp = CompareSortNumeric(x.Text, y.Text, x.Number, y.Number)
+			cmp = CompareSortNumericValues(x, y)
 		} else if key.Mode == "natural" {
 			cmp = CompareNaturalText(x.Folded, y.Folded)
 		} else {
@@ -128,6 +186,16 @@ func compareSortRecords(a, b sortRecord, keys []SortKey) int {
 		if cmp != 0 {
 			return cmp
 		}
+	}
+	return 0
+}
+
+// The same comparator is used for resident chunks, run validation and merge
+// heads. Categories stay in place when descending: blanks last, numbers before
+// text, then the chosen direction within a category. Source order breaks ties.
+func compareSortRecords(a, b sortRecord, keys []SortKey) int {
+	if cmp := CompareSortValues(a.values, b.values, keys); cmp != 0 {
+		return cmp
 	}
 	if a.index < b.index {
 		return -1
@@ -311,8 +379,15 @@ func (s *RowSorter) Add(ctx context.Context, position int, values []SortValue) e
 			return errors.New("排序比较键超过内存预算")
 		}
 	}
-	s.items = append(s.items, sortItem{index: position, offset: len(s.values)})
+	base := len(s.values)
+	s.items = append(s.items, sortItem{index: position, offset: base})
 	s.values = append(s.values, values...)
+	for k := range values {
+		v := &s.values[base+k]
+		if v.IsNumber && !v.IsPercent && hasPercentSuffix(v.Text) {
+			v.IsPercent = true
+		}
+	}
 	s.stringBytes += stringsSize
 	s.last = position
 	s.count++
@@ -321,26 +396,382 @@ func (s *RowSorter) Add(ctx context.Context, position int, values []SortValue) e
 
 type sortCancelled struct{ err error }
 
+const (
+	parallelSortMinItems  = 8192
+	parallelSortChunkMin  = 4096
+	parallelSortMaxWorker = 16
+	parallelMergeMinItems = 16384
+)
+
+// compareSingleItem fast-paths plain numeric comparisons inline inside
+// slices.SortFunc without touching heap string memory.
+func compareSingleItem(vals []SortValue, desc, natural bool, a, b sortItem) int {
+	x, y := vals[a.offset], vals[b.offset]
+	if x.IsNumber && y.IsNumber && !x.IsPercent && !y.IsPercent && x.Text != "" && y.Text != "" {
+		if x.Number < y.Number {
+			if desc {
+				return 1
+			}
+			return -1
+		}
+		if x.Number > y.Number {
+			if desc {
+				return -1
+			}
+			return 1
+		}
+	}
+	return compareSingleItemSlow(x, y, desc, natural, a.index, b.index)
+}
+
+func compareSingleItemSlow(x, y SortValue, desc, natural bool, aIdx, bIdx int) int {
+	if x.Text == "" || y.Text == "" {
+		if x.Text != y.Text {
+			if x.Text == "" {
+				return 1
+			}
+			return -1
+		}
+	} else if x.IsNumber != y.IsNumber {
+		if x.IsNumber {
+			return -1
+		}
+		return 1
+	} else {
+		var cmp int
+		if x.IsNumber {
+			cmp = CompareSortNumericValues(x, y)
+		} else if natural {
+			cmp = CompareNaturalText(x.Folded, y.Folded)
+		} else {
+			cmp = strings.Compare(x.Folded, y.Folded)
+		}
+		if desc {
+			cmp = -cmp
+		}
+		if cmp != 0 {
+			return cmp
+		}
+	}
+	if aIdx < bIdx {
+		return -1
+	}
+	if aIdx > bIdx {
+		return 1
+	}
+	return 0
+}
+
+func compareMultiItem(vals []SortValue, keys []SortKey, a, b sortItem) int {
+	for k, key := range keys {
+		x, y := vals[a.offset+k], vals[b.offset+k]
+		if x.Text == "" || y.Text == "" {
+			if x.Text != y.Text {
+				if x.Text == "" {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if x.IsNumber != y.IsNumber {
+			if x.IsNumber {
+				return -1
+			}
+			return 1
+		}
+		var cmp int
+		if x.IsNumber {
+			cmp = CompareSortNumericValues(x, y)
+		} else if key.Mode == "natural" {
+			cmp = CompareNaturalText(x.Folded, y.Folded)
+		} else {
+			cmp = strings.Compare(x.Folded, y.Folded)
+		}
+		if key.Descending {
+			cmp = -cmp
+		}
+		if cmp != 0 {
+			return cmp
+		}
+	}
+	if a.index < b.index {
+		return -1
+	}
+	if a.index > b.index {
+		return 1
+	}
+	return 0
+}
+
 func (s *RowSorter) sortChunk(ctx context.Context) (err error) {
-	// sort.Slice has no cancellation hook. Only this private sentinel is
-	// recovered; programming panics still propagate normally.
-	defer func() {
-		if failure := recover(); failure != nil {
-			if cancelled, ok := failure.(sortCancelled); ok {
-				err = cancelled.err
+	n := len(s.items)
+	if n <= 1 {
+		return ctx.Err()
+	}
+	vals := s.values
+	keys := s.keys
+	singleKey := len(keys) == 1
+	var desc0, natural0 bool
+	if singleKey {
+		desc0 = keys[0].Descending
+		natural0 = keys[0].Mode == "natural"
+	}
+
+	var cmpBase func(a, b sortItem) int
+	if singleKey {
+		cmpBase = func(a, b sortItem) int {
+			return compareSingleItem(vals, desc0, natural0, a, b)
+		}
+	} else {
+		cmpBase = func(a, b sortItem) int {
+			return compareMultiItem(vals, keys, a, b)
+		}
+	}
+
+	workers := 1
+	if n >= parallelSortMinItems {
+		if procs := runtime.GOMAXPROCS(0); procs > 1 {
+			workers = min(procs, n/parallelSortChunkMin, parallelSortMaxWorker)
+		}
+	}
+
+	if workers <= 1 {
+		// slices.SortFunc has no cancellation hook. Only this private sentinel
+		// is recovered; programming panics still propagate normally.
+		defer func() {
+			if failure := recover(); failure != nil {
+				if cancelled, ok := failure.(sortCancelled); ok {
+					err = cancelled.err
+				} else {
+					panic(failure)
+				}
+			}
+		}()
+		comparisons := 0
+		if singleKey {
+			slices.SortFunc(s.items, func(a, b sortItem) int {
+				comparisons++
+				if comparisons&4095 == 0 && ctx.Err() != nil {
+					panic(sortCancelled{ctx.Err()})
+				}
+				return compareSingleItem(vals, desc0, natural0, a, b)
+			})
+		} else {
+			slices.SortFunc(s.items, func(a, b sortItem) int {
+				comparisons++
+				if comparisons&4095 == 0 && ctx.Err() != nil {
+					panic(sortCancelled{ctx.Err()})
+				}
+				return compareMultiItem(vals, keys, a, b)
+			})
+		}
+		return ctx.Err()
+	}
+
+	// Deterministic parallel merge sort: sort W disjoint slices concurrently
+	// with slices.SortFunc, then merge bottom-up into a scratch buffer.
+	// Calls to ctx.Err() are serialized under errMu so even non-concurrent
+	// test Context doubles remain race-free while hot loops only poll an
+	// atomic flag every 4096 comparisons.
+	var (
+		cancelled atomic.Bool
+		errMu     sync.Mutex
+		cancelErr error
+		panicVal  any
+	)
+	checkCancel := func() {
+		if cancelled.Load() {
+			panic(sortCancelled{})
+		}
+		errMu.Lock()
+		if cancelErr != nil {
+			errMu.Unlock()
+			panic(sortCancelled{})
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			cancelErr = cerr
+			cancelled.Store(true)
+			errMu.Unlock()
+			panic(sortCancelled{})
+		}
+		errMu.Unlock()
+	}
+	runGuarded := func(fn func()) {
+		defer func() {
+			if failure := recover(); failure != nil {
+				if _, ok := failure.(sortCancelled); ok {
+					return
+				}
+				errMu.Lock()
+				if panicVal == nil {
+					panicVal = failure
+				}
+				cancelled.Store(true)
+				errMu.Unlock()
+			}
+		}()
+		fn()
+	}
+
+	runs := make([][2]int, workers)
+	for w := 0; w < workers; w++ {
+		runs[w] = [2]int{(w * n) / workers, ((w + 1) * n) / workers}
+	}
+
+	sortSlice := func(slice []sortItem) {
+		comparisons := 0
+		if singleKey {
+			slices.SortFunc(slice, func(a, b sortItem) int {
+				comparisons++
+				if comparisons&4095 == 0 {
+					checkCancel()
+				}
+				return compareSingleItem(vals, desc0, natural0, a, b)
+			})
+		} else {
+			slices.SortFunc(slice, func(a, b sortItem) int {
+				comparisons++
+				if comparisons&4095 == 0 {
+					checkCancel()
+				}
+				return compareMultiItem(vals, keys, a, b)
+			})
+		}
+	}
+
+	var wg sync.WaitGroup
+	for w := 1; w < workers; w++ {
+		seg := s.items[runs[w][0]:runs[w][1]]
+		wg.Add(1)
+		go func(slice []sortItem) {
+			defer wg.Done()
+			runGuarded(func() { sortSlice(slice) })
+		}(seg)
+	}
+	runGuarded(func() { sortSlice(s.items[runs[0][0]:runs[0][1]]) })
+	wg.Wait()
+	if panicVal != nil {
+		panic(panicVal)
+	}
+	if cancelled.Load() {
+		return cancelErr
+	}
+
+	mergeSeq := func(a, b, dst []sortItem) {
+		i, j, k := 0, 0, 0
+		comparisons := 0
+		for i < len(a) && j < len(b) {
+			comparisons++
+			if comparisons&4095 == 0 {
+				checkCancel()
+			}
+			if cmpBase(a[i], b[j]) <= 0 {
+				dst[k] = a[i]
+				i++
 			} else {
-				panic(failure)
+				dst[k] = b[j]
+				j++
+			}
+			k++
+		}
+		k += copy(dst[k:], a[i:])
+		copy(dst[k:], b[j:])
+	}
+
+	var mergePar func(a, b, dst []sortItem, budget int)
+	mergePar = func(a, b, dst []sortItem, budget int) {
+		if len(a) == 0 {
+			copy(dst, b)
+			return
+		}
+		if len(b) == 0 {
+			copy(dst, a)
+			return
+		}
+		if budget <= 1 || len(a)+len(b) < parallelMergeMinItems {
+			mergeSeq(a, b, dst)
+			return
+		}
+		if len(a) < len(b) {
+			a, b = b, a
+		}
+		mid := len(a) / 2
+		pivot := a[mid]
+		lo, hi := 0, len(b)
+		for lo < hi {
+			m := int(uint(lo+hi) >> 1)
+			if cmpBase(b[m], pivot) < 0 {
+				lo = m + 1
+			} else {
+				hi = m
 			}
 		}
-	}()
-	comparisons := 0
-	sort.Slice(s.items, func(i, j int) bool {
-		comparisons++
-		if comparisons&4095 == 0 && ctx.Err() != nil {
-			panic(sortCancelled{ctx.Err()})
+		split := lo
+		dst[mid+split] = pivot
+		rightBudget := budget / 2
+		leftBudget := budget - rightBudget
+		var mwg sync.WaitGroup
+		mwg.Add(1)
+		go func() {
+			defer mwg.Done()
+			runGuarded(func() {
+				mergePar(a[mid+1:], b[split:], dst[mid+split+1:], rightBudget)
+			})
+		}()
+		runGuarded(func() {
+			mergePar(a[:mid], b[:split], dst[:mid+split], leftBudget)
+		})
+		mwg.Wait()
+	}
+
+	scratch := make([]sortItem, n)
+	src, dst := s.items, scratch
+	for len(runs) > 1 {
+		pairs := len(runs) / 2
+		nextRuns := make([][2]int, 0, (len(runs)+1)/2)
+		if pairs == 1 && len(runs) == 2 {
+			r0, r1 := runs[0], runs[1]
+			runGuarded(func() {
+				mergePar(src[r0[0]:r0[1]], src[r1[0]:r1[1]], dst[r0[0]:r1[1]], workers)
+			})
+			nextRuns = append(nextRuns, [2]int{r0[0], r1[1]})
+		} else {
+			var mwg sync.WaitGroup
+			for p := 0; p < pairs; p++ {
+				r0, r1 := runs[p*2], runs[p*2+1]
+				nextRuns = append(nextRuns, [2]int{r0[0], r1[1]})
+				a, b, out := src[r0[0]:r0[1]], src[r1[0]:r1[1]], dst[r0[0]:r1[1]]
+				if p == 0 {
+					continue
+				}
+				mwg.Add(1)
+				go func(a, b, out []sortItem) {
+					defer mwg.Done()
+					runGuarded(func() { mergeSeq(a, b, out) })
+				}(a, b, out)
+			}
+			if len(runs)%2 == 1 {
+				last := runs[len(runs)-1]
+				copy(dst[last[0]:last[1]], src[last[0]:last[1]])
+				nextRuns = append(nextRuns, last)
+			}
+			r0, r1 := runs[0], runs[1]
+			runGuarded(func() { mergeSeq(src[r0[0]:r0[1]], src[r1[0]:r1[1]], dst[r0[0]:r1[1]]) })
+			mwg.Wait()
 		}
-		return compareSortRecords(s.chunkRecord(s.items[i]), s.chunkRecord(s.items[j]), s.keys) < 0
-	})
+		if panicVal != nil {
+			panic(panicVal)
+		}
+		if cancelled.Load() {
+			return cancelErr
+		}
+		src, dst = dst, src
+		runs = nextRuns
+	}
+	if &src[0] != &s.items[0] {
+		copy(s.items, src)
+	}
 	return ctx.Err()
 }
 

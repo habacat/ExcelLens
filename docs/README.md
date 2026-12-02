@@ -41,6 +41,8 @@
 | [releases/1.20.0.md](releases/1.20.0.md) | 前端 TypeScript 迁移与交互回归 |
 | [development/architecture.md](development/architecture.md) | 包职责、依赖规则和格式接入方式 |
 | [development/xlsb-compatibility.md](development/xlsb-compatibility.md) | BIFF12 解析、网格呈现边界及原生同源样本复现 |
+| [releases/1.23.1.md](releases/1.23.1.md) | 大表性能与正确性审计 |
+| [development/office-wps-performance-matrix.md](development/office-wps-performance-matrix.md) | 历史同机 Office、WPS 对照及测量边界 |
 | [development/reading-benchmarks.md](development/reading-benchmarks.md) | 当前版阅读用时、测试环境及复现方法 |
 | [development/ui-stability.md](development/ui-stability.md) | 长表滚动行坐标、右键菜单层级、冻结请求归属与小屏工具栏 |
 | [development/ui-design-system.md](development/ui-design-system.md) | 界面令牌、组件、功能区、文案规则和界面检查脚本 |

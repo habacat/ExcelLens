@@ -1,13 +1,44 @@
 package styles
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
+
+var (
+	epoch1904Unix      = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	epoch1899Dec31Unix = time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC).Unix()
+	epoch1899Dec30Unix = time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC).Unix()
+	epoch1900Feb28Unix = time.Date(1900, 2, 28, 0, 0, 0, 0, time.UTC).Unix()
+)
+
+var (
+	shortMonthNames   = [13]string{"", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	longMonthNames    = [13]string{"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
+	shortWeekdayNames = [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+	longWeekdayNames  = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+)
+
+type compiledDateCacheEntry struct {
+	format string
+	ops    []compiledDateOp
+}
+
+var compiledDateCache [64]atomic.Pointer[compiledDateCacheEntry]
+
+func cachedDateOps(format string) []compiledDateOp {
+	slot := hashFormatKey(0, format) & uint32(len(compiledDateCache)-1)
+	if e := compiledDateCache[slot].Load(); e != nil && e.format == format {
+		return e.ops
+	}
+	ops, _ := compileDateOps(format)
+	compiledDateCache[slot].Store(&compiledDateCacheEntry{format: format, ops: ops})
+	return ops
+}
 
 func asciiLowerByte(b byte) byte {
 	if b >= 'A' && b <= 'Z' {
@@ -55,163 +86,140 @@ func IsDateFormat(format string) bool {
 	return strings.Contains(v, "y") || strings.Contains(v, "d") || strings.Contains(v, "h") || strings.Contains(v, "s") || strings.Contains(v, "m")
 }
 
+func appendTwoDigits(dst []byte, v int) []byte {
+	return append(dst, byte('0'+v/10), byte('0'+v%10))
+}
+
+func appendFourDigits(dst []byte, v int) []byte {
+	if v >= 0 && v <= 9999 {
+		return append(dst,
+			byte('0'+v/1000),
+			byte('0'+(v/100)%10),
+			byte('0'+(v/10)%10),
+			byte('0'+v%10),
+		)
+	}
+	return strconv.AppendInt(dst, int64(v), 10)
+}
+
+func appendSmallInt(dst []byte, v int) []byte {
+	if v >= 0 && v < 10 {
+		return append(dst, byte('0'+v))
+	}
+	if v >= 10 && v < 100 {
+		return append(dst, byte('0'+v/10), byte('0'+v%10))
+	}
+	return strconv.AppendInt(dst, int64(v), 10)
+}
+
 func FormatCustomDate(serial float64, format string, date1904 bool) string {
+	return formatCompiledDate(serial, cachedDateOps(format), date1904)
+}
+
+func formatCompiledDate(serial float64, ops []compiledDateOp, date1904 bool) string {
 	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > 2958465 {
 		return strconv.FormatFloat(serial, 'f', -1, 64)
 	}
 	base := ExcelSerialTime(serial, date1904)
-	fakeLeapDay := !date1904 && serial >= 60 && serial < 61 && base.Day() == 28
-	hasDatePart := FormatHasToken(format, 'y') || FormatHasToken(format, 'd')
-	timeStart := firstFormatToken(format, 'h')
-	has12Hour := strings.Contains(strings.ToUpper(format), "AM/PM") || strings.Contains(strings.ToUpper(format), "A/P")
+	year, month, day := base.Date()
+	hour, minute, second := base.Clock()
+	fakeLeapDay := !date1904 && serial >= 60 && serial < 61 && day == 28
 	totalSeconds := int64(math.Round(serial * 86400))
-	var out strings.Builder
-	quoted := false
-	for i := 0; i < len(format); {
-		c := format[i]
-		if c == '"' {
-			quoted = !quoted
-			i++
-			continue
-		}
-		if quoted {
-			out.WriteByte(c)
-			i++
-			continue
-		}
-		if c == '\\' {
-			i++
-			if i < len(format) {
-				_, size := utf8.DecodeRuneInString(format[i:])
-				out.WriteString(format[i : i+size])
-				i += size
+
+	var buf [64]byte
+	out := buf[:0]
+	for _, op := range ops {
+		switch op.kind {
+		case dateOpLiteral:
+			out = append(out, op.literal...)
+		case dateOpElapsedH:
+			out = strconv.AppendInt(out, totalSeconds/3600, 10)
+		case dateOpElapsedHH:
+			hours := totalSeconds / 3600
+			if hours < 10 {
+				out = append(out, '0')
 			}
-			continue
-		}
-		if c == '_' || c == '*' {
-			i++
-			if i < len(format) {
-				_, size := utf8.DecodeRuneInString(format[i:])
-				i += size
+			out = strconv.AppendInt(out, hours, 10)
+		case dateOpElapsedM:
+			out = strconv.AppendInt(out, totalSeconds/60, 10)
+		case dateOpElapsedMM:
+			minutes := totalSeconds / 60
+			if minutes < 10 {
+				out = append(out, '0')
 			}
-			continue
-		}
-		if c == '[' {
-			if end := strings.IndexByte(format[i+1:], ']'); end >= 0 {
-				content := strings.ToLower(format[i+1 : i+1+end])
-				switch content {
-				case "h", "hh":
-					hours := totalSeconds / 3600
-					if content == "hh" && hours < 10 {
-						out.WriteByte('0')
-					}
-					out.WriteString(strconv.FormatInt(hours, 10))
-				case "m", "mm":
-					minutes := totalSeconds / 60
-					if content == "mm" && minutes < 10 {
-						out.WriteByte('0')
-					}
-					out.WriteString(strconv.FormatInt(minutes, 10))
-				case "s", "ss":
-					seconds := totalSeconds
-					if content == "ss" && seconds < 10 {
-						out.WriteByte('0')
-					}
-					out.WriteString(strconv.FormatInt(seconds, 10))
-				}
-				i += end + 2
-				continue
+			out = strconv.AppendInt(out, minutes, 10)
+		case dateOpElapsedS:
+			out = strconv.AppendInt(out, totalSeconds, 10)
+		case dateOpElapsedSS:
+			if totalSeconds < 10 {
+				out = append(out, '0')
 			}
-		}
-		if len(format)-i >= 5 && strings.EqualFold(format[i:i+5], "AM/PM") {
-			out.WriteString(base.Format("PM"))
-			i += 5
-			continue
-		}
-		if len(format)-i >= 3 && strings.EqualFold(format[i:i+3], "A/P") {
-			if base.Hour() < 12 {
-				if format[i] == 'a' {
-					out.WriteByte('a')
-				} else {
-					out.WriteByte('A')
-				}
+			out = strconv.AppendInt(out, totalSeconds, 10)
+		case dateOpAMPM:
+			if hour < 12 {
+				out = append(out, 'A', 'M')
 			} else {
-				if format[i+2] == 'p' {
-					out.WriteByte('p')
-				} else {
-					out.WriteByte('P')
-				}
+				out = append(out, 'P', 'M')
 			}
-			i += 3
-			continue
+		case dateOpAP:
+			if hour < 12 {
+				out = append(out, op.amByte)
+			} else {
+				out = append(out, op.pmByte)
+			}
+		case dateOpYear4:
+			out = appendFourDigits(out, year)
+		case dateOpYear2:
+			out = appendTwoDigits(out, year%100)
+		case dateOpWeekdayLong:
+			out = append(out, longWeekdayNames[base.Weekday()]...)
+		case dateOpWeekdayShort:
+			out = append(out, shortWeekdayNames[base.Weekday()]...)
+		case dateOpDay2:
+			if fakeLeapDay {
+				out = append(out, '2', '9')
+			} else {
+				out = appendTwoDigits(out, day)
+			}
+		case dateOpDay1:
+			if fakeLeapDay {
+				out = append(out, '2', '9')
+			} else {
+				out = appendSmallInt(out, day)
+			}
+		case dateOpHour12_2:
+			h := hour % 12
+			if h == 0 {
+				h = 12
+			}
+			out = appendTwoDigits(out, h)
+		case dateOpHour12_1:
+			h := hour % 12
+			if h == 0 {
+				h = 12
+			}
+			out = appendSmallInt(out, h)
+		case dateOpHour24:
+			out = appendTwoDigits(out, hour)
+		case dateOpSec2:
+			out = appendTwoDigits(out, second)
+		case dateOpSec1:
+			out = appendSmallInt(out, second)
+		case dateOpMin2:
+			out = appendTwoDigits(out, minute)
+		case dateOpMin1:
+			out = appendSmallInt(out, minute)
+		case dateOpMonthLong:
+			out = append(out, longMonthNames[month]...)
+		case dateOpMonthShort:
+			out = append(out, shortMonthNames[month]...)
+		case dateOpMonth2:
+			out = appendTwoDigits(out, int(month))
+		case dateOpMonth1:
+			out = appendSmallInt(out, int(month))
 		}
-		low := asciiLowerByte(c)
-		if low == 'y' || low == 'm' || low == 'd' || low == 'h' || low == 's' {
-			j := i + 1
-			for j < len(format) && asciiLowerByte(format[j]) == low {
-				j++
-			}
-			tokenLen := j - i
-			switch low {
-			case 'y':
-				if tokenLen >= 4 {
-					out.WriteString(base.Format("2006"))
-				} else {
-					out.WriteString(base.Format("06"))
-				}
-			case 'd':
-				if tokenLen >= 4 {
-					out.WriteString(base.Format("Monday"))
-				} else if tokenLen == 3 {
-					out.WriteString(base.Format("Mon"))
-				} else if fakeLeapDay {
-					out.WriteString("29")
-				} else if tokenLen == 2 {
-					out.WriteString(base.Format("02"))
-				} else {
-					out.WriteString(base.Format("2"))
-				}
-			case 'h':
-				if has12Hour {
-					if tokenLen >= 2 {
-						out.WriteString(base.Format("03"))
-					} else {
-						out.WriteString(base.Format("3"))
-					}
-				} else {
-					out.WriteString(base.Format("15"))
-				}
-			case 's':
-				if tokenLen >= 2 {
-					out.WriteString(base.Format("05"))
-				} else {
-					out.WriteString(base.Format("5"))
-				}
-			case 'm':
-				isMinute := (timeStart >= 0 && i > timeStart) || (!hasDatePart && (FormatHasToken(format, 'h') || FormatHasToken(format, 's')))
-				if isMinute {
-					if tokenLen >= 2 {
-						out.WriteString(base.Format("04"))
-					} else {
-						out.WriteString(base.Format("4"))
-					}
-				} else if tokenLen >= 4 {
-					out.WriteString(base.Format("January"))
-				} else if tokenLen == 3 {
-					out.WriteString(base.Format("Jan"))
-				} else if tokenLen == 2 {
-					out.WriteString(base.Format("01"))
-				} else {
-					out.WriteString(base.Format("1"))
-				}
-			}
-			i = j
-			continue
-		}
-		out.WriteByte(c)
-		i++
 	}
-	return out.String()
+	return string(out)
 }
 
 func FormatHasToken(format string, wanted byte) bool {
@@ -267,53 +275,153 @@ func FormatExcelDate(serial float64, date1904 bool, fmtID int) string {
 	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > 2958465 {
 		return strconv.FormatFloat(serial, 'f', -1, 64)
 	}
+	var buf [32]byte
+	out := buf[:0]
+	switch fmtID {
+	case 46:
+		seconds := int64(math.Round(serial * 86400))
+		out = strconv.AppendInt(out, seconds/3600, 10)
+		out = append(out, ':')
+		out = appendTwoDigits(out, int(seconds/60%60))
+		out = append(out, ':')
+		out = appendTwoDigits(out, int(seconds%60))
+		return string(out)
+	case 47:
+		tenths := int64(math.Round(serial * 864000))
+		out = appendTwoDigits(out, int(tenths/600%60))
+		out = append(out, ':')
+		out = appendTwoDigits(out, int(tenths/10%60))
+		out = append(out, '.', byte('0'+tenths%10))
+		return string(out)
+	}
 	t := ExcelSerialTime(serial, date1904)
-	fakeLeapDay := !date1904 && serial >= 60 && serial < 61 && t.Day() == 28
+	year, month, day := t.Date()
+	fakeLeapDay := !date1904 && serial >= 60 && serial < 61 && day == 28
 	switch fmtID {
 	case 15:
 		if fakeLeapDay {
-			return "29-" + t.Format("Jan-06")
+			out = append(out, '2', '9')
+		} else {
+			out = appendSmallInt(out, day)
 		}
-		return t.Format("2-Jan-06")
+		out = append(out, '-')
+		out = append(out, shortMonthNames[month]...)
+		out = append(out, '-')
+		out = appendTwoDigits(out, year%100)
+		return string(out)
 	case 16:
 		if fakeLeapDay {
-			return "29-" + t.Format("Jan")
+			out = append(out, '2', '9')
+		} else {
+			out = appendSmallInt(out, day)
 		}
-		return t.Format("2-Jan")
+		out = append(out, '-')
+		out = append(out, shortMonthNames[month]...)
+		return string(out)
 	case 17:
-		return t.Format("Jan-06")
+		out = append(out, shortMonthNames[month]...)
+		out = append(out, '-')
+		out = appendTwoDigits(out, year%100)
+		return string(out)
 	case 18:
-		return t.Format("3:04 PM")
-	case 19:
-		return t.Format("3:04:05 PM")
-	case 20:
-		return t.Format("15:04")
-	case 21:
-		return t.Format("15:04:05")
-	case 22:
-		if fakeLeapDay {
-			return "1900-02-29 " + t.Format("15:04")
+		hour, minute, _ := t.Clock()
+		h := hour % 12
+		if h == 0 {
+			h = 12
 		}
-		return t.Format("2006-01-02 15:04")
+		out = appendSmallInt(out, h)
+		out = append(out, ':')
+		out = appendTwoDigits(out, minute)
+		if hour < 12 {
+			out = append(out, ' ', 'A', 'M')
+		} else {
+			out = append(out, ' ', 'P', 'M')
+		}
+		return string(out)
+	case 19:
+		hour, minute, second := t.Clock()
+		h := hour % 12
+		if h == 0 {
+			h = 12
+		}
+		out = appendSmallInt(out, h)
+		out = append(out, ':')
+		out = appendTwoDigits(out, minute)
+		out = append(out, ':')
+		out = appendTwoDigits(out, second)
+		if hour < 12 {
+			out = append(out, ' ', 'A', 'M')
+		} else {
+			out = append(out, ' ', 'P', 'M')
+		}
+		return string(out)
+	case 20:
+		hour, minute, _ := t.Clock()
+		out = appendTwoDigits(out, hour)
+		out = append(out, ':')
+		out = appendTwoDigits(out, minute)
+		return string(out)
+	case 21:
+		hour, minute, second := t.Clock()
+		out = appendTwoDigits(out, hour)
+		out = append(out, ':')
+		out = appendTwoDigits(out, minute)
+		out = append(out, ':')
+		out = appendTwoDigits(out, second)
+		return string(out)
+	case 22:
+		hour, minute, _ := t.Clock()
+		if fakeLeapDay {
+			out = append(out, "1900-02-29 "...)
+		} else {
+			out = appendFourDigits(out, year)
+			out = append(out, '-')
+			out = appendTwoDigits(out, int(month))
+			out = append(out, '-')
+			out = appendTwoDigits(out, day)
+			out = append(out, ' ')
+		}
+		out = appendTwoDigits(out, hour)
+		out = append(out, ':')
+		out = appendTwoDigits(out, minute)
+		return string(out)
 	case 45:
-		return t.Format("04:05")
-	case 46:
-		seconds := int64(math.Round(serial * 86400))
-		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
-	case 47:
-		tenths := int64(math.Round(serial * 864000))
-		return fmt.Sprintf("%02d:%02d.%d", tenths/600%60, tenths/10%60, tenths%10)
+		_, minute, second := t.Clock()
+		out = appendTwoDigits(out, minute)
+		out = append(out, ':')
+		out = appendTwoDigits(out, second)
+		return string(out)
 	default:
 		if fakeLeapDay {
 			return "1900-02-29"
 		}
-		return t.Format("2006-01-02")
+		out = appendFourDigits(out, year)
+		out = append(out, '-')
+		out = appendTwoDigits(out, int(month))
+		out = append(out, '-')
+		out = appendTwoDigits(out, day)
+		return string(out)
 	}
 }
 
 func ExcelSerialTime(serial float64, date1904 bool) time.Time {
 	whole := int64(math.Floor(serial))
 	fraction := serial - float64(whole)
+	if whole >= -10000000 && whole <= 10000000 {
+		seconds := int64(math.Round(fraction * 86400))
+		if !date1904 && whole == 60 {
+			return time.Unix(epoch1900Feb28Unix+seconds, 0).UTC()
+		}
+		var baseUnix int64
+		if date1904 {
+			baseUnix = epoch1904Unix
+		} else if whole < 60 {
+			baseUnix = epoch1899Dec31Unix
+		} else {
+			baseUnix = epoch1899Dec30Unix
+		}
+		return time.Unix(baseUnix+whole*86400+seconds, 0).UTC()
+	}
 	var base time.Time
 	if date1904 {
 		base = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -321,9 +429,6 @@ func ExcelSerialTime(serial float64, date1904 bool) time.Time {
 		base = time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC)
 	} else {
 		base = time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
-	}
-	if !date1904 && whole == 60 {
-		return time.Date(1900, 2, 28, 0, 0, 0, 0, time.UTC).Add(time.Duration(math.Round(fraction*86400)) * time.Second)
 	}
 	t := base.AddDate(0, 0, int(whole))
 	seconds := int64(math.Round(fraction * 86400))

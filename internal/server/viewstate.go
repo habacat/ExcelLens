@@ -58,12 +58,21 @@ func nativeFrozenPane(wb *workbook.Workbook, meta workbook.SheetMeta) freezeSett
 	if idx == nil {
 		return freezeSettings{}
 	}
-	if wb.Format == "xlsb" {
-		layout, err := wb.SourceLayout(meta, idx)
-		freeze := freezeSettings{Rows: layout.FrozenRows, Cols: layout.FrozenCols}
-		if err == nil && validateFreeze(freeze) {
-			return freeze
+	if layout, err := wb.SourceLayout(meta, idx); err == nil {
+		if wb.Format == "xlsb" || layout.PaneScanned || layout.HasPane {
+			if !layout.HasPane && wb.Format != "xlsb" {
+				return freezeSettings{}
+			}
+			freeze := freezeSettings{Rows: layout.FrozenRows, Cols: layout.FrozenCols}
+			if validateFreeze(freeze) {
+				return freeze
+			}
+			return freezeSettings{}
 		}
+	} else if wb.Format == "xlsb" {
+		return freezeSettings{}
+	}
+	if wb.Format != "xlsx" && wb.Format != "xlsm" {
 		return freezeSettings{}
 	}
 	f, err := os.Open(idx.XMLPath)

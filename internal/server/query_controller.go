@@ -144,6 +144,7 @@ type IndexJob struct {
 	Error               string
 	Index               *workbook.SheetIndex
 	Started             time.Time
+	prewarm             bool // guarded by App.mu
 	cancel              context.CancelFunc
 	ctx                 context.Context
 	done                chan struct{}

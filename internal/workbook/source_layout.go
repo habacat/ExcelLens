@@ -16,7 +16,7 @@ import (
 	"excellens/internal/styles"
 )
 
-const sourceLayoutCacheVersion = 7
+const sourceLayoutCacheVersion = 9
 
 // SourceLayout is the common display contract for OOXML, BIFF and HTML.
 // User overrides are stored separately and always take precedence.
@@ -30,6 +30,9 @@ type SourceLayout struct {
 	GridLines                  *bool             `json:"gridLines,omitempty"`
 	FrozenRows                 int               `json:"frozenRows,omitempty"`
 	FrozenCols                 int               `json:"frozenCols,omitempty"`
+	HasPane                    bool              `json:"hasPane,omitempty"`
+	PaneScanned                bool              `json:"paneScanned,omitempty"`
+	ColsScanned                bool              `json:"colsScanned,omitempty"`
 	RowStates                  []SourceAxisRange `json:"rowStates,omitempty"`
 	ColStates                  []SourceAxisRange `json:"colStates,omitempty"`
 	ZeroHeight                 bool              `json:"zeroHeight,omitempty"`
@@ -91,6 +94,9 @@ func appendSourceRowSize(rows *[]SourceSizeRange, row int, size float64) {
 
 func (s SourceLayout) valid() bool {
 	if s.DefaultRowZeroSize && s.DefaultRow != 0 || s.DefaultColZeroSize && s.DefaultCol != 0 {
+		return false
+	}
+	if s.FrozenRows < 0 || s.FrozenRows > formats.ExcelRows || s.FrozenCols < 0 || s.FrozenCols > formats.ExcelColumns {
 		return false
 	}
 	if len(s.Merges) > 100000 || len(s.Rows) > 100000 || len(s.Cols) > formats.ExcelColumns || (s.DefaultRow != 0 && !validSourceSize(s.DefaultRow)) || (s.DefaultCol != 0 && !validSourceSize(s.DefaultCol)) {
@@ -167,9 +173,6 @@ func (w *Workbook) saveSourceLayout(meta SheetMeta, layout SourceLayout) {
 	name := f.Name()
 	defer os.Remove(name)
 	_, err = f.Write(raw)
-	if err == nil {
-		err = f.Sync()
-	}
 	closeErr := f.Close()
 	if err == nil && closeErr == nil {
 		_ = os.Rename(name, w.sourceLayoutPath(meta))

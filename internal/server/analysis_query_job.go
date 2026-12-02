@@ -308,11 +308,7 @@ func (a *App) runAnalysisQuery(job *analysisTask, q analysis.Query) {
 		}
 	}
 	job.mu.Unlock()
-	scan := src.scan
-	if job.RecipePlan != nil {
-		scan = recipeScanInputs(scan, job.RecipePlan.Masks)
-	}
-	result, err := analysis.Run(job.ctx, q, src.fields, scan, func(scanned int64) { job.mu.Lock(); job.Progress = scanned; job.mu.Unlock() })
+	result, err := src.runQuery(job.ctx, q, nil, false, job.RecipePlan, func(scanned int64) { job.mu.Lock(); job.Progress = scanned; job.mu.Unlock() })
 	a.finishAnalysis(job, result, err)
 }
 func (a *App) finishAnalysis(job *analysisTask, res analysis.Result, err error) {

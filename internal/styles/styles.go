@@ -18,6 +18,7 @@ import (
 type StyleInfo struct {
 	NumFmtID      int
 	SectionColors [3]string
+	compiled      *compiledFormat
 }
 
 type VisualStyle struct {
@@ -54,6 +55,10 @@ type Table struct {
 	VisualStyles       []VisualStyle
 	DifferentialStyles []DifferentialStyle
 	DifferentialNotice string
+
+	compiledByID  map[int]*compiledFormat
+	anyASCIIMask  uint32
+	compiledReady bool
 }
 
 type ColorXML struct {
@@ -434,6 +439,14 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 	}
 	out.Styles = make([]StyleInfo, len(sx.CellXfs))
 	out.VisualStyles = make([]VisualStyle, len(sx.CellXfs))
+	out.compiledByID = make(map[int]*compiledFormat, len(out.NumFmts)+4)
+	for id, code := range out.NumFmts {
+		if id == 0 {
+			continue
+		}
+		out.compiledByID[id] = compileFormat(id, code)
+	}
+	var anyMask uint32
 	for i, xf := range sx.CellXfs {
 		xf = InheritXF(xf, sx.CellStyleXfs)
 		var visual VisualStyle
@@ -490,11 +503,32 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 		if a.Rotation >= 0 && a.Rotation <= 90 {
 			visual.Rotation = a.Rotation
 		}
-		out.Styles[i] = StyleInfo{NumFmtID: xf.NumFmtID, SectionColors: SectionTextColors(xf.NumFmtID, out.NumFmts[xf.NumFmtID])}
+		compiled := out.compiledByID[xf.NumFmtID]
+		if compiled == nil {
+			if xf.NumFmtID == 0 {
+				compiled = builtinGeneral
+			} else if xf.NumFmtID > 0 && xf.NumFmtID < len(builtinCompiled) {
+				compiled = builtinCompiled[xf.NumFmtID]
+			} else {
+				compiled = compileFormat(xf.NumFmtID, "")
+			}
+			out.compiledByID[xf.NumFmtID] = compiled
+		}
+		anyMask |= compiled.asciiMask
+		out.Styles[i] = StyleInfo{
+			NumFmtID:      xf.NumFmtID,
+			SectionColors: SectionTextColors(xf.NumFmtID, out.NumFmts[xf.NumFmtID]),
+			compiled:      compiled,
+		}
 		visual.NumFmtID = xf.NumFmtID
 		visual.ShortDate = GridShortDate(xf.NumFmtID, out.NumFmts)
 		out.VisualStyles[i] = visual
 	}
+	if len(out.Styles) == 0 {
+		anyMask = generalASCIIMask
+	}
+	out.anyASCIIMask = anyMask
+	out.compiledReady = true
 	return out
 }
 
@@ -546,7 +580,7 @@ func XLSXNumberLabels(file *zip.File, maxBytes int64, date1904 bool) (func(strin
 		}
 	}
 	return func(raw string, style int) string {
-		return FormatNumeric(raw, style, table.Styles, table.NumFmts, date1904)
+		return table.FormatNumeric(raw, style, date1904)
 	}, nil
 }
 

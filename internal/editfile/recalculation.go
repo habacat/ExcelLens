@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"excellens/internal/calculator"
@@ -13,10 +14,101 @@ import (
 	"excellens/internal/workbook"
 )
 
-type calcCell struct {
-	value editdoc.Value
-	cache *editdoc.Value
-	tag   sourceFormulaTag
+type calcCellKey uint64
+
+const (
+	calcKindEmpty uint8 = iota
+	calcKindBlank
+	calcKindText
+	calcKindNumber
+	calcKindBoolean
+	calcKindError
+	calcKindDate
+	calcKindFormula
+)
+
+// compactCalcCell stores a source cell value compactly (24 bytes, 1 GC pointer).
+// Sparse formula caches and formula tags live in separate maps keyed by calcCellKey.
+type compactCalcCell struct {
+	raw   string
+	style uint32 // 0 => "", n+1 => style n
+	kind  uint8
+}
+
+func makeCalcCellKey(sheetID uint16, row, col int) calcCellKey {
+	return calcCellKey(uint64(sheetID)<<36 | uint64(row)<<15 | uint64(col))
+}
+
+func encodeCalcKind(kind string) uint8 {
+	switch kind {
+	case "blank":
+		return calcKindBlank
+	case "text":
+		return calcKindText
+	case "number":
+		return calcKindNumber
+	case "boolean":
+		return calcKindBoolean
+	case "error":
+		return calcKindError
+	case "date":
+		return calcKindDate
+	case "formula":
+		return calcKindFormula
+	default:
+		return calcKindEmpty
+	}
+}
+
+func decodeCalcKind(k uint8) string {
+	switch k {
+	case calcKindBlank:
+		return "blank"
+	case calcKindText:
+		return "text"
+	case calcKindNumber:
+		return "number"
+	case calcKindBoolean:
+		return "boolean"
+	case calcKindError:
+		return "error"
+	case calcKindDate:
+		return "date"
+	case calcKindFormula:
+		return "formula"
+	default:
+		return ""
+	}
+}
+
+func encodeCalcStyle(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return uint32(n + 1)
+}
+
+func decodeCalcStyle(v uint32) string {
+	if v == 0 {
+		return ""
+	}
+	idx := int(v - 1)
+	if idx < len(smallStyleStrings) {
+		return smallStyleStrings[idx]
+	}
+	return strconv.Itoa(idx)
+}
+
+func (c compactCalcCell) toValue() editdoc.Value {
+	return editdoc.Value{
+		Kind:  decodeCalcKind(c.kind),
+		Raw:   c.raw,
+		Style: decodeCalcStyle(c.style),
+	}
 }
 
 type calcColumn struct {
@@ -77,8 +169,11 @@ func (d calcDependencies) add(a editdoc.Address, r calculator.WorksheetReference
 // source. It holds sparse values, translated formulas and their reverse edges.
 type CalculationBook struct {
 	source           xlsxPackage
-	cells            map[editdoc.Address]calcCell
-	columns          map[calcColumn][]int
+	sheetIDs         map[string]uint16
+	cells            map[calcCellKey]compactCalcCell
+	caches           map[calcCellKey]editdoc.Value
+	tags             map[calcCellKey]sourceFormulaTag
+	columns          map[calcColumn][]int32
 	formulas         map[editdoc.Address]calculator.WorksheetFormula
 	missing          []editdoc.Address
 	unbound          []editdoc.Address
@@ -91,6 +186,101 @@ type CalculationBook struct {
 	filtered         map[string][]cellRect
 	date1904         bool
 	pivotDateFormats map[string]workbook.CalendarNumberFormat
+}
+
+func (b *CalculationBook) ensureSheetID(name string) uint16 {
+	if b.sheetIDs == nil {
+		b.sheetIDs = make(map[string]uint16)
+	}
+	if id, ok := b.sheetIDs[name]; ok {
+		return id
+	}
+	id := uint16(len(b.sheetIDs))
+	b.sheetIDs[name] = id
+	return id
+}
+
+func (b *CalculationBook) cellKey(a editdoc.Address) (calcCellKey, bool) {
+	if b == nil || b.sheetIDs == nil || a.Row < 0 || a.Row > formats.ExcelRows || a.Col < 0 || a.Col > formats.ExcelColumns {
+		return 0, false
+	}
+	sid, ok := b.sheetIDs[a.Sheet]
+	if !ok {
+		return 0, false
+	}
+	return makeCalcCellKey(sid, a.Row, a.Col), true
+}
+
+func (b *CalculationBook) setCell(a editdoc.Address, value editdoc.Value, cache *editdoc.Value, tag sourceFormulaTag) {
+	if b.cells == nil {
+		b.cells = make(map[calcCellKey]compactCalcCell)
+	}
+	sid := b.ensureSheetID(a.Sheet)
+	k := makeCalcCellKey(sid, a.Row, a.Col)
+	b.cells[k] = compactCalcCell{
+		raw:   value.Raw,
+		style: encodeCalcStyle(value.Style),
+		kind:  encodeCalcKind(value.Kind),
+	}
+	if cache != nil {
+		if b.caches == nil {
+			b.caches = make(map[calcCellKey]editdoc.Value)
+		}
+		b.caches[k] = *cache
+	}
+	if tag.kind != "" {
+		if b.tags == nil {
+			b.tags = make(map[calcCellKey]sourceFormulaTag)
+		}
+		b.tags[k] = tag
+	}
+}
+
+func (b *CalculationBook) hasCell(a editdoc.Address) bool {
+	k, ok := b.cellKey(a)
+	if !ok {
+		return false
+	}
+	_, exists := b.cells[k]
+	return exists
+}
+
+func (b *CalculationBook) cellValue(a editdoc.Address) (editdoc.Value, bool) {
+	k, ok := b.cellKey(a)
+	if !ok {
+		return editdoc.Value{}, false
+	}
+	c, exists := b.cells[k]
+	if !exists {
+		return editdoc.Value{}, false
+	}
+	return c.toValue(), true
+}
+
+func (b *CalculationBook) cellCache(a editdoc.Address) *editdoc.Value {
+	if b == nil || len(b.caches) == 0 {
+		return nil
+	}
+	k, ok := b.cellKey(a)
+	if !ok {
+		return nil
+	}
+	v, exists := b.caches[k]
+	if !exists {
+		return nil
+	}
+	return &v
+}
+
+func (b *CalculationBook) cellTag(a editdoc.Address) sourceFormulaTag {
+	if b == nil || len(b.tags) == 0 {
+		return sourceFormulaTag{}
+	}
+	k, ok := b.cellKey(a)
+	if !ok {
+		return sourceFormulaTag{}
+	}
+	return b.tags[k]
 }
 
 var ErrCalcCapacity = errors.New("工作簿超过即时重算容量")
@@ -148,8 +338,10 @@ func (p *xlsxPackage) buildCalculationBook(ctx context.Context) (*CalculationBoo
 		return nil, ErrCalcSettings
 	}
 	b := &CalculationBook{
-		source: xlsxPackage{layout: layout, names: p.names},
-		cells:  make(map[editdoc.Address]calcCell), columns: make(map[calcColumn][]int),
+		source:   xlsxPackage{layout: layout, names: p.names},
+		sheetIDs: make(map[string]uint16, len(layout.Sheets)),
+		cells:    make(map[calcCellKey]compactCalcCell),
+		columns:  make(map[calcColumn][]int32),
 		formulas: make(map[editdoc.Address]calculator.WorksheetFormula),
 		arrays:   map[editdoc.Address]sourceFormulaTag{}, merges: map[string][]cellRect{}, barriers: map[string][]cellRect{},
 		deps: newCalcDependencies(), date1904: p.date1904, hidden: map[string]map[int]bool{}, filtered: map[string][]cellRect{},
@@ -166,10 +358,7 @@ func (p *xlsxPackage) buildCalculationBook(ctx context.Context) (*CalculationBoo
 	}
 	edges, formulaBytes := 0, 0
 	for _, sheet := range layout.Sheets {
-		data, err := p.readPart(ctx, sheet.Part)
-		if err != nil {
-			return nil, err
-		}
+		sid := b.ensureSheetID(sheet.Name)
 		b.hidden[sheet.Name] = map[int]bool{}
 		structure := worksheetStructure{hidden: b.hidden[sheet.Name], visitCell: func(row, col int, c sheetCell) error {
 			if c.value.Kind == "blank" {
@@ -178,11 +367,28 @@ func (p *xlsxPackage) buildCalculationBook(ctx context.Context) (*CalculationBoo
 			if len(b.cells) >= formats.EditCalcSourceCells {
 				return ErrCalcCapacity
 			}
-			a := editdoc.Address{Sheet: sheet.Name, Row: row, Col: col}
-			b.cells[a] = calcCell{c.value, c.cache, c.formula}
-			k := calcColumn{a.Sheet, col}
-			b.columns[k] = append(b.columns[k], row)
+			ck := makeCalcCellKey(sid, row, col)
+			b.cells[ck] = compactCalcCell{
+				raw:   c.value.Raw,
+				style: encodeCalcStyle(c.value.Style),
+				kind:  encodeCalcKind(c.value.Kind),
+			}
+			if c.cache != nil {
+				if b.caches == nil {
+					b.caches = make(map[calcCellKey]editdoc.Value)
+				}
+				b.caches[ck] = *c.cache
+			}
+			if c.formula.kind != "" {
+				if b.tags == nil {
+					b.tags = make(map[calcCellKey]sourceFormulaTag)
+				}
+				b.tags[ck] = c.formula
+			}
+			k := calcColumn{sheet.Name, col}
+			b.columns[k] = append(b.columns[k], int32(row))
 			if c.value.Kind == "formula" {
+				a := editdoc.Address{Sheet: sheet.Name, Row: row, Col: col}
 				formulaBytes += len(c.value.Raw)
 				if formulaBytes > formats.EditCalcFormulaBytes {
 					return ErrCalcCapacity
@@ -210,14 +416,14 @@ func (p *xlsxPackage) buildCalculationBook(ctx context.Context) (*CalculationBoo
 			}
 			return nil
 		}}
-		checked, err := p.scanSheet(ctx, data, sheet, nil, nil, nil, &structure)
+		checked, err := p.scanSheetPart(ctx, sheet, nil, nil, nil, &structure, 0)
 		if err != nil {
 			if layout.Native && ctx.Err() == nil && !errors.Is(err, ErrCalcCapacity) {
 				return nil, ErrCalcSettings
 			}
 			return nil, err
 		}
-		if !layout.Native && checked != sheet {
+		if !layout.Native && !sameSheetShape(checked, sheet, layout.ArraysReady) {
 			return nil, ErrBinding
 		}
 		b.merges[sheet.Name] = structure.merges
@@ -436,8 +642,7 @@ func (b *CalculationBook) calculatePass(ctx context.Context, patches map[editdoc
 			continue
 		}
 		roots = append(roots, a)
-		_, exists := b.cells[a]
-		if !exists {
+		if !b.hasCell(a) {
 			k := calcColumn{a.Sheet, a.Col}
 			s.added[k] = append(s.added[k], a.Row)
 		}

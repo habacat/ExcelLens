@@ -414,7 +414,11 @@ func xlsbErrorValue(code byte) string {
 }
 
 func xlsbNumber(value float64) string {
-	return strconv.FormatFloat(value, 'f', -1, 64)
+	if value >= -9007199254740992 && value <= 9007199254740992 && math.Trunc(value) == value && (value != 0 || !math.Signbit(value)) {
+		return strconv.FormatInt(int64(value), 10)
+	}
+	var buf [64]byte
+	return string(strconv.AppendFloat(buf[:0], value, 'f', -1, 64))
 }
 
 func (w *Workbook) resolveXLSBNames() {

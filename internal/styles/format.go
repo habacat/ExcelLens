@@ -14,11 +14,20 @@ import (
 // entirely or reference a missing XF. A missing style must not leak "-0".
 // Raw cache bytes are retained in CellData.Raw for lossless audit inspection.
 func FormatNumeric(raw string, style int, table []StyleInfo, numFmts map[int]string, date1904 bool) string {
-	id := 0
-	if style >= 0 && style < len(table) {
-		id = table[style].NumFmtID
+	if raw == "" {
+		return raw
 	}
-	return FormatNumericID(raw, id, numFmts, date1904)
+	if style < 0 || style >= len(table) {
+		return formatGeneralRaw(raw)
+	}
+	si := &table[style]
+	if si.NumFmtID == 0 {
+		return formatGeneralRaw(raw)
+	}
+	if c := si.compiled; c != nil && c.id == si.NumFmtID {
+		return c.formatNumeric(raw, date1904)
+	}
+	return FormatNumericID(raw, si.NumFmtID, numFmts, date1904)
 }
 
 // FormatNumericID also serves newly entered formulas whose built-in number
@@ -32,83 +41,49 @@ func FormatNumericID(raw string, fmtID int, numFmts map[int]string, date1904 boo
 	// including long identifiers; the only normalization needed is an exact
 	// signed/decimal zero. Avoid converting every ordinary number to float64.
 	if fmtID == 0 {
-		if IsDecimalZero(raw) {
-			if v, err := strconv.ParseFloat(raw, 64); err == nil && v == 0 {
-				return "0"
-			}
-		}
-		return raw
+		return formatGeneralRaw(raw)
 	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return raw
+	var format string
+	if len(numFmts) > 0 {
+		format = numFmts[fmtID]
 	}
-	// Only normalize an *exact decimal zero*, never a nonzero value which
-	// underflowed float64 or merely rounds to zero at a format's precision.
-	if v == 0 {
-		if !IsDecimalZero(raw) {
-			// A decimal smaller than float64's minimum magnitude must not be
-			// turned into a fabricated zero during number formatting.
-			return raw
-		}
-		v = 0
-		raw = "0"
-	}
-	format := numFmts[fmtID]
-	if display, ok := FormatDecimalDisplay(raw, format, fmtID); ok {
-		return display
-	}
-	// An explicit or source-localized format overrides the built-in fallback.
-	if format != "" {
-		return FormatCustomNumber(v, format, date1904)
-	}
-	switch fmtID {
-	case 0:
-		return raw
-	case 1:
-		return strconv.FormatFloat(v, 'f', 0, 64)
-	case 2:
-		return strconv.FormatFloat(v, 'f', 2, 64)
-	case 3:
-		return CommaNumber(v, 0)
-	case 4:
-		return CommaNumber(v, 2)
-	case 5, 6:
-		return FormatCustomNumber(v, `$#,##0;($#,##0)`, date1904)
-	case 7, 8:
-		return FormatCustomNumber(v, `$#,##0.00;($#,##0.00)`, date1904)
-	case 9:
-		return strconv.FormatFloat(v*100, 'f', 0, 64) + "%"
-	case 10:
-		return strconv.FormatFloat(v*100, 'f', 2, 64) + "%"
-	case 11, 48:
-		return strconv.FormatFloat(v, 'E', 2, 64)
-	case 14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47:
-		return FormatExcelDate(v, date1904, fmtID)
-	case 37, 38:
-		return FormatAccounting(v, 0, true)
-	case 39, 40:
-		return FormatAccounting(v, 2, true)
-	case 41, 42:
-		return FormatAccounting(v, 0, true)
-	case 43, 44:
-		return FormatAccounting(v, 2, true)
-	}
-	if format == "" {
-		return raw
-	}
-	return FormatCustomNumber(v, format, date1904)
+	return resolveCompiledFormat(fmtID, format).formatNumeric(raw, date1904)
 }
 
 // IsDecimalZero tests the literal OOXML mantissa rather than the float64
 // result. For example, -1e-999 is mathematically nonzero even when parsing
 // it to float64 would underflow; it must never be silently changed to zero.
 func IsDecimalZero(raw string) bool {
-	mantissa := strings.TrimSpace(raw)
-	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
-		mantissa = mantissa[:i]
+	n := len(raw)
+	if n == 0 {
+		return false
 	}
-	mantissa = strings.TrimPrefix(strings.TrimPrefix(mantissa, "+"), "-")
+	c0 := raw[0]
+	if c0 >= '1' && c0 <= '9' {
+		return false
+	}
+	if (c0 == '-' || c0 == '+') && n > 1 && raw[1] >= '1' && raw[1] <= '9' {
+		return false
+	}
+	if n == 1 {
+		return c0 == '0'
+	}
+	mantissa := raw
+	if c0 <= ' ' || raw[n-1] <= ' ' || c0 >= 0x80 || raw[n-1] >= 0x80 {
+		mantissa = strings.TrimSpace(raw)
+	}
+	for i := 0; i < len(mantissa); i++ {
+		if mantissa[i] == 'e' || mantissa[i] == 'E' {
+			mantissa = mantissa[:i]
+			break
+		}
+	}
+	if len(mantissa) > 0 && mantissa[0] == '+' {
+		mantissa = mantissa[1:]
+	}
+	if len(mantissa) > 0 && mantissa[0] == '-' {
+		mantissa = mantissa[1:]
+	}
 	if mantissa == "" {
 		return false
 	}
@@ -126,74 +101,10 @@ func IsDecimalZero(raw string) bool {
 }
 
 func FormatCustomNumber(v float64, format string, date1904 bool) string {
-	if strings.EqualFold(strings.TrimSpace(format), "General") {
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	}
-	sections := SplitFormatSections(format)
-	section := numericFormatSection(sections, v < 0, v == 0)
-	if section == "" {
+	if format == "" {
 		return ""
 	}
-	if IsDateFormat(section) {
-		return FormatCustomDate(v, section, date1904)
-	}
-	clean, first, last, parens := cleanNumberFormat(section)
-	if clean == "" {
-		return ""
-	}
-	if v == 0 && len(sections) >= 3 {
-		// Excel's accounting zero sections commonly contain a literal dash
-		// followed by '?' alignment placeholders, e.g. _(* "-"??_).
-		// Those '?' placeholders reserve digit space; they are NOT zeros.
-		// Treating them as mandatory digits produces the infamous "-0".
-		if dash, ok := formatZeroSectionDash(section); ok {
-			return dash
-		}
-		if first < 0 {
-			return clean
-		}
-	}
-	if first < 0 {
-		return clean
-	}
-	prefix, suffix := clean[:first], clean[last+1:]
-	spec := clean[first : last+1]
-	percent := strings.Contains(spec, "%") || strings.Contains(suffix, "%")
-	spec = strings.ReplaceAll(spec, "%", "")
-	suffix = strings.ReplaceAll(suffix, "%", "")
-	negative := v < 0
-	abs := math.Abs(v)
-	if percent {
-		abs *= 100
-	}
-	if strings.Contains(strings.ToUpper(spec), "E+") || strings.Contains(strings.ToUpper(spec), "E-") {
-		dec := decimalPlaces(spec)
-		return strconv.FormatFloat(v, 'E', dec, 64)
-	}
-	dec := decimalPlaces(spec)
-	if dec > 10 {
-		dec = 10
-	}
-	var number string
-	if hasGrouping(spec) {
-		number = CommaNumber(abs, dec)
-	} else {
-		number = strconv.FormatFloat(abs, 'f', dec, 64)
-	}
-	if percent {
-		number += "%"
-	}
-	number = prefix + number + suffix
-	if negative {
-		if parens || strings.Contains(section, "(") && strings.Contains(section, ")") {
-			if !strings.HasPrefix(number, "(") {
-				number = "(" + strings.TrimPrefix(number, "-") + ")"
-			}
-		} else if !strings.HasPrefix(number, "-") {
-			number = "-" + number
-		}
-	}
-	return number
+	return compileFormatCached(0, format).formatCustomFloat(v, date1904)
 }
 
 // formatZeroSectionDash recognizes Excel's dash-for-zero accounting section.
@@ -467,19 +378,58 @@ func FormatAccounting(v float64, decimals int, grouping bool) string {
 }
 
 func CommaNumber(v float64, decimals int) string {
-	s := strconv.FormatFloat(v, 'f', decimals, 64)
-	neg := strings.HasPrefix(s, "-")
-	s = strings.TrimPrefix(s, "-")
-	parts := strings.SplitN(s, ".", 2)
-	whole := parts[0]
-	for i := len(whole) - 3; i > 0; i -= 3 {
-		whole = whole[:i] + "," + whole[i:]
-	}
-	if len(parts) == 2 {
-		whole += "." + parts[1]
-	}
+	var rawBuf [64]byte
+	s := strconv.AppendFloat(rawBuf[:0], v, 'f', decimals, 64)
+	neg := len(s) > 0 && s[0] == '-'
 	if neg {
-		whole = "-" + whole
+		s = s[1:]
 	}
-	return whole
+	dot := len(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' {
+			dot = i
+			break
+		}
+	}
+	wholeLen := dot
+	if wholeLen <= 3 {
+		if neg {
+			var outBuf [64]byte
+			out := append(outBuf[:0], '-')
+			out = append(out, s...)
+			return string(out)
+		}
+		return string(s)
+	}
+	commas := (wholeLen - 1) / 3
+	total := len(s) + commas
+	if neg {
+		total++
+	}
+	var outBuf [80]byte
+	var out []byte
+	if total <= len(outBuf) {
+		out = outBuf[:total]
+	} else {
+		out = make([]byte, total)
+	}
+	pos := 0
+	if neg {
+		out[0] = '-'
+		pos = 1
+	}
+	firstGroup := wholeLen % 3
+	if firstGroup == 0 {
+		firstGroup = 3
+	}
+	pos += copy(out[pos:], s[:firstGroup])
+	for i := firstGroup; i < wholeLen; i += 3 {
+		out[pos] = ','
+		out[pos+1] = s[i]
+		out[pos+2] = s[i+1]
+		out[pos+3] = s[i+2]
+		pos += 4
+	}
+	copy(out[pos:], s[dot:])
+	return string(out)
 }

@@ -1,8 +1,11 @@
 package workbook
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -35,6 +38,137 @@ type DistinctValue struct {
 	Count int    `json:"count"`
 }
 
+// readRaw loads one indexed row's raw bytes from the 1 MiB read-ahead window
+// without allocating a per-row copy or decoding any cells.
+func (s *indexedStream) readRaw(row int) ([]byte, RowOffset, error) {
+	if row < 0 || row >= s.idx.RowCount() {
+		return nil, RowOffset{}, errors.New("invalid row index")
+	}
+	off := s.idx.RowAt(row)
+	xmlLimit := s.idx.XMLSize
+	if xmlLimit > 0 && off.End > xmlLimit {
+		return nil, RowOffset{}, errors.New("行缓存范围无效")
+	}
+	if off.Start < 0 || off.End <= off.Start || off.End-off.Start > maxExternalRowBytes {
+		return nil, RowOffset{}, errors.New("行缓存范围无效")
+	}
+	if len(s.block) == 0 || off.Start < s.start || off.End > s.end {
+		s.start = off.Start
+		s.end = off.End
+		limitEnd := xmlLimit
+		if limitEnd <= 0 {
+			if info, err := s.f.Stat(); err == nil && info.Size() > 0 {
+				limitEnd = info.Size()
+			} else {
+				limitEnd = off.End
+			}
+		}
+		if s.maxEnd > 0 && off.End <= s.maxEnd && s.maxEnd < limitEnd {
+			limitEnd = s.maxEnd
+		}
+		distance := off.Start - s.lastStart
+		ahead := indexedReadAhead
+		if !s.sequential && int64(len(s.block)) <= indexedRandomBlock {
+			ahead = indexedReadAhead / 8
+		}
+		switch {
+		case s.sequential && (!s.hasLast || (distance >= 0 && distance <= indexedReadAhead/8)):
+			s.end = min(limitEnd, max(off.End, off.Start+indexedReadAhead))
+		case !s.hasLast:
+			s.end = min(limitEnd, max(off.End, off.Start+indexedRandomBlock))
+		case distance >= 0 && distance <= indexedReadAhead/8:
+			s.end = min(limitEnd, max(off.End, off.Start+ahead))
+		case distance < 0 && -distance <= indexedReadAhead/8:
+			s.start = max(0, min(off.Start, off.End-ahead))
+		default:
+			s.start = off.Start / indexedRandomBlock * indexedRandomBlock
+			s.end = min(limitEnd, max(off.End, s.start+indexedRandomBlock))
+		}
+		size := int(s.end - s.start)
+		if cap(s.block) < size {
+			if s.pooled == nil && size <= int(indexedReadAhead) {
+				bp := streamBlockPool.Get().(*[]byte)
+				s.pooled = bp
+				s.block = *bp
+			}
+			if cap(s.block) < size {
+				s.block = make([]byte, size)
+			}
+		}
+		s.block = s.block[:size]
+		if _, err := s.f.ReadAt(s.block, s.start); err != nil {
+			s.block = s.block[:0]
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, RowOffset{}, err
+		}
+	}
+	s.lastStart, s.hasLast = off.Start, true
+	return s.block[off.Start-s.start : off.End-s.start], off, nil
+}
+
+// extractDenseSingleCol validates an ELNROW03 dense text row record and returns
+// the borrowed byte slice for targetCol (1-based) without heap allocations.
+// If the record is not ELNROW03 dense text, dense is false.
+func extractDenseSingleCol(data []byte, targetCol int) (raw []byte, exists, dense bool, err error) {
+	if len(data) == 0 {
+		return nil, false, false, io.ErrUnexpectedEOF
+	}
+	var count uint64
+	p := 0
+	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
+		count = denseTextRowFlag | uint64(data[0]&0x7f)
+		p = 3
+	} else if b := data[0]; b < 0x80 {
+		count = uint64(b)
+		p = 1
+	} else {
+		v, n := binary.Uvarint(data)
+		if n <= 0 {
+			return nil, false, false, errors.New("外部行缓存的整数编码损坏")
+		}
+		count = v
+		p = n
+	}
+	if count&denseTextRowFlag == 0 {
+		return nil, false, false, nil
+	}
+	cols := count &^ denseTextRowFlag
+	if cols == 0 || cols > formats.ExcelColumns {
+		return nil, false, true, errors.New("外部行缓存列数损坏")
+	}
+	for col := 1; col <= int(cols); col++ {
+		if p >= len(data) {
+			return nil, false, true, io.ErrUnexpectedEOF
+		}
+		var size uint64
+		if b := data[p]; b < 0x80 {
+			size = uint64(b)
+			p++
+		} else {
+			v, n := binary.Uvarint(data[p:])
+			if n <= 0 {
+				return nil, false, true, errors.New("外部行缓存的整数编码损坏")
+			}
+			size = v
+			p += n
+		}
+		if size > maxExternalCell || size > uint64(len(data)-p) {
+			return nil, false, true, errors.New("外部行缓存单元格长度损坏")
+		}
+		if col == targetCol && size > 0 {
+			raw = data[p : p+int(size)]
+			exists = true
+		}
+		p += int(size)
+	}
+	if p != len(data) {
+		return nil, false, true, errors.New("外部行缓存存在多余字节")
+	}
+	return raw, exists, true, nil
+}
+
 // DistinctColumnValues reads one source column per indexed row without loading
 // the workbook into RAM. A bounded result is intentional for high-cardinality
 // columns; callers MUST display Truncated instead of implying completeness.
@@ -50,7 +184,7 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 		if err != nil {
 			return nil, false, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 	}
 	var builder *cachedColumn
 	if !cached {
@@ -59,11 +193,55 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 	items := make([]DistinctValue, 0, 64)
 	indices := make(map[string]int, 64)
 	var distinctBytes int64
-	stream := indexedStream{f: f, idx: idx}
-	for i, entry := range idx.RowOffsets() {
+	isODS := idx.ODSRuns() != nil || (w.source != nil && w.source.ods != nil)
+	isExternal := isExternalRows(idx.XMLPath) && !isODS
+	stream := indexedStream{f: f, idx: idx, sequential: !isODS}
+	defer stream.release()
+	var cf columnFilter
+	cf.initFromSlice([]int{column})
+	scratch := make([]CellData, 0, 1)
+	readOpts := RowReadOptions{FormatValue: true, OmitRef: true, colFilter: &cf, cellScratch: &scratch}
+	total := idx.RowCount()
+	for i := 0; i < total; i++ {
+		entry := idx.RowAt(i)
+		if i&31 == 0 {
+			select {
+			case <-cancel:
+				return nil, false, errors.New("distinct cancelled")
+			default:
+			}
+		}
 		if entry.Number <= headerRow {
 			if builder != nil {
-				row, err := stream.read(w, i, column, column, nil, true, true)
+				if isExternal {
+					rawRow, _, err := stream.readRaw(i)
+					if err != nil {
+						return nil, false, err
+					}
+					rawBytes, exists, dense, err := extractDenseSingleCol(rawRow, column)
+					if err != nil {
+						return nil, false, err
+					}
+					if dense {
+						if exists {
+							builder = writeColumnCacheBytes(builder, i, rawBytes, 2)
+						}
+						continue
+					}
+					row, err := w.decodeExternalRow(rawRow, entry.Number, column, column, nil, readOpts)
+					if err != nil {
+						return nil, false, err
+					}
+					for _, cell := range row.Cells {
+						if cell.Col == column {
+							builder = writeColumnCache(builder, i, cell, true)
+							break
+						}
+					}
+					clear(scratch[:min(len(row.Cells), cap(scratch))])
+					continue
+				}
+				row, err := stream.readWithOptions(w, i, column, column, nil, readOpts)
 				if err != nil {
 					return nil, false, err
 				}
@@ -73,36 +251,92 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 						break
 					}
 				}
+				clear(scratch[:min(len(row.Cells), cap(scratch))])
 			}
 			continue
 		}
-		if i&31 == 0 {
-			select {
-			case <-cancel:
-				return nil, false, errors.New("distinct cancelled")
-			default:
-			}
-		}
-		value := ""
 		if cached {
-			value = views[0].valueAt(i)
-		} else {
-			row, err := stream.read(w, i, column, column, nil, true, true)
+			value := views[0].valueAt(i)
+			if pos, found := indices[value]; found {
+				items[pos].Count++
+				continue
+			}
+			if len(items) == limit || distinctBytes+int64(len(value))+64 > 32<<20 {
+				return items, true, nil
+			}
+			distinctBytes += int64(len(value)) + 64
+			indices[value] = len(items)
+			items = append(items, DistinctValue{Value: value, Count: 1})
+			continue
+		}
+		if isExternal {
+			rawRow, _, err := stream.readRaw(i)
 			if err != nil {
 				return nil, false, err
 			}
-			if len(row.Cells) > 0 {
-				for _, cell := range row.Cells {
-					if cell.Col == column {
-						value = filterValue(cell)
-						if builder != nil {
-							builder = writeColumnCache(builder, i, cell, true)
-						}
-						break
+			rawBytes, exists, dense, err := extractDenseSingleCol(rawRow, column)
+			if err != nil {
+				return nil, false, err
+			}
+			if dense {
+				if builder != nil && exists {
+					builder = writeColumnCacheBytes(builder, i, rawBytes, 2)
+				}
+				if pos, found := indices[string(rawBytes)]; found {
+					items[pos].Count++
+					continue
+				}
+				if len(items) == limit || distinctBytes+int64(len(rawBytes))+64 > 32<<20 {
+					return items, true, nil
+				}
+				value := string(rawBytes)
+				distinctBytes += int64(len(value)) + 64
+				indices[value] = len(items)
+				items = append(items, DistinctValue{Value: value, Count: 1})
+				continue
+			}
+			row, err := w.decodeExternalRow(rawRow, entry.Number, column, column, nil, readOpts)
+			if err != nil {
+				return nil, false, err
+			}
+			value := ""
+			for _, cell := range row.Cells {
+				if cell.Col == column {
+					value = filterValue(cell)
+					if builder != nil {
+						builder = writeColumnCache(builder, i, cell, true)
 					}
+					break
 				}
 			}
+			clear(scratch[:min(len(row.Cells), cap(scratch))])
+			if pos, found := indices[value]; found {
+				items[pos].Count++
+				continue
+			}
+			if len(items) == limit || distinctBytes+int64(len(value))+64 > 32<<20 {
+				return items, true, nil
+			}
+			distinctBytes += int64(len(value)) + 64
+			indices[value] = len(items)
+			items = append(items, DistinctValue{Value: value, Count: 1})
+			continue
 		}
+		row, err := stream.readWithOptions(w, i, column, column, nil, readOpts)
+		if err != nil {
+			return nil, false, err
+		}
+		value := ""
+		for _, cell := range row.Cells {
+			if cell.Col == column {
+				value = filterValue(cell)
+				if builder != nil {
+					builder = writeColumnCache(builder, i, cell, true)
+				}
+				break
+			}
+		}
+		clear(scratch[:min(len(row.Cells), cap(scratch))])
 		if pos, found := indices[value]; found {
 			items[pos].Count++
 			continue
@@ -132,12 +366,48 @@ func (w *Workbook) FilterSheet(idx *SheetIndex, rules []FilterRule, cancel <-cha
 // of the same permitted-values list for every physical worksheet row.
 type compiledFilterRule struct {
 	FilterRule
-	slot         int
-	needle       string
-	allowed      map[string]struct{}
-	allowedExact map[string]struct{} // frequent case-sensitive hit avoids folding allocation
-	numericValue float64
-	hasNumeric   bool
+	slot              int
+	needle            string
+	needleBytes       []byte
+	query             searchTextQuery
+	asciiNeedle       bool
+	needDotI          bool
+	needKelvin        bool
+	allowed           map[string]struct{}
+	allowedExact      map[string]struct{} // frequent case-sensitive hit avoids folding allocation
+	numericValue      float64
+	hasNumeric        bool
+	sharedMatch       []bool // pre-evaluated on w.Shared for XLSX value rules
+	sharedAlwaysFalse bool   // gt/gte/lt/lte always false on text SST cells
+	invalidSSTMatch   bool   // match result for "[共享字符串索引无效]"
+}
+
+func compileFilterRule(rule FilterRule, slot int) compiledFilterRule {
+	trimmed := strings.TrimSpace(rule.Value)
+	needle := strings.ToLower(trimmed)
+	q := newSearchTextQuery(needle)
+	compiled := compiledFilterRule{
+		FilterRule:  rule,
+		slot:        slot,
+		needle:      needle,
+		needleBytes: q.needleBytes,
+		query:       q,
+		asciiNeedle: q.asciiNeedle,
+		needDotI:    q.asciiNeedle && strings.IndexByte(needle, 'i') >= 0,
+		needKelvin:  q.asciiNeedle && strings.IndexByte(needle, 'k') >= 0,
+	}
+	if rule.Operator == "in" {
+		compiled.allowed = make(map[string]struct{}, len(rule.Values))
+		compiled.allowedExact = make(map[string]struct{}, len(rule.Values))
+		for _, value := range rule.Values {
+			compiled.allowedExact[value] = struct{}{}
+			compiled.allowed[filterFoldKey(value)] = struct{}{}
+		}
+	}
+	if compiled.Operator == "equals" || compiled.Operator == "notEquals" || compiled.Operator == "gt" || compiled.Operator == "gte" || compiled.Operator == "lt" || compiled.Operator == "lte" {
+		compiled.numericValue, compiled.hasNumeric = parseFilterNumber(trimmed)
+	}
+	return compiled
 }
 
 func (w *Workbook) FilterSheetWithOptions(idx *SheetIndex, rules []FilterRule, opts FilterOptions, cancel <-chan struct{}, progress func(done, total int)) ([]int, error) {
@@ -146,7 +416,7 @@ func (w *Workbook) FilterSheetWithOptions(idx *SheetIndex, rules []FilterRule, o
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	// Compatibility for existing in-process callers requesting a materialized
 	// slice. Production view/export routes retain RowOrder directly.
 	positions := make([]int, 0, rows.Len())
@@ -228,6 +498,22 @@ func validatedFilterKeys(idx *SheetIndex, rules []FilterRule, opts FilterOptions
 func (w *Workbook) FilterRowOrder(ctx context.Context, idx *SheetIndex, rules []FilterRule, opts FilterOptions, progress func(done, total int)) (*RowOrder, error) {
 	return w.filterRowOrder(ctx, idx, rules, opts, progress)
 }
+
+func hasPercentSuffixFast(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	last := s[n-1]
+	if last == '%' {
+		return true
+	}
+	if last > ' ' && last < 0x80 {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimSpace(s), "%")
+}
+
 func makeSortValue(cell CellData, mode string) sortValue {
 	value := filterValue(cell)
 	// Compare saved numeric values, not rounded currency strings or date
@@ -237,17 +523,17 @@ func makeSortValue(cell CellData, mode string) sortValue {
 	}
 	var n float64
 	var numeric bool
+	var isPercent bool
 	if mode != "text" && mode != "natural" && (mode != "" || !isTextCell(cell)) {
 		n, numeric = parseFilterNumber(value)
+		if numeric && hasPercentSuffixFast(value) {
+			n /= 100
+			isPercent = true
+		}
 	}
-	if numeric && strings.HasSuffix(strings.TrimSpace(value), "%") {
-		n /= 100
-	}
-	// Own only the key bytes: a small cached substring can otherwise retain
-	// a whole source record/dictionary in every spilled chunk.
-	key := sortValue{Text: strings.Clone(value), Number: n, IsNumber: numeric}
-	if !numeric {
-		key.Folded = strings.ToLower(key.Text)
+	key := sortValue{Text: value, Number: n, IsNumber: numeric, IsPercent: isPercent}
+	if !numeric && value != "" {
+		key.Folded = strings.ToLower(value)
 	}
 	return key
 }
@@ -267,6 +553,224 @@ func isTextCell(cell CellData) bool {
 	return false
 }
 
+func equalFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.ToLower(value) == lowerNeedle
+	}
+	if len(value) < len(lowerNeedle) {
+		return false
+	}
+	if len(value) == len(lowerNeedle) {
+		return matchFoldASCIIStr(value, lowerNeedle)
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	if (needDotI && strings.Contains(value, "\xc4\xb0")) || (needKelvin && strings.Contains(value, "\xe2\x84\xaa")) {
+		return strings.ToLower(value) == lowerNeedle
+	}
+	return false
+}
+
+func equalFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.ToLower(string(value)) == lowerStr
+	}
+	if len(value) < len(lowerNeedle) {
+		return false
+	}
+	if len(value) == len(lowerNeedle) {
+		return matchFoldASCIIBytes(value, lowerNeedle)
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	if (needDotI && bytes.Contains(value, utf8DotI)) || (needKelvin && bytes.Contains(value, utf8Kelvin)) {
+		return strings.ToLower(string(value)) == lowerStr
+	}
+	return false
+}
+
+func hasPrefixFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.HasPrefix(strings.ToLower(value), lowerNeedle)
+	}
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	if matchFoldASCIIStr(value[:n], lowerNeedle) {
+		return true
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	w := min(len(value), n*3)
+	sub := value[:w]
+	if (needDotI && strings.Contains(sub, "\xc4\xb0")) || (needKelvin && strings.Contains(sub, "\xe2\x84\xaa")) {
+		return strings.HasPrefix(strings.ToLower(value), lowerNeedle)
+	}
+	return false
+}
+
+func hasPrefixFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.HasPrefix(strings.ToLower(string(value)), lowerStr)
+	}
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	if matchFoldASCIIBytes(value[:n], lowerNeedle) {
+		return true
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	w := min(len(value), n*3)
+	sub := value[:w]
+	if (needDotI && bytes.Contains(sub, utf8DotI)) || (needKelvin && bytes.Contains(sub, utf8Kelvin)) {
+		return strings.HasPrefix(strings.ToLower(string(value)), lowerStr)
+	}
+	return false
+}
+
+func hasSuffixFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.HasSuffix(strings.ToLower(value), lowerNeedle)
+	}
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	if matchFoldASCIIStr(value[len(value)-n:], lowerNeedle) {
+		return true
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	start := max(0, len(value)-n*3)
+	sub := value[start:]
+	if (needDotI && strings.Contains(sub, "\xc4\xb0")) || (needKelvin && strings.Contains(sub, "\xe2\x84\xaa")) {
+		return strings.HasSuffix(strings.ToLower(value), lowerNeedle)
+	}
+	return false
+}
+
+func hasSuffixFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
+	if !ascii {
+		return strings.HasSuffix(strings.ToLower(string(value)), lowerStr)
+	}
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	if matchFoldASCIIBytes(value[len(value)-n:], lowerNeedle) {
+		return true
+	}
+	if !needDotI && !needKelvin {
+		return false
+	}
+	start := max(0, len(value)-n*3)
+	sub := value[start:]
+	if (needDotI && bytes.Contains(sub, utf8DotI)) || (needKelvin && bytes.Contains(sub, utf8Kelvin)) {
+		return strings.HasSuffix(strings.ToLower(string(value)), lowerStr)
+	}
+	return false
+}
+
+func matchInFoldStr(value string, allowedExact, allowed map[string]struct{}) bool {
+	if _, ok := allowedExact[value]; ok {
+		return true
+	}
+	if len(value) <= 128 {
+		var up [128]byte
+		ascii := true
+		for i := 0; i < len(value); i++ {
+			c := value[i]
+			if c >= 0x80 {
+				ascii = false
+				break
+			}
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			up[i] = c
+		}
+		if ascii {
+			_, ok := allowed[string(up[:len(value)])]
+			return ok
+		}
+	}
+	_, ok := allowed[filterFoldKey(value)]
+	return ok
+}
+
+func matchInFoldBytes(value []byte, allowedExact, allowed map[string]struct{}) bool {
+	if _, ok := allowedExact[string(value)]; ok {
+		return true
+	}
+	if len(value) <= 128 {
+		var up [128]byte
+		ascii := true
+		for i := 0; i < len(value); i++ {
+			c := value[i]
+			if c >= 0x80 {
+				ascii = false
+				break
+			}
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			up[i] = c
+		}
+		if ascii {
+			_, ok := allowed[string(up[:len(value)])]
+			return ok
+		}
+	}
+	_, ok := allowed[filterFoldKey(string(value))]
+	return ok
+}
+
+func isBlankStr(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return strings.TrimSpace(s) == ""
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			return false
+		}
+	}
+	return true
+}
+
+func isBlankBytes(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 0x80 {
+			return len(bytes.TrimSpace(b)) == 0
+		}
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			return false
+		}
+	}
+	return true
+}
+
 func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bool {
 	value := ""
 	if exists {
@@ -274,25 +778,19 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 	}
 	switch rule.Operator {
 	case "in":
-		if _, ok := rule.allowedExact[value]; ok {
-			return true
-		}
-		_, ok := rule.allowed[filterFoldKey(value)]
-		return ok
+		return matchInFoldStr(value, rule.allowedExact, rule.allowed)
 	case "blank":
-		return !exists || strings.TrimSpace(value) == ""
+		return !exists || isBlankStr(value)
 	case "notBlank":
-		return exists && strings.TrimSpace(value) != ""
-	}
-	switch rule.Operator {
+		return exists && !isBlankStr(value)
 	case "contains":
-		return strings.Contains(strings.ToLower(value), rule.needle)
+		return rule.query.contains(value)
 	case "notContains":
-		return !strings.Contains(strings.ToLower(value), rule.needle)
+		return !rule.query.contains(value)
 	case "startsWith":
-		return strings.HasPrefix(strings.ToLower(value), rule.needle)
+		return hasPrefixFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
 	case "endsWith":
-		return strings.HasSuffix(strings.ToLower(value), rule.needle)
+		return hasSuffixFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
 	case "equals", "notEquals", "gt", "gte", "lt", "lte":
 		var left float64
 		var numeric bool
@@ -304,7 +802,7 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 			if numeric {
 				equal = compareFilterNumeric(value, rule.Value, left, rule.numericValue) == 0
 			} else {
-				equal = strings.ToLower(value) == rule.needle
+				equal = equalFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
 			}
 			if rule.Operator == "equals" {
 				return equal
@@ -315,6 +813,74 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 			return false
 		}
 		cmp := compareFilterNumeric(value, rule.Value, left, rule.numericValue)
+		switch rule.Operator {
+		case "gt":
+			return cmp > 0
+		case "gte":
+			return cmp >= 0
+		case "lt":
+			return cmp < 0
+		default:
+			return cmp <= 0
+		}
+	}
+	return false
+}
+
+// matchCompiledFilterBytes evaluates a compiled filter rule directly on borrowed
+// display bytes without heap allocations for text and plain-ASCII numeric cells.
+func matchCompiledFilterBytes(raw []byte, isText, exists bool, rule compiledFilterRule) bool {
+	if !exists {
+		raw = nil
+	}
+	switch rule.Operator {
+	case "in":
+		return matchInFoldBytes(raw, rule.allowedExact, rule.allowed)
+	case "blank":
+		return !exists || isBlankBytes(raw)
+	case "notBlank":
+		return exists && !isBlankBytes(raw)
+	case "contains":
+		return rule.query.containsBytes(raw)
+	case "notContains":
+		return !rule.query.containsBytes(raw)
+	case "startsWith":
+		return hasPrefixFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+	case "endsWith":
+		return hasSuffixFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+	case "equals", "notEquals", "gt", "gte", "lt", "lte":
+		var left float64
+		var numeric bool
+		if rule.hasNumeric && !isText {
+			left, numeric = parseFilterNumberBytes(raw)
+		}
+		if rule.Operator == "equals" || rule.Operator == "notEquals" {
+			var equal bool
+			if numeric {
+				if left != rule.numericValue {
+					equal = false
+				} else {
+					equal = compareFilterNumeric(string(raw), rule.Value, left, rule.numericValue) == 0
+				}
+			} else {
+				equal = equalFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+			}
+			if rule.Operator == "equals" {
+				return equal
+			}
+			return !equal
+		}
+		if !numeric {
+			return false
+		}
+		var cmp int
+		if left < rule.numericValue {
+			cmp = -1
+		} else if left > rule.numericValue {
+			cmp = 1
+		} else {
+			cmp = compareFilterNumeric(string(raw), rule.Value, left, rule.numericValue)
+		}
 		switch rule.Operator {
 		case "gt":
 			return cmp > 0
@@ -361,17 +927,7 @@ func validFilterOperator(operator string) bool {
 }
 
 func matchFilter(cell CellData, exists bool, rule FilterRule) bool {
-	compiled := compiledFilterRule{FilterRule: rule, needle: strings.ToLower(strings.TrimSpace(rule.Value))}
-	if rule.Operator == "in" {
-		compiled.allowed = make(map[string]struct{}, len(rule.Values))
-		compiled.allowedExact = make(map[string]struct{}, len(rule.Values))
-		for _, v := range rule.Values {
-			compiled.allowedExact[v] = struct{}{}
-			compiled.allowed[filterFoldKey(v)] = struct{}{}
-		}
-	}
-	compiled.numericValue, compiled.hasNumeric = parseFilterNumber(strings.TrimSpace(rule.Value))
-	return matchCompiledFilter(cell, exists, compiled)
+	return matchCompiledFilter(cell, exists, compileFilterRule(rule, 0))
 }
 
 func filterValue(cell CellData) string {
@@ -381,26 +937,155 @@ func filterValue(cell CellData) string {
 	return cell.Raw
 }
 
+func isPlainASCIINumber(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	i := 0
+	if s[0] == '+' || s[0] == '-' {
+		i = 1
+	}
+	if i >= n {
+		return false
+	}
+	digits := 0
+	for i < n && s[i] >= '0' && s[i] <= '9' {
+		digits++
+		i++
+	}
+	if i < n && s[i] == '.' {
+		i++
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			digits++
+			i++
+		}
+	}
+	if digits == 0 {
+		return false
+	}
+	if i == n {
+		return true
+	}
+	if s[i] == 'e' || s[i] == 'E' {
+		i++
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			expDigits++
+			i++
+		}
+		return expDigits > 0 && i == n
+	}
+	return false
+}
+
+func isPlainASCIINumberBytes(b []byte) bool {
+	n := len(b)
+	if n == 0 {
+		return false
+	}
+	i := 0
+	if b[0] == '+' || b[0] == '-' {
+		i = 1
+	}
+	if i >= n {
+		return false
+	}
+	digits := 0
+	for i < n && b[i] >= '0' && b[i] <= '9' {
+		digits++
+		i++
+	}
+	if i < n && b[i] == '.' {
+		i++
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			digits++
+			i++
+		}
+	}
+	if digits == 0 {
+		return false
+	}
+	if i == n {
+		return true
+	}
+	if b[i] == 'e' || b[i] == 'E' {
+		i++
+		if i < n && (b[i] == '+' || b[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < n && b[i] >= '0' && b[i] <= '9' {
+			expDigits++
+			i++
+		}
+		return expDigits > 0 && i == n
+	}
+	return false
+}
+
 // parseFilterNumber accepts common Excel display forms (thousands separators,
 // currency suffixes, percentages and accounting-style negative numbers).
 // Percentages are compared in their displayed percentage units, so 12.5%
 // compares equal to an entered filter value of 12.5% or 12.5.
 func parseFilterNumber(value string) (float64, bool) {
-	s := strings.TrimSpace(value)
-	if s == "" {
+	start, end := 0, len(value)
+	for start < end && (value[start] == ' ' || value[start] == '\t' || value[start] == '\n' || value[start] == '\r' || value[start] == '\v' || value[start] == '\f') {
+		start++
+	}
+	for end > start && (value[end-1] == ' ' || value[end-1] == '\t' || value[end-1] == '\n' || value[end-1] == '\r' || value[end-1] == '\v' || value[end-1] == '\f') {
+		end--
+	}
+	if start >= end {
 		return 0, false
+	}
+	s := value[start:end]
+	if isPlainASCIINumber(s) {
+		n, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	}
+	hasDigit := false
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+		} else if c >= 0x80 {
+			hasNonASCII = true
+		}
+	}
+	if !hasDigit {
+		return 0, false
+	}
+	if hasNonASCII {
+		s = strings.TrimSpace(value)
+		if s == "" {
+			return 0, false
+		}
 	}
 	negative := false
 	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
 		negative = true
 		s = strings.TrimSpace(s[1 : len(s)-1])
 	}
-	s = strings.ReplaceAll(s, ",", "")
-	s = strings.ReplaceAll(s, "￥", "")
-	s = strings.ReplaceAll(s, "¥", "")
-	s = strings.ReplaceAll(s, "$", "")
-	s = strings.ReplaceAll(s, "元", "")
-	s = strings.ReplaceAll(s, "人民币", "")
+	if strings.IndexByte(s, ',') >= 0 {
+		s = strings.ReplaceAll(s, ",", "")
+	}
+	if strings.IndexByte(s, '$') >= 0 {
+		s = strings.ReplaceAll(s, "$", "")
+	}
+	if hasNonASCII {
+		s = strings.ReplaceAll(s, "￥", "")
+		s = strings.ReplaceAll(s, "¥", "")
+		s = strings.ReplaceAll(s, "元", "")
+		s = strings.ReplaceAll(s, "人民币", "")
+	}
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "%"))
 	n, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
@@ -410,4 +1095,36 @@ func parseFilterNumber(value string) (float64, bool) {
 		n = -n
 	}
 	return n, true
+}
+
+func parseFilterNumberBytes(raw []byte) (float64, bool) {
+	start, end := 0, len(raw)
+	for start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\n' || raw[start] == '\r' || raw[start] == '\v' || raw[start] == '\f') {
+		start++
+	}
+	for end > start && (raw[end-1] == ' ' || raw[end-1] == '\t' || raw[end-1] == '\n' || raw[end-1] == '\r' || raw[end-1] == '\v' || raw[end-1] == '\f') {
+		end--
+	}
+	if start >= end {
+		return 0, false
+	}
+	s := raw[start:end]
+	if isPlainASCIINumberBytes(s) {
+		n, err := strconv.ParseFloat(string(s), 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	}
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			hasDigit = true
+			break
+		}
+	}
+	if !hasDigit {
+		return 0, false
+	}
+	return parseFilterNumber(string(raw))
 }

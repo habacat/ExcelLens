@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import type { ApiRequestOptions } from '../contracts/common.ts';
 import type { AxisViewSettings } from '../contracts/analysis.ts';
 import type { SheetViewportResponse } from '../contracts/workbook.ts';
+import { createFileFormats } from '../core/formats.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import {
   makeCellData,
+  makeDefaultCapabilities,
   makeDefaultSheetControllerDeps,
   makeDefaultViewportPipelineDeps,
   makeRowViewState,
+  makeTestFileFormatsConfig,
   SheetController,
   ViewportPipeline,
 } from '../test-helpers/grid-fixture.ts';
@@ -437,5 +440,237 @@ test('first-tile failures propagate during a sheet handoff while ordinary scroll
     } finally {
       dom.restore();
     }
+  }
+});
+
+test('pollIndex polls immediately with wait=1 and uses adaptive backoff when server replies fast', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const delays: number[] = [];
+    const statusUrls: string[] = [];
+    let polls = 0;
+    const S = createInitialWorkbookState(50_000_000, 16_384);
+    S.opened = true;
+    S.source = { format: 'xlsx' };
+    const deps = makeDefaultSheetControllerDeps({
+      S,
+      delay: async (ms) => {
+        delays.push(ms);
+      },
+      api: async <T = unknown>(path: string) => {
+        if (path === '/api/index/start') {
+          const res: unknown = { ready: false, jobId: 'idx-1', sheet: 'A' };
+          return res as T;
+        }
+        if (path.startsWith('/api/index/status')) {
+          statusUrls.push(path);
+          polls++;
+          const res: unknown =
+            polls <= 6
+              ? { id: 'idx-1', sheet: 'A', status: 'running', doneBytes: polls * 10, totalBytes: 100 }
+              : { id: 'idx-1', sheet: 'A', status: 'done', doneBytes: 100, totalBytes: 100, maxRow: 10, maxCol: 2 };
+          return res as T;
+        }
+        if (path.startsWith('/api/layout')) {
+          const res: unknown = { rows: {}, cols: {}, sourceMerges: [] };
+          return res as T;
+        }
+        if (path.startsWith('/api/view')) {
+          const res: unknown = { sheet: 'A', rows: 0, cols: 0, source: 'original' };
+          return res as T;
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+    });
+    const controller = new SheetController(deps);
+    controller.conditional.startConditionalStats = async () => undefined;
+    controller.conditional.cancelConditionalStats = () => undefined;
+    controller.updateAutoFilterButton = () => undefined;
+    controller.updateFreezeUI = () => undefined;
+
+    await controller.selectSheet('A');
+    assert.equal(statusUrls.length, 7);
+    assert.ok(statusUrls.every((u) => u === '/api/index/status?id=idx-1&wait=1'));
+    assert.deepEqual(delays, [15, 25, 40, 80, 150, 150]);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('post-index layout, view, and rowViews.prepare run concurrently via Promise.all', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let releaseLayout: ((v: unknown) => void) | undefined;
+    let releaseView: ((v: unknown) => void) | undefined;
+    let releaseRowViews: (() => void) | undefined;
+    const started: string[] = [];
+
+    const S = createInitialWorkbookState(50_000_000, 16_384);
+    S.opened = true;
+    S.source = { format: 'xlsx' };
+    const rowViews = {
+      busy: false,
+      serial: 0,
+      cache: new Map(),
+      cancel: () => undefined,
+      prepare: async () => {
+        started.push('rowViews');
+        await new Promise<void>((resolve) => {
+          releaseRowViews = resolve;
+        });
+        S.rowVisibility = new RowVisibility(80);
+        S.rowView = makeRowViewState({ id: 'rv-1' });
+        return S.rowView;
+      },
+      prepareFilter: async () => makeRowViewState(),
+      build: async () => makeRowViewState(),
+      install: () => undefined,
+      validate: () => undefined,
+      cleanup: () => undefined,
+    };
+    const deps = makeDefaultSheetControllerDeps({
+      S,
+      api: async <T = unknown>(path: string) => {
+        if (path === '/api/index/start') {
+          const res: unknown = { ready: true, jobId: '', maxRow: 20, maxCol: 3, sheet: 'A' };
+          return res as T;
+        }
+        if (path.startsWith('/api/layout')) {
+          started.push('layout');
+          return (await new Promise<unknown>((resolve) => {
+            releaseLayout = resolve;
+          })) as T;
+        }
+        if (path.startsWith('/api/view')) {
+          started.push('view');
+          return (await new Promise<unknown>((resolve) => {
+            releaseView = resolve;
+          })) as T;
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+      panels: {
+        searchPanel: {
+          leavePages: () => undefined,
+          buildHits: () => undefined,
+          applyHighlightClasses: () => undefined,
+          displaySummary: () => undefined,
+          renderResults: () => undefined,
+          syncMode: () => undefined,
+          poll: async () => undefined,
+        },
+        exportCenter: { adoptRecovered: () => false },
+        rowViews,
+      },
+    });
+    const controller = new SheetController(deps);
+    controller.conditional.startConditionalStats = async () => undefined;
+    controller.conditional.cancelConditionalStats = () => undefined;
+    controller.updateAutoFilterButton = () => undefined;
+    controller.updateFreezeUI = () => undefined;
+
+    const opening = controller.selectSheet('A');
+    await tick();
+    assert.deepEqual(started, ['layout', 'view', 'rowViews']);
+    releaseView?.({ sheet: 'A', rows: 1, cols: 2, source: 'original' });
+    releaseRowViews?.();
+    releaseLayout?.({ rows: { '2': 38 }, cols: {}, sourceMerges: [] });
+    await opening;
+    assert.deepEqual(S.freeze, { rows: 1, cols: 2 });
+    assert.equal(S.rowSizes['2'], 38);
+    assert.equal(S.rowView?.id, 'rv-1');
+  } finally {
+    dom.restore();
+  }
+});
+
+test('pictures.load is skipped when !pictureMetadata and deferred after loadViewport when supported', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const fileFormats = createFileFormats(
+      makeTestFileFormatsConfig({
+        sources: {
+          xlsx: makeDefaultCapabilities({ id: 'xlsx', pictureMetadata: true }),
+          csv: makeDefaultCapabilities({ id: 'csv', styled: false, pictureMetadata: false }),
+        },
+      }),
+    );
+    const events: string[] = [];
+    let releaseViewport: (() => void) | undefined;
+    const S = createInitialWorkbookState(50_000_000, 16_384);
+    S.opened = true;
+    S.source = { format: 'csv' };
+    const pictures = {
+      reset: () => undefined,
+      load: async (sheet: string) => {
+        events.push(`pictures:load:${sheet}`);
+      },
+      schedule: () => {
+        events.push('pictures:schedule');
+      },
+    };
+    const deps = makeDefaultSheetControllerDeps({
+      S,
+      fileFormats,
+      api: async <T = unknown>(path: string) => {
+        if (path === '/api/index/start') {
+          const res: unknown = { ready: true, jobId: '', maxRow: 10, maxCol: 2, sheet: S.sheet };
+          return res as T;
+        }
+        if (path.startsWith('/api/layout')) {
+          const res: unknown = { rows: {}, cols: {}, sourceMerges: [] };
+          return res as T;
+        }
+        if (path.startsWith('/api/view')) {
+          const res: unknown = { sheet: S.sheet, rows: 0, cols: 0, source: 'original' };
+          return res as T;
+        }
+        throw new Error(`unexpected ${path}`);
+      },
+      loadViewport: async () => {
+        events.push('viewport:start');
+        await new Promise<void>((resolve) => {
+          releaseViewport = resolve;
+        });
+        events.push('viewport:done');
+      },
+      panels: {
+        searchPanel: {
+          leavePages: () => undefined,
+          buildHits: () => undefined,
+          applyHighlightClasses: () => undefined,
+          displaySummary: () => undefined,
+          renderResults: () => undefined,
+          syncMode: () => undefined,
+          poll: async () => undefined,
+        },
+        exportCenter: { adoptRecovered: () => false },
+        pictures,
+      },
+    });
+    const controller = new SheetController(deps);
+    controller.conditional.startConditionalStats = async () => undefined;
+    controller.conditional.cancelConditionalStats = () => undefined;
+    controller.updateAutoFilterButton = () => undefined;
+    controller.updateFreezeUI = () => undefined;
+
+    const csvOpen = controller.selectSheet('CSVSheet');
+    await tick();
+    releaseViewport?.();
+    await csvOpen;
+    await tick();
+    assert.deepEqual(events, ['viewport:start', 'viewport:done']);
+
+    events.length = 0;
+    S.source = { format: 'xlsx' };
+    const xlsxOpen = controller.selectSheet('XlsxSheet');
+    await tick();
+    assert.deepEqual(events, ['viewport:start'], 'pictures.load must not start before loadViewport settles');
+    releaseViewport?.();
+    await xlsxOpen;
+    await tick();
+    assert.deepEqual(events, ['viewport:start', 'viewport:done', 'pictures:load:XlsxSheet', 'pictures:schedule']);
+  } finally {
+    dom.restore();
   }
 });

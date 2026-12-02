@@ -45,18 +45,26 @@ export function isValidAnalysisNumberOptions(value: unknown): value is AnalysisD
   );
 }
 
-interface ExactRational {
+export interface ExactRational {
   readonly n: bigint;
   readonly d: bigint;
   readonly negative: boolean;
 }
 
-function parseRational(raw: string): ExactRational | null {
-  if (!raw || raw.length > MAX_TEXT_LENGTH) return null;
+export type ExactCompareOp = 'gt' | 'gte' | 'lt' | 'lte';
+
+/**
+ * Parses an exact finite decimal, scientific notation, or integer rational
+ * (`p/q`) into an arbitrary-precision BigInt rational without passing through
+ * IEEE 754 floating point. Zero is normalized to `{ n: 0n, d: 1n, negative: false }`.
+ */
+export function parseExactRational(raw: string): ExactRational | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_TEXT_LENGTH) return null;
   let n: bigint;
   let d: bigint;
-  if (raw.includes('/')) {
-    const parts = raw.split('/');
+  if (trimmed.includes('/')) {
+    const parts = trimmed.split('/');
     const numStr = parts[0];
     const denStr = parts[1];
     if (
@@ -76,11 +84,11 @@ function parseRational(raw: string): ExactRational | null {
       d = -d;
     }
   } else {
-    const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d{1,5}))?$/.exec(raw);
+    const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d{1,5}))?$/.exec(trimmed);
     if (!match) return null;
     const fraction = match[3] ?? match[4] ?? '';
     const exponent = Number(match[5] || 0) - fraction.length;
-    if (Math.abs(exponent) > MAX_EXPONENT) return null;
+    if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > MAX_EXPONENT) return null;
     n = BigInt((match[1] ?? '') + (match[2] ?? '0') + fraction);
     d = 1n;
     if (exponent >= 0) {
@@ -89,13 +97,82 @@ function parseRational(raw: string): ExactRational | null {
       d = 10n ** BigInt(-exponent);
     }
   }
+  if (n === 0n) {
+    return { n: 0n, d: 1n, negative: false };
+  }
   const negative = n < 0n;
   if (negative) n = -n;
   return { n, d, negative };
 }
 
+/**
+ * Parses a user-supplied threshold value into an exact rational. Supports
+ * arbitrarily long integers, high-precision decimals, scientific notation,
+ * exact rationals (`p/q`), and percentage literals (`25%`, `-12.5%`, `100/3%`),
+ * converting percentages strictly to ratio form (`1 = 100%`).
+ */
+export function parseExactThreshold(raw: string): ExactRational | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_TEXT_LENGTH) return null;
+  if (trimmed.endsWith('%')) {
+    const body = trimmed.slice(0, -1).trim();
+    if (!body || body.endsWith('%')) return null;
+    const parsed = parseExactRational(body);
+    if (!parsed) return null;
+    if (parsed.n === 0n) return { n: 0n, d: 1n, negative: false };
+    return { n: parsed.n, d: parsed.d * 100n, negative: parsed.negative };
+  }
+  return parseExactRational(trimmed);
+}
+
+/**
+ * Extracts the exact numeric value of an analysis cell (preferring the active
+ * comparison value when present). Never falls back to rounded display text,
+ * and returns null for empty or status-flagged cells (`zero_denominator`,
+ * `not_applicable`, `no_previous`, `empty`, etc.).
+ */
+export function parseExactCellValue(
+  cell?: AnalysisCell | ComparedValue | FormattableAnalysisCell | null,
+): ExactRational | null {
+  if (!cell) return null;
+  const target: FormattableAnalysisCell | ComparedValue =
+    'comparison' in cell && cell.comparison ? cell.comparison : cell;
+  if ('status' in target && target.status) return null;
+  const raw = (target.exact ?? '').trim();
+  if (!raw) return null;
+  return parseExactRational(raw);
+}
+
+/** Exact sign-aware ordering of two arbitrary-precision rationals (-1 | 0 | 1). */
+export function compareExactRationals(a: ExactRational, b: ExactRational): -1 | 0 | 1 {
+  const aSign = a.n === 0n ? 0 : a.negative ? -1 : 1;
+  const bSign = b.n === 0n ? 0 : b.negative ? -1 : 1;
+  if (aSign !== bSign) return aSign < bSign ? -1 : 1;
+  if (aSign === 0) return 0;
+  const lhs = a.n * b.d;
+  const rhs = b.n * a.d;
+  if (lhs === rhs) return 0;
+  const mag = lhs < rhs ? -1 : 1;
+  return aSign > 0 ? mag : (mag === 1 ? -1 : 1);
+}
+
+export function matchesExactThreshold(
+  cell: AnalysisCell | ComparedValue | FormattableAnalysisCell | null | undefined,
+  op: ExactCompareOp,
+  threshold: ExactRational | null,
+): boolean {
+  if (!threshold) return false;
+  const value = parseExactCellValue(cell);
+  if (!value) return false;
+  const cmp = compareExactRationals(value, threshold);
+  if (op === 'gt') return cmp > 0;
+  if (op === 'gte') return cmp >= 0;
+  if (op === 'lt') return cmp < 0;
+  return cmp <= 0;
+}
+
 function formatScientific(raw: string, threshold: number, multiplier = 1n): string | null {
-  const ratio = parseRational(raw);
+  const ratio = parseExactRational(raw);
   if (!ratio || ratio.n === 0n) return null;
   const { d, negative } = ratio;
   const n = ratio.n * multiplier;

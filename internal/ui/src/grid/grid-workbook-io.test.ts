@@ -353,3 +353,101 @@ test('source integrity banner collapses into the titlebar badge and re-expands c
     dom.restore();
   }
 });
+
+test('acceptOpenedWorkbook skips style fetch for unstyled formats and runs style load in parallel with selectSheet for styled formats', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let styleCalls = 0;
+    const order: string[] = [];
+    let releaseStyles: (() => void) | undefined;
+    let sawPendingStylesInSelect = false;
+
+    const deps = makeDefaultWorkbookIODeps({
+      loadStylePalette: async () => {
+        styleCalls++;
+        order.push('styles:start');
+        await new Promise<void>((resolve) => {
+          releaseStyles = resolve;
+        });
+        deps.S.styles = [{ bold: true }];
+        order.push('styles:done');
+      },
+      selectSheet: async (name) => {
+        order.push(`select:${name}`);
+        sawPendingStylesInSelect = deps.S.stylesReady !== null;
+        return true;
+      },
+    });
+    const io = new WorkbookIO(deps);
+
+    deps.S.styles = [{ background: '#FFEEAA' }];
+    await io.acceptOpenedWorkbook({
+      opened: true,
+      workbookKey: 'csv-key',
+      book: 'csv-book',
+      fileName: 'raw.txt',
+      activeTab: 0,
+      sheets: [{ name: 'Data', state: 'visible' }],
+      source: { format: 'txt' },
+    });
+    assert.equal(styleCalls, 0, 'unstyled format must not fetch /api/styles');
+    assert.deepEqual(deps.S.styles, [], 'previous workbook styles must be cleared synchronously');
+    assert.equal(deps.S.stylesReady, null);
+    assert.deepEqual(order, ['select:Data']);
+
+    order.length = 0;
+    const opening = io.acceptOpenedWorkbook({
+      opened: true,
+      workbookKey: 'xlsx-key',
+      book: 'xlsx-book',
+      fileName: 'styled.xlsx',
+      activeTab: 0,
+      sheets: [{ name: 'Sheet1', state: 'visible' }],
+      source: { format: 'xlsx' },
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(styleCalls, 1);
+    assert.equal(sawPendingStylesInSelect, true, 'selectSheet must start without blocking on /api/styles');
+    assert.deepEqual(order, ['styles:start', 'select:Sheet1']);
+    releaseStyles?.();
+    await opening;
+    assert.equal(deps.S.stylesReady, null);
+    assert.equal(deps.S.styles.length, 1);
+    assert.deepEqual(order, ['styles:start', 'select:Sheet1', 'styles:done']);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('loadStatus clears workbookKey, book, and resets pictures when backend reports !opened', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let picturesResets = 0;
+    const statusReply: WorkbookStatusResponse = { opened: false };
+    const deps = makeDefaultWorkbookIODeps({
+      api: async <T = unknown>() => statusReply as T,
+      panels: {
+        pictures: {
+          reset: () => {
+            picturesResets++;
+          },
+        },
+      },
+    });
+    deps.S.opened = true;
+    deps.S.workbookKey = 'stale-key';
+    deps.S.book = 'stale-book';
+    deps.S.styles = [{ bold: true }];
+
+    const io = new WorkbookIO(deps);
+    await io.loadStatus();
+
+    assert.equal(deps.S.opened, false);
+    assert.equal(deps.S.workbookKey, '');
+    assert.equal(deps.S.book, '');
+    assert.deepEqual(deps.S.styles, []);
+    assert.equal(picturesResets, 1);
+  } finally {
+    dom.restore();
+  }
+});

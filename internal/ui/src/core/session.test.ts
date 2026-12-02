@@ -196,7 +196,7 @@ function createBus() {
     }
   }
 
-  return { page, flush, restore };
+  return { page, flush, restore, pendingTimers: () => timers.size };
 }
 
 test('native launch owns its workbook and a duplicated tab negotiates a different session', async () => {
@@ -343,6 +343,25 @@ test('a confirmed full reset opens a fresh home instead of resuming the retired 
     assert.equal(stored, '');
     assert.equal(home.session.restoring, false);
     assert.notEqual(home.session.id, a.session.id);
+  } finally {
+    b.restore();
+  }
+});
+
+test('fresh cold launch skips 125 ms BroadcastChannel probe while stored sessions still probe duplicates', async () => {
+  const b = createBus();
+  try {
+    const fresh = b.page({ stored: '' });
+    assert.equal(b.pendingTimers(), 0, 'fresh cold launch must not schedule a 125 ms contest probe timer');
+    await fresh.session.ready;
+    assert.equal(fresh.requests[0]?.url, '/api/session/attach');
+
+    // A later duplicate tab carrying fresh.session.id in sessionStorage must still probe and rotate.
+    const dup = b.page({ stored: fresh.session.id });
+    assert.equal(b.pendingTimers(), 1, 'restored stored session ID must schedule a contest probe timer');
+    b.flush();
+    await dup.session.ready;
+    assert.notEqual(dup.session.id, fresh.session.id);
   } finally {
     b.restore();
   }

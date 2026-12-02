@@ -1,12 +1,16 @@
 package workbook
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 
 	"excellens/internal/conditional"
@@ -114,7 +118,11 @@ func (index *SourceConditionalFormats) statisticPlans() []conditional.StatPlan {
 }
 
 func (r *conditionalRead) closeStatistics() {
-	if r != nil && r.statistics != nil {
+	if r == nil {
+		return
+	}
+	r.stream.release()
+	if r.statistics != nil {
 		_ = r.statistics.Close()
 		r.statistics = nil
 	}
@@ -164,20 +172,26 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		}
 		q.Lo, q.Hi = lo, hi
 	}
-	parts := make([]string, 0, len(q.Terms))
+	parts := r.statParts[:0]
 	for i, t := range q.Terms {
 		if q.Plan.Kind == "group" && q.Plan.Literals[i] != "" {
 			continue
 		}
 		v, notice, err := eng.Eval(t, anchorRow, anchorCol, ranges)
 		if notice != "" || err != nil {
+			clear(parts)
+			r.statParts = parts[:0]
 			return conditionalValue{}, notice, eng.Pending, err, true
 		}
 		if q.Plan.Kind == "match" && v.Kind == "error" {
+			clear(parts)
+			r.statParts = parts[:0]
 			return v, "", false, nil, true
 		}
 		lookupKey, valid := conditional.LookupKey(v, q.Plan.Kind == "match")
 		if !valid {
+			clear(parts)
+			r.statParts = parts[:0]
 			return conditionalValue{}, "", false, nil, false
 		}
 		parts = append(parts, lookupKey)
@@ -185,6 +199,8 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 
 	if r.readOnlyStats {
 		if r.statPending {
+			clear(parts)
+			r.statParts = parts[:0]
 			return conditionalValue{}, r.statNotice, true, nil, true
 		}
 		if r.statistics == nil && r.statNotice == "" {
@@ -193,6 +209,8 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 				if errors.Is(err, conditional.ErrMissing) || errors.Is(err, conditional.ErrDamaged) {
 					r.statNeedsBuild = true
 					r.statDamaged = errors.Is(err, conditional.ErrDamaged)
+					clear(parts)
+					r.statParts = parts[:0]
 					switch r.statsStatus {
 					case "cancelled":
 						r.statNotice = "条件统计索引已取消，尚未应用该规则样式"
@@ -218,6 +236,8 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 			}
 		}
 		if r.statNotice != "" {
+			clear(parts)
+			r.statParts = parts[:0]
 			if r.statsStatus == "cancelled" || r.statsStatus == "error" {
 				return conditionalValue{}, r.statNotice, false, nil, true
 			}
@@ -229,6 +249,8 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		}
 		if r.statistics == nil && r.statNotice == "" {
 			if err := r.openStatistics(nil); err != nil {
+				clear(parts)
+				r.statParts = parts[:0]
 				if r.ctx.Err() != nil {
 					return conditionalValue{}, "", false, r.ctx.Err(), true
 				}
@@ -236,36 +258,51 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 			}
 		}
 		if r.statNotice != "" {
+			clear(parts)
+			r.statParts = parts[:0]
 			return conditionalValue{}, r.statNotice, false, nil, false
 		}
 	}
 
-	var result conditional.Result
-	var err error
 	if q.Plan.Kind == "prefix" {
-		result, err = r.statistics.Sum(id, q.Lo, q.Hi)
-	} else {
-		result, err = r.statistics.Lookup(id, conditional.Tuple(parts), q.Plan.Kind == "match")
+		clear(parts)
+		r.statParts = parts[:0]
+		result, err := r.statistics.Sum(id, q.Lo, q.Hi)
+		if err != nil {
+			return conditionalValue{}, "条件统计查询失败：" + conditionalNotice(err.Error()), false, nil, false
+		}
+		if result.Unknown {
+			return conditionalValue{}, result.Fault, false, nil, true
+		}
+		if result.Fault != "" {
+			return conditional.ErrorValue(result.Fault), "", false, nil, true
+		}
+		return conditional.SumResult(result.Number), "", false, nil, true
 	}
+
+	r.statKeyBuf = conditional.AppendTuple(r.statKeyBuf[:0], parts)
+	clear(parts)
+	r.statParts = parts[:0]
+	res, err := r.statistics.LookupFloat(id, r.statKeyBuf, q.Plan.Kind == "match")
 	if err != nil {
 		return conditionalValue{}, "条件统计查询失败：" + conditionalNotice(err.Error()), false, nil, false
 	}
-	if result.Unknown {
-		return conditionalValue{}, result.Fault, false, nil, true
+	if res.Unknown {
+		return conditionalValue{}, res.Fault, false, nil, true
 	}
-	if result.Fault != "" {
-		return conditional.ErrorValue(result.Fault), "", false, nil, true
+	if res.Fault != "" {
+		return conditional.ErrorValue(res.Fault), "", false, nil, true
 	}
 	switch n.Op {
 	case "COUNTIF", "COUNTIFS":
-		return conditional.IntValue(int64(result.Count)), "", false, nil, true
+		return conditional.IntValue(int64(res.Count)), "", false, nil, true
 	case "MATCH":
-		if result.First == 0 {
+		if res.First == 0 {
 			return conditional.ErrorValue("#N/A"), "", false, nil, true
 		}
-		return conditional.IntValue(int64(result.First - q.Plan.From + 1)), "", false, nil, true
+		return conditional.IntValue(int64(res.First - q.Plan.From + 1)), "", false, nil, true
 	}
-	return conditional.SumResult(result.Number), "", false, nil, true
+	return conditional.FloatResult(res.Sum), "", false, nil, true
 }
 
 func (index *SourceConditionalFormats) recentStatisticsIssue() string {
@@ -294,9 +331,9 @@ func (index *SourceConditionalFormats) rememberStatisticsIssue(err error) string
 
 func (r *conditionalRead) statisticsFile() (string, string) {
 	h := sha256.New()
-	fmt.Fprintf(h, "conditional-stats-v1\x00%s\x00%s\x00", r.w.Fingerprint, r.idx.SheetPath)
+	_, _ = fmt.Fprintf(h, "conditional-stats-v1\x00%s\x00%s\x00", r.w.Fingerprint, r.idx.SheetPath)
 	for _, p := range r.index.statistics {
-		fmt.Fprintln(h, p.Key())
+		_, _ = fmt.Fprintln(h, p.Key())
 	}
 	sig := hex.EncodeToString(h.Sum(nil))
 	dir := ConditionalStatsRoot()
@@ -412,13 +449,13 @@ func (w *Workbook) PrepareConditionalStatisticsWithPolicy(ctx context.Context, m
 		return ctx.Err()
 	}
 	r.statProgress = progress
-	defer r.closeStatistics()
 	policy := &conditional.BudgetPolicy{
 		Dir:         ConditionalStatsRoot(),
 		BudgetBytes: budgetBytes,
 		Protected:   isProtected,
 	}
-	if err := r.openStatistics(policy); err != nil {
+	file, sig := r.statisticsFile()
+	if _, err := conditional.BuildToFile(r.ctx, file, sig, len(r.index.statistics), r.buildStatistics, policy); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -429,6 +466,31 @@ func (w *Workbook) PrepareConditionalStatisticsWithPolicy(ctx context.Context, m
 	return nil
 }
 
+const statDecodeChunkRows = 4096
+
+var (
+	statParallelMinRows = 32768
+	fastTrueBytes       = []byte("TRUE")
+	fastFalseBytes      = []byte("FALSE")
+)
+
+type statDecodedRow struct {
+	number    int
+	cellStart int
+	cellEnd   int
+}
+
+type statDecodedChunk struct {
+	seq      int
+	startPos int
+	endPos   int
+	rows     []statDecodedRow
+	cols     []int
+	cells    []conditional.CellOperand
+	encoded  *conditional.EncodedChunk
+	err      error
+}
+
 func (r *conditionalRead) buildStatistics(w *conditional.Writer) error {
 	builder := conditional.NewRowAggregator(r.ctx, w, r.index.statistics, r.index.date1904)
 	columns := builder.Columns()
@@ -437,35 +499,550 @@ func (r *conditionalRead) buildStatistics(w *conditional.Writer) error {
 	}
 	lower, upper := builder.Bounds()
 	start, end := r.idx.FindRowOffset(lower), r.idx.FindRowOffset(upper+1)
+	total := end - start
 	if r.statProgress != nil {
-		r.statProgress(0, end-start)
+		r.statProgress(0, total)
 	}
-	positions := func(yield func(int) bool) {
-		for pos := start; pos < end; pos++ {
-			if !yield(pos) {
-				return
+	if total <= 0 {
+		return builder.Finish()
+	}
+
+	isODS := r.idx.ODSRuns() != nil || (r.w.source != nil && r.w.source.ods != nil)
+	workers := min(runtime.GOMAXPROCS(0), 6)
+	if isODS || total < statParallelMinRows || workers <= 1 {
+		opts := RowReadOptions{
+			Columns:        columns,
+			FormatValue:    false,
+			IncludeFormula: false,
+			OmitRef:        true,
+		}
+		visited := 0
+		err := r.w.VisitRowRangeWithOptionsContext(r.ctx, r.idx, start, end, opts, func(row RowData) error {
+			if err := builder.Next(row.Number); err != nil {
+				return err
+			}
+			for i := range row.Cells {
+				c := &row.Cells[i]
+				builder.Set(c.Col, conditional.CellOperand{Raw: c.Raw, Type: c.Type, CacheMissing: c.CacheMissing})
+			}
+			visited++
+			if r.statProgress != nil && (visited%2048 == 0 || visited == total) {
+				r.statProgress(visited, total)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return builder.Finish()
+	}
+
+	return r.buildStatisticsParallel(builder, columns, start, end, workers)
+}
+
+// encodeFastXLSXStatRow scans a standard OOXML <row> directly from borrowed
+// bytes into enc without allocating CellData or Raw strings. Returns false if
+// any unusual XML construct (formulas, rich text, entities, non-canonical refs,
+// comments, CDATA, PIs, or unclosed row) is present so the caller falls back
+// cleanly to stream.readWithOptions.
+func encodeFastXLSXStatRow(
+	w *Workbook,
+	row []byte,
+	fallbackRowNum int,
+	firstCol, lastCol int,
+	cf *columnFilter,
+	enc *conditional.RowChunkEncoder,
+	out *conditional.EncodedChunk,
+) bool {
+	if len(row) < 5 || row[0] != '<' || row[1] != 'r' || row[2] != 'o' || row[3] != 'w' ||
+		(!isXMLSpace(row[4]) && row[4] != '>' && row[4] != '/') {
+		return false
+	}
+	headerEnd := fastTagEnd(row, 0)
+	if headerEnd < 0 {
+		return false
+	}
+	headerTag := row[:headerEnd+1]
+	rAttr, _ := parseRowHeaderAttrs(headerTag)
+	rowNum := fallbackRowNum
+	if n := parsePositiveIntBytes(rAttr); n > 0 {
+		rowNum = n
+	}
+	enc.BeginRow(rowNum)
+	if isSelfClosingTag(headerTag) {
+		if headerEnd+1 < len(row) && bytes.IndexByte(row[headerEnd+1:], '<') >= 0 {
+			return false
+		}
+		enc.EndRow(out)
+		return true
+	}
+
+	p := headerEnd + 1
+	sawClose := false
+	for p < len(row) {
+		if row[p] != '<' {
+			rel := bytes.IndexByte(row[p:], '<')
+			if rel < 0 {
+				break
+			}
+			p += rel
+		}
+		if p+1 >= len(row) {
+			return false
+		}
+		nextByte := row[p+1]
+		if nextByte == '/' {
+			if bytes.HasPrefix(row[p:], fastRowCloseTag) {
+				sawClose = true
+				p += len(fastRowCloseTag)
+				if p < len(row) && bytes.IndexByte(row[p:], '<') >= 0 {
+					return false
+				}
+				break
+			}
+			return false
+		}
+		if nextByte != 'c' || p+2 >= len(row) ||
+			(!isXMLSpace(row[p+2]) && row[p+2] != '>' && row[p+2] != '/') {
+			return false
+		}
+		end := fastTagEnd(row, p)
+		if end < 0 {
+			return false
+		}
+		tag := row[p : end+1]
+		var ref, cellType []byte
+		var col int
+		var want bool
+		if len(tag) >= 9 && tag[2] == ' ' && tag[3] == 'r' && tag[4] == '=' && tag[5] == '"' {
+			if q := bytes.IndexByte(tag[6:], '"'); q > 0 {
+				ref = tag[6 : 6+q]
+				col = parseStrictCellRefColBytes(ref)
+				if col == 0 {
+					return false
+				}
+				want = col >= firstCol && col <= lastCol && cf.contains(col)
+				if want {
+					_, cellType, _ = xmlCellAttributes(tag)
+				}
+			} else {
+				ref, cellType, _ = xmlCellAttributes(tag)
+				if len(ref) == 0 {
+					return false
+				}
+				col = parseStrictCellRefColBytes(ref)
+				if col == 0 {
+					return false
+				}
+				want = col >= firstCol && col <= lastCol && cf.contains(col)
+			}
+		} else {
+			ref, cellType, _ = xmlCellAttributes(tag)
+			if len(ref) == 0 {
+				return false
+			}
+			col = parseStrictCellRefColBytes(ref)
+			if col == 0 {
+				return false
+			}
+			want = col >= firstCol && col <= lastCol && cf.contains(col)
+		}
+
+		bodyStart := end + 1
+		if isSelfClosingTag(tag) {
+			p = bodyStart
+			if !want {
+				continue
+			}
+			typ := internCellType(cellType)
+			if typ == "s" {
+				enc.Set(col, conditional.CellOperand{Raw: "[共享字符串索引无效]", Type: "s"})
+			} else {
+				enc.SetBytes(col, nil, typ, false)
+			}
+			continue
+		}
+
+		// Fast path 1: <c ...><v>...</v></c>
+		if bodyStart+11 <= len(row) && row[bodyStart] == '<' && row[bodyStart+1] == 'v' && row[bodyStart+2] == '>' {
+			valStart := bodyStart + 3
+			lt := bytes.IndexByte(row[valStart:], '<')
+			if lt >= 0 && valStart+lt+len(fastVCloseCClose) <= len(row) &&
+				bytes.Equal(row[valStart+lt:valStart+lt+len(fastVCloseCClose)], fastVCloseCClose) {
+				rawBytes := row[valStart : valStart+lt]
+				p = valStart + lt + len(fastVCloseCClose)
+				if !want {
+					continue
+				}
+				if bytes.IndexByte(rawBytes, '&') >= 0 || bytes.IndexByte(rawBytes, '\r') >= 0 {
+					return false
+				}
+				typ := internCellType(cellType)
+				switch typ {
+				case "s":
+					id, ok := parseNonNegativeIntBytes(rawBytes)
+					if ok && id < len(w.Shared) {
+						enc.Set(col, conditional.CellOperand{Raw: w.Shared[id], Type: "s"})
+					} else {
+						enc.Set(col, conditional.CellOperand{Raw: "[共享字符串索引无效]", Type: "s"})
+					}
+				case "b":
+					if len(rawBytes) == 1 && rawBytes[0] == '1' {
+						enc.SetBytes(col, fastTrueBytes, "b", false)
+					} else if len(rawBytes) == 1 && rawBytes[0] == '0' {
+						enc.SetBytes(col, fastFalseBytes, "b", false)
+					} else {
+						enc.SetBytes(col, rawBytes, "b", false)
+					}
+				case "inlineStr":
+					// OOXML inlineStr ignores <v> and takes only <is>.
+					enc.SetBytes(col, nil, "inlineStr", false)
+				default:
+					enc.SetBytes(col, rawBytes, typ, false)
+				}
+				continue
+			}
+		}
+
+		// Fast path 2: <c ...><is><t>...</t></is></c>
+		if bodyStart+20 <= len(row) &&
+			row[bodyStart] == '<' && row[bodyStart+1] == 'i' && row[bodyStart+2] == 's' && row[bodyStart+3] == '>' &&
+			row[bodyStart+4] == '<' && row[bodyStart+5] == 't' && row[bodyStart+6] == '>' {
+			valStart := bodyStart + 7
+			lt := bytes.IndexByte(row[valStart:], '<')
+			if lt >= 0 && valStart+lt+len(fastTCloseIsCloseCClose) <= len(row) &&
+				bytes.Equal(row[valStart+lt:valStart+lt+len(fastTCloseIsCloseCClose)], fastTCloseIsCloseCClose) {
+				inner := row[valStart : valStart+lt]
+				p = valStart + lt + len(fastTCloseIsCloseCClose)
+				if !want {
+					continue
+				}
+				if bytes.IndexByte(inner, '&') >= 0 || bytes.IndexByte(inner, '\r') >= 0 {
+					return false
+				}
+				typ := internCellType(cellType)
+				switch typ {
+				case "inlineStr":
+					enc.SetBytes(col, inner, "inlineStr", false)
+				case "s":
+					enc.Set(col, conditional.CellOperand{Raw: "[共享字符串索引无效]", Type: "s"})
+				default:
+					enc.SetBytes(col, nil, typ, false)
+				}
+				continue
+			}
+		}
+
+		if want {
+			return false
+		}
+		closing := bytes.Index(row[bodyStart:], fastCCloseTag)
+		if closing < 0 {
+			return false
+		}
+		if hasUnsafeXMLTag(row[bodyStart : bodyStart+closing]) {
+			return false
+		}
+		p = bodyStart + closing + len(fastCCloseTag)
+	}
+	if !sawClose {
+		return false
+	}
+	enc.EndRow(out)
+	return true
+}
+
+func (r *conditionalRead) buildStatisticsParallel(builder *conditional.RowAggregator, columns []int, start, end, workers int) error {
+	total := end - start
+	numChunks := (total + statDecodeChunkRows - 1) / statDecodeChunkRows
+	workers = min(workers, numChunks)
+	slots := workers * 2
+	useChunkEncode := builder.SupportsChunkEncoding()
+	isExternal := isExternalRows(r.idx.XMLPath)
+
+	freeCh := make(chan *statDecodedChunk, slots)
+	workCh := make(chan *statDecodedChunk, slots)
+	doneCh := make(chan *statDecodedChunk, slots)
+
+	cellCap := statDecodeChunkRows * max(1, len(columns))
+	for range slots {
+		if useChunkEncode {
+			freeCh <- &statDecodedChunk{
+				encoded: conditional.NewEncodedChunk(statDecodeChunkRows, builder.ActivePlanCount()),
+			}
+		} else {
+			freeCh <- &statDecodedChunk{
+				rows:  make([]statDecodedRow, 0, statDecodeChunkRows),
+				cols:  make([]int, 0, cellCap),
+				cells: make([]conditional.CellOperand, 0, cellCap),
 			}
 		}
 	}
+
+	workerCtx, cancelWorkers := context.WithCancel(r.ctx)
+	var firstReadErr error
+	var readErrOnce sync.Once
+	recordReadErr := func(err error) {
+		if err != nil && workerCtx.Err() == nil {
+			readErrOnce.Do(func() { firstReadErr = err })
+		}
+	}
+
+	var cf columnFilter
+	cf.initFromSlice(columns)
+	firstCol, lastCol := columns[0], columns[len(columns)-1]
+
+	dispatchDone := make(chan struct{})
+	go func() {
+		defer close(workCh)
+		defer close(dispatchDone)
+		for seq := 0; seq < numChunks; seq++ {
+			var chunk *statDecodedChunk
+			select {
+			case chunk = <-freeCh:
+			case <-workerCtx.Done():
+				return
+			}
+			chunk.seq = seq
+			chunk.startPos = start + seq*statDecodeChunkRows
+			chunk.endPos = min(end, chunk.startPos+statDecodeChunkRows)
+			if useChunkEncode {
+				chunk.encoded.Reset()
+			} else {
+				chunk.rows = chunk.rows[:0]
+				chunk.cols = chunk.cols[:0]
+				chunk.cells = chunk.cells[:0]
+			}
+			chunk.err = nil
+			select {
+			case workCh <- chunk:
+			case <-workerCtx.Done():
+				return
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, openErr := os.Open(r.idx.XMLPath)
+			if openErr == nil {
+				defer func() { _ = f.Close() }()
+			}
+			stream := indexedStream{
+				f:          f,
+				idx:        r.idx,
+				sequential: true,
+			}
+			defer stream.release()
+			var enc *conditional.RowChunkEncoder
+			if useChunkEncode {
+				enc = builder.NewChunkEncoder()
+			}
+			scratch := make([]CellData, 0, min(len(columns), 36))
+			opts := RowReadOptions{
+				Columns:        columns,
+				FormatValue:    false,
+				IncludeFormula: false,
+				OmitRef:        true,
+				colFilter:      &cf,
+				cellScratch:    &scratch,
+			}
+			for chunk := range workCh {
+				if openErr != nil {
+					chunk.err = openErr
+					recordReadErr(openErr)
+					cancelWorkers()
+					doneCh <- chunk
+					continue
+				}
+				if err := workerCtx.Err(); err != nil {
+					chunk.err = err
+					doneCh <- chunk
+					continue
+				}
+				lastOff := r.idx.RowAt(chunk.endPos - 1)
+				stream.hasLast = false
+				if lastOff.End > 0 && lastOff.End <= r.idx.XMLSize {
+					stream.maxEnd = lastOff.End
+				} else {
+					stream.maxEnd = 0
+				}
+				var readErr error
+				var cancelErr error
+				for pos := chunk.startPos; pos < chunk.endPos; pos++ {
+					if (pos-chunk.startPos)&63 == 0 {
+						if err := workerCtx.Err(); err != nil {
+							cancelErr = err
+							break
+						}
+					}
+					if useChunkEncode {
+						if !isExternal {
+							rawRow, off, err := stream.readRaw(pos)
+							if err != nil {
+								readErr = err
+								break
+							}
+							if encodeFastXLSXStatRow(r.w, rawRow, off.Number, firstCol, lastCol, &cf, enc, chunk.encoded) {
+								continue
+							}
+						}
+						row, err := stream.readWithOptions(r.w, pos, firstCol, lastCol, nil, opts)
+						if err != nil {
+							readErr = err
+							break
+						}
+						enc.BeginRow(row.Number)
+						for i := range row.Cells {
+							c := &row.Cells[i]
+							enc.Set(c.Col, conditional.CellOperand{
+								Raw:          c.Raw,
+								Type:         c.Type,
+								CacheMissing: c.CacheMissing,
+							})
+						}
+						enc.EndRow(chunk.encoded)
+						if len(row.Cells) > 0 {
+							if cap(row.Cells) > cap(scratch) && cap(row.Cells) <= 512 {
+								scratch = row.Cells
+							}
+							clear(scratch[:min(len(row.Cells), cap(scratch))])
+						}
+						continue
+					}
+
+					row, err := stream.readWithOptions(r.w, pos, firstCol, lastCol, nil, opts)
+					if err != nil {
+						readErr = err
+						break
+					}
+					cellStart := len(chunk.cells)
+					for i := range row.Cells {
+						c := &row.Cells[i]
+						chunk.cols = append(chunk.cols, c.Col)
+						chunk.cells = append(chunk.cells, conditional.CellOperand{
+							Raw:          c.Raw,
+							Type:         c.Type,
+							CacheMissing: c.CacheMissing,
+						})
+					}
+					chunk.rows = append(chunk.rows, statDecodedRow{
+						number:    row.Number,
+						cellStart: cellStart,
+						cellEnd:   len(chunk.cells),
+					})
+					if len(row.Cells) > 0 {
+						if cap(row.Cells) > cap(scratch) && cap(row.Cells) <= 512 {
+							scratch = row.Cells
+						}
+						clear(scratch[:min(len(row.Cells), cap(scratch))])
+					}
+				}
+				if readErr != nil {
+					chunk.err = readErr
+					recordReadErr(readErr)
+					cancelWorkers()
+				} else if cancelErr != nil {
+					chunk.err = cancelErr
+				}
+				doneCh <- chunk
+			}
+		}()
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+		<-dispatchDone
+		close(workersDone)
+	}()
+
+	pending := make(map[int]*statDecodedChunk, slots)
+	expectSeq := 0
 	visited := 0
-	scratch := make([]CellData, 0, len(columns))
-	err := r.w.VisitRowsWithOptionsContext(r.ctx, r.idx, positions, columns[0], columns[len(columns)-1], RowReadOptions{Columns: columns, cellScratch: &scratch}, func(row RowData) error {
-		if err := builder.Next(row.Number); err != nil {
-			return err
+	var buildErr error
+
+	consumeChunk := func(chunk *statDecodedChunk) error {
+		if chunk.err != nil {
+			return chunk.err
 		}
-		for i := range row.Cells {
-			c := &row.Cells[i]
-			builder.Set(c.Col, conditional.CellOperand{Raw: c.Raw, Type: c.Type, CacheMissing: c.CacheMissing})
+		if useChunkEncode {
+			if err := builder.ConsumeChunk(chunk.encoded); err != nil {
+				return err
+			}
+			visited += chunk.encoded.RowCount()
+			if r.statProgress != nil {
+				r.statProgress(visited, total)
+			}
+			return nil
 		}
-		clear(row.Cells)
-		visited++
-		if r.statProgress != nil && (visited%2048 == 0 || visited == end-start) {
-			r.statProgress(visited, end-start)
+		for i := range chunk.rows {
+			row := chunk.rows[i]
+			if err := builder.Next(row.number); err != nil {
+				return err
+			}
+			for j := row.cellStart; j < row.cellEnd; j++ {
+				builder.Set(chunk.cols[j], chunk.cells[j])
+			}
+			visited++
+			if r.statProgress != nil && (visited%2048 == 0 || visited == total) {
+				r.statProgress(visited, total)
+			}
 		}
 		return nil
-	})
-	if err != nil {
+	}
+
+	for expectSeq < numChunks && buildErr == nil {
+		chunk, ok := <-doneCh
+		if !ok {
+			break
+		}
+		pending[chunk.seq] = chunk
+		for {
+			nextChunk, ready := pending[expectSeq]
+			if !ready {
+				break
+			}
+			delete(pending, expectSeq)
+			if err := consumeChunk(nextChunk); err != nil {
+				buildErr = err
+				cancelWorkers()
+				break
+			}
+			if useChunkEncode {
+				nextChunk.encoded.Reset()
+			} else {
+				clear(nextChunk.cells)
+				nextChunk.cells = nextChunk.cells[:0]
+				nextChunk.cols = nextChunk.cols[:0]
+				nextChunk.rows = nextChunk.rows[:0]
+			}
+			freeCh <- nextChunk
+			expectSeq++
+		}
+	}
+
+	cancelWorkers()
+	<-workersDone
+
+	if err := r.ctx.Err(); err != nil {
 		return err
+	}
+	if buildErr != nil {
+		if errors.Is(buildErr, context.Canceled) && firstReadErr != nil {
+			return firstReadErr
+		}
+		return buildErr
+	}
+	if firstReadErr != nil {
+		return firstReadErr
+	}
+	if expectSeq != numChunks {
+		return errors.New("条件统计并行解码提前中断")
 	}
 	return builder.Finish()
 }

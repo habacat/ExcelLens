@@ -269,7 +269,7 @@ func (p *xlsxPackage) checkNativeTableBindings(ctx context.Context) error {
 		}
 		var s worksheetStructure
 		seen := map[string]bool{}
-		err := officeWalk(ctx, p.files[sheet.Part], func(e xmlEvent) error {
+		err := officeWalkFast(ctx, p.files[sheet.Part], &officeSheetDataHandler{}, func(e xmlEvent) error {
 			if len(e.stack) >= 2 && e.stack[1] == (xml.Name{Space: mainNS, Local: "tableParts"}) {
 				return p.tablePartsElement(e, sheet, &s, seen)
 			}

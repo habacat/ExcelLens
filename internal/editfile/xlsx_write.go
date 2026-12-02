@@ -52,8 +52,15 @@ func ReadXLSXCells(ctx context.Context, f *workbook.EditSourceFile, layout XLSXL
 	if p.layout.Structured && !layout.Structured {
 		return nil, ErrBinding
 	}
+	verified := false
+	if layout.checkedSource != "" && layout.checkedLayout == layout.signature() {
+		if err := VerifySource(ctx, f, layout.checkedSource); err != nil {
+			return nil, err
+		}
+		verified = true
+	}
 	p.layout = layout
-	values, err := p.readCells(ctx, cells)
+	values, err := p.readCellsWithOptions(ctx, cells, verified)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +68,10 @@ func ReadXLSXCells(ctx context.Context, f *workbook.EditSourceFile, layout XLSXL
 }
 
 func (p *xlsxPackage) readCells(ctx context.Context, cells []editdoc.Address) (map[editdoc.Address]SourceCell, error) {
+	return p.readCellsWithOptions(ctx, cells, false)
+}
+
+func (p *xlsxPackage) readCellsWithOptions(ctx context.Context, cells []editdoc.Address, verified bool) (map[editdoc.Address]SourceCell, error) {
 	bySheet := map[string][]editdoc.Address{}
 	for _, a := range cells {
 		bySheet[a.Sheet] = append(bySheet[a.Sheet], a)
@@ -71,7 +82,11 @@ func (p *xlsxPackage) readCells(ctx context.Context, cells []editdoc.Address) (m
 		if len(requested) == 0 {
 			continue
 		}
-		targets, _, err := p.findTargets(ctx, shape, requested, nil)
+		fastSkipUntil := 0
+		if verified && shape.Formulas == 0 {
+			fastSkipUntil = 1
+		}
+		targets, err := p.findTargetsStream(ctx, shape, requested, nil, fastSkipUntil)
 		if err != nil {
 			return nil, err
 		}
@@ -93,6 +108,18 @@ func (p *xlsxPackage) readCells(ctx context.Context, cells []editdoc.Address) (m
 	return values, nil
 }
 
+func (p *xlsxPackage) findTargetsStream(ctx context.Context, shape XLSXSheet, requested []editdoc.Address, rules *xlsxRuleScan, fastSkipUntil int) (*sheetTargets, error) {
+	targets, err := newSheetTargets(shape, requested)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := p.scanSheetPart(ctx, shape, targets, rules, nil, nil, fastSkipUntil)
+	if err == nil && fastSkipUntil == 0 && !sameSheetShape(actual, shape, p.layout.ArraysReady) {
+		err = ErrBinding
+	}
+	return targets, err
+}
+
 func (p *xlsxPackage) findTargets(ctx context.Context, shape XLSXSheet, requested []editdoc.Address, rules *xlsxRuleScan) (*sheetTargets, []byte, error) {
 	targets, err := newSheetTargets(shape, requested)
 	if err != nil {
@@ -103,7 +130,7 @@ func (p *xlsxPackage) findTargets(ctx context.Context, shape XLSXSheet, requeste
 		return nil, nil, err
 	}
 	actual, err := p.scanSheet(ctx, data, shape, targets, rules, nil, nil)
-	if err == nil && actual != shape {
+	if err == nil && !sameSheetShape(actual, shape, p.layout.ArraysReady) {
 		err = ErrBinding
 	}
 	return targets, data, err
@@ -202,12 +229,19 @@ func (p *xlsxPackage) worksheetPatches(ctx context.Context, data []byte, targets
 				style = v.Style
 			}
 			if edit.Kind == "" && original.value.Kind != "missing" {
-				stylePatches, err := removeXMLAttributes(data, original.from, original.tagEnd, "s")
+				tag := original.openTag
+				if len(tag) == 0 && data != nil {
+					tag = data[original.from:original.tagEnd]
+				}
+				if len(tag) < 2 {
+					return nil, nil, false, ErrXLSX
+				}
+				stylePatches, err := removeXMLAttributesTag(tag, original.from, "s")
 				if err != nil {
 					return nil, nil, false, err
 				}
 				end := original.tagEnd - 1
-				if data[end-1] == '/' {
+				if tag[len(tag)-2] == '/' {
 					end--
 				}
 				patches = append(patches, stylePatches...)
@@ -226,6 +260,9 @@ func (p *xlsxPackage) worksheetPatches(ctx context.Context, data []byte, targets
 			}
 			if original.value.Kind == "formula" {
 				output.Formulas--
+			}
+			if original.formula.kind == "array" && v.Kind != "formula" {
+				output.Arrays--
 			}
 			if v.Kind == "formula" {
 				output.Formulas++
@@ -272,7 +309,11 @@ func (p *xlsxPackage) worksheetPatches(ctx context.Context, data []byte, targets
 		if !expanded.single() {
 			ref += ":" + workbook.ColumnName(expanded.lastCol) + strconv.Itoa(expanded.lastRow)
 		}
-		ps, err := setXMLAttribute(data, targets.dimensionStart, targets.dimensionEnd, "ref", ref)
+		tag := targets.dimensionTag
+		if len(tag) == 0 && data != nil {
+			tag = data[targets.dimensionStart:targets.dimensionEnd]
+		}
+		ps, err := setXMLAttributeTag(tag, targets.dimensionStart, "ref", ref)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -290,12 +331,19 @@ func firstUsed(current, added int) int {
 
 // Values are internal numeric flags or canonical A1 addresses.
 func setXMLAttribute(data []byte, from, to int, name, value string) ([]xmlPatch, error) {
-	patches, err := removeXMLAttributes(data, from, to, name)
+	return setXMLAttributeTag(data[from:to], from, name, value)
+}
+
+func setXMLAttributeTag(tag []byte, from int, name, value string) ([]xmlPatch, error) {
+	if len(tag) < 2 {
+		return nil, ErrXLSX
+	}
+	patches, err := removeXMLAttributesTag(tag, from, name)
 	if err != nil {
 		return nil, err
 	}
-	pos := to - 1
-	if data[pos-1] == '/' {
+	pos := from + len(tag) - 1
+	if tag[len(tag)-2] == '/' {
 		pos--
 	}
 	return append(patches, xmlPatch{pos, pos, " " + name + "=\"" + value + "\""}), nil
@@ -321,7 +369,10 @@ func sharedCountPatches(ctx context.Context, data []byte) ([]xmlPatch, error) {
 }
 
 func removeXMLAttributes(data []byte, from, to int, names ...string) ([]xmlPatch, error) {
-	tag := data[from:to]
+	return removeXMLAttributesTag(data[from:to], from, names...)
+}
+
+func removeXMLAttributesTag(tag []byte, from int, names ...string) ([]xmlPatch, error) {
 	pos := 1
 	space := func(b byte) bool { return b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 	for pos < len(tag) && !space(tag[pos]) && tag[pos] != '/' && tag[pos] != '>' {
@@ -412,22 +463,40 @@ func writeXLSX(ctx context.Context, dst io.Writer, src *workbook.EditSourceFile,
 	if len(p.layout.Sheets) != len(layout.Sheets) || p.layout.Structured && !layout.Structured {
 		return result, ErrBinding
 	}
+	verifiedLayout := false
+	if layout.checkedSource != "" && layout.checkedSource == proof && layout.checkedLayout == layout.signature() {
+		if err = VerifySource(ctx, src, proof); err != nil {
+			return result, err
+		}
+		verifiedLayout = true
+	}
 	if layout.Structured {
 		p.layout.Structured = true
 		p.layout.GridEditing = layout.GridEditing
-		if layout.checkedSource != "" && layout.checkedSource == proof && layout.checkedLayout == layout.signature() {
-			if err = VerifySource(ctx, src, proof); err != nil {
-				return result, err
-			}
+		if verifiedLayout {
 			p.layout = layout
-		} else if err = p.inspectWorksheets(ctx); err != nil {
+		} else if err = p.inspectWorksheets(ctx, false); err != nil {
 			return result, err
 		}
-		if !slices.Equal(p.layout.Sheets, layout.Sheets) || !slices.Equal(p.layout.Rules, layout.Rules) {
+		if len(p.layout.Sheets) != len(layout.Sheets) || !slices.Equal(p.layout.Rules, layout.Rules) {
 			return result, ErrBinding
+		}
+		for i := range layout.Sheets {
+			if !sameSheetShape(p.layout.Sheets[i], layout.Sheets[i], layout.ArraysReady) {
+				return result, ErrBinding
+			}
 		}
 	}
 	result.Layout.Sheets = slices.Clone(layout.Sheets)
+	if layout.Structured && !layout.ArraysReady {
+		for i := range result.Layout.Sheets {
+			result.Layout.Sheets[i].Arrays = p.layout.Sheets[i].Arrays
+		}
+		result.Layout.ArraysReady = true
+		p.layout.ArraysReady = true
+	} else {
+		p.layout.ArraysReady = layout.ArraysReady
+	}
 	bound := Layout{XLSX: &layout}
 	rulesBySheet := map[string][]editdoc.Rule{}
 	for i, rule := range ruleEdits {
@@ -499,35 +568,13 @@ func writeXLSX(ctx context.Context, dst io.Writer, src *workbook.EditSourceFile,
 			result.PivotCachesAfterCalc++
 		}
 	}
-	for i, shape := range layout.Sheets {
+	for i := range layout.Sheets {
+		shape := result.Layout.Sheets[i]
 		if shape.Name != p.layout.Sheets[i].Name || shape.Part != p.layout.Sheets[i].Part {
 			return result, ErrBinding
 		}
 		output := &result.Layout.Sheets[i]
 		output.Rules = ruleCounts[shape.Name]
-		var groups map[int]bool
-		if len(bySheet[shape.Name]) > 0 || len(rulesBySheet[shape.Name]) > 0 {
-			var ruleScan xlsxRuleScan
-			targets, data, err := p.findTargets(ctx, shape, bySheet[shape.Name], &ruleScan)
-			if err != nil {
-				return result, err
-			}
-			changes, values, text, err := p.worksheetPatches(ctx, data, targets, edits, output, validateXLSXNumber)
-			if err != nil {
-				return result, err
-			}
-			rulePatches, err := ruleScan.patches(data, rulesBySheet[shape.Name])
-			if err != nil {
-				return result, err
-			}
-			patches[shape.Part] = append(changes, rulePatches...)
-			groups = targets.changedGroups
-			formulaEdit = formulaEdit || targets.formulaEdit
-			for position, cell := range values {
-				result.cells[position] = cell
-			}
-			touchesText = touchesText || text
-		}
 		recalc := dirty
 		if layout.Structured {
 			recalc = affected[shape.Name]
@@ -535,12 +582,75 @@ func writeXLSX(ctx context.Context, dst io.Writer, src *workbook.EditSourceFile,
 				return result, ErrBinding
 			}
 		}
+		needsInvalidate := shape.Formulas > 0 && (recalc || !layout.Structured && shape.Formulas != shape.Cached)
+		var groups map[int]bool
+		fusedInvalidation := false
+		if len(bySheet[shape.Name]) > 0 || len(rulesBySheet[shape.Name]) > 0 {
+			targets, err := newSheetTargets(shape, bySheet[shape.Name])
+			if err != nil {
+				return result, err
+			}
+			var ruleScan xlsxRuleScan
+			var cachePatches []xmlPatch
+			var structure worksheetStructure
+			var visitFormula func(row, col int, cell sheetCell) error
+			if needsInvalidate {
+				if recalc {
+					structure.visitArrayResult = func(row, col int, c sheetCell) error {
+						var blank strings.Builder
+						cellXML(&blank, editdoc.Address{Sheet: shape.Name, Row: row, Col: col}, c.style, editdoc.Value{Kind: "blank"})
+						cachePatches = append(cachePatches, xmlPatch{c.from, c.to, blank.String()})
+						return nil
+					}
+				}
+				visitFormula = func(row, col int, cell sheetCell) error {
+					if edit := edits[editdoc.Address{Sheet: shape.Name, Row: row, Col: col}]; edit.Kind != "" || !recalc && cell.cache != nil {
+						return nil
+					}
+					ps, err := clearFormulaResult(nil, cell)
+					cachePatches = append(cachePatches, ps...)
+					return err
+				}
+			}
+			fastSkipUntil := 0
+			if verifiedLayout && shape.Formulas == 0 && len(rulesBySheet[shape.Name]) == 0 && len(targets.rows) > 0 {
+				maxRow := targets.rows[len(targets.rows)-1].row
+				fastSkipUntil = ((maxRow-1)/16 + 1) * 16
+			}
+			actual, err := p.scanSheetPart(ctx, shape, targets, &ruleScan, visitFormula, &structure, fastSkipUntil)
+			if err == nil && fastSkipUntil == 0 && !sameSheetShape(actual, shape, p.layout.ArraysReady) {
+				err = ErrBinding
+			}
+			if err != nil {
+				return result, err
+			}
+			changes, values, text, err := p.worksheetPatches(ctx, nil, targets, edits, output, validateXLSXNumber)
+			if err != nil {
+				return result, err
+			}
+			rulePatches, err := ruleScan.patches(nil, rulesBySheet[shape.Name])
+			if err != nil {
+				return result, err
+			}
+			combined := append(changes, rulePatches...)
+			groups = targets.changedGroups
+			if needsInvalidate && len(groups) == 0 {
+				combined = append(combined, cachePatches...)
+				fusedInvalidation = true
+			}
+			patches[shape.Part] = combined
+			formulaEdit = formulaEdit || targets.formulaEdit
+			for position, cell := range values {
+				result.cells[position] = cell
+			}
+			touchesText = touchesText || text
+		}
 		if recalc {
 			output.Cached, output.SharedCached = 0, 0
 			touchesText = touchesText || shape.SharedCached > 0
 		}
 		result.FormulasPending += output.Formulas - output.Cached
-		if shape.Formulas > 0 && (recalc || !layout.Structured && shape.Formulas != shape.Cached) {
+		if needsInvalidate && !fusedInvalidation {
 			invalidate[shape.Part] = invalidatedSheet{shape, recalc, groups}
 		}
 	}
@@ -586,11 +696,7 @@ func writeXLSX(ctx context.Context, dst io.Writer, src *workbook.EditSourceFile,
 	return p.writePackage(ctx, dst, src, proof, result, func(part string) ([]xmlPatch, error) {
 		changes := patches[part]
 		if sheet, ok := invalidate[part]; ok {
-			data, err := p.readPart(ctx, part)
-			if err != nil {
-				return nil, err
-			}
-			return p.formulaCachePatches(ctx, data, sheet.shape, edits, sheet.dirty, sheet.groups, changes)
+			return p.formulaCachePatches(ctx, sheet.shape, edits, sheet.dirty, sheet.groups, changes)
 		}
 		return changes, nil
 	})

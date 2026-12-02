@@ -186,9 +186,92 @@ func (a *App) handleRowViewStart(w http.ResponseWriter, r *http.Request) {
 	a.rowViewLatest[meta.Path] = job.ID
 	pruneRowViewTasksLocked(a.rowViewJobs)
 	a.mu.Unlock()
+	if req.FilterID == "" {
+		if releaseScan, ok := a.tryBackgroundQuery(); ok {
+			unpinSync := unpin
+			unpin = nil // runRowViewSync owns the source pin
+			published := a.runRowViewSync(r.Context(), wb, meta, idx, settings, revision, settingsWarning, req, path, unpinSync, reuse, releaseScan, job)
+			if published != nil {
+				defer published.close()
+				writeJSON(w, map[string]any{
+					"jobId":  job.ID,
+					"status": "done",
+					"viewId": published.data.id,
+					"view":   published.statePayload(),
+				})
+				return
+			}
+			job.mu.RLock()
+			status, errMsg := job.Status, job.Error
+			job.mu.RUnlock()
+			writeJSON(w, map[string]any{
+				"jobId":  job.ID,
+				"status": status,
+				"error":  errMsg,
+			})
+			return
+		}
+	}
 	go a.runRowView(wb, meta, idx, filtered, settings, revision, settingsWarning, req, path, unpin, reuse, job)
 	unpin = nil // job, then the published snapshot, owns the source pin and order
 	writeJSON(w, map[string]any{"jobId": job.ID})
+}
+
+func (a *App) runRowViewSync(reqCtx context.Context, wb *workbook.Workbook, meta workbook.SheetMeta, idx *workbook.SheetIndex, settings workbook.AxisViewSettings, revision int64, settingsWarning string, req rowViewRequest, path string, unpin func(), reuse *workbook.AxisVisibility, releaseScan func(), job *rowViewTask) *sheetRowView {
+	defer close(job.done)
+	defer job.cancel()
+	stopCancel := context.AfterFunc(reqCtx, job.cancel)
+	defer stopCancel()
+	defer releaseScan()
+	defer func() {
+		if unpin != nil {
+			unpin()
+		}
+	}()
+	var err error
+	defer func() {
+		if err != nil {
+			job.mu.Lock()
+			if job.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				job.Status = "cancelled"
+			} else {
+				job.Status, job.Error = "error", "生成可见行视图失败："+err.Error()
+			}
+			job.mu.Unlock()
+		}
+	}()
+	job.mu.Lock()
+	job.Status = "running"
+	job.Total = idx.RowCount()
+	job.mu.Unlock()
+	a.cacheMu.RLock()
+	defer a.cacheMu.RUnlock()
+	if err = wb.CheckSourceUnchanged(); err != nil {
+		return nil
+	}
+	visibility := reuse
+	if visibility == nil {
+		var layout workbook.SourceLayout
+		layout, err = wb.SourceLayoutContext(job.ctx, meta, idx)
+		if err != nil {
+			return nil
+		}
+		visibility, err = layout.BuildAxisVisibility(job.ctx, "row", workbook.MaxRowsForIndex(idx), settings)
+		if err != nil {
+			return nil
+		}
+	}
+	v := ownSheetRowView(&sheetRowViewData{id: job.ID, wb: wb, idx: idx, meta: meta, filterID: "", sorted: false, settings: settings, revision: revision, settingsWarning: settingsWarning, visibility: visibility, projection: nil, filter: nil, created: time.Now(), unpin: unpin})
+	unpin = nil
+	defer func() { v.close() }()
+	if err = a.publishRowView(v, job, req.Persist, req.ExpectedRevision, path, durableConfigOps); err != nil {
+		return nil
+	}
+	published, retainErr := v.retain()
+	if retainErr != nil {
+		return nil
+	}
+	return published
 }
 
 func pruneRowViewTasksLocked(jobs map[string]*rowViewTask) {
@@ -422,10 +505,7 @@ func (a *App) handleRowView(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, 404, "service.rowViewTasks.visibleRowViewInvalidReopen")
 		return
 	}
-	payload := v.payload()
-	payload["hiddenRanges"] = v.data.visibility.HiddenRanges()
-	payload["groupCount"] = v.data.visibility.GroupCount()
-	writeJSON(w, payload)
+	writeJSON(w, v.statePayload())
 }
 
 func (a *App) handleRowViewGroups(w http.ResponseWriter, r *http.Request) {

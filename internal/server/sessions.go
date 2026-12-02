@@ -1,9 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
-
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,10 +47,11 @@ var (
 )
 
 type sessionAccess struct {
-	page         string
-	generation   uint64 // nonzero only on an explicit attach
-	background   bool
-	existingOnly bool
+	page          string
+	generation    uint64 // nonzero only on an explicit attach
+	background    bool
+	existingOnly  bool
+	prewarmLaunch bool
 }
 
 // The caller owns one request until it releases the returned session. This
@@ -91,7 +93,7 @@ func (a *App) acquireSession(id, launchPath string, access sessionAccess) (*brow
 			}
 		}
 		var err error
-		s, err = a.newBrowserSession(launchPath)
+		s, err = a.newBrowserSessionWithPrewarm(launchPath, access.prewarmLaunch)
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +135,10 @@ func (a *App) releaseSession(s *browserSession) {
 }
 
 func (a *App) newBrowserSession(launchPath string) (*browserSession, error) {
+	return a.newBrowserSessionWithPrewarm(launchPath, false)
+}
+
+func (a *App) newBrowserSessionWithPrewarm(launchPath string, prewarmLaunch bool) (*browserSession, error) {
 	child, err := newApp()
 	if err != nil {
 		return nil, err
@@ -144,19 +150,41 @@ func (a *App) newBrowserSession(launchPath string) (*browserSession, error) {
 	routes := child.routes()
 	if launchPath != "" {
 		child.launchPath = launchPath
+		launchCtx, launchCancel := context.WithCancel(context.Background())
+		child.launchCancel = launchCancel
 		next := routes
 		open := sync.OnceFunc(func() {
-			defer func() { child.mu.Lock(); child.launchPath = ""; child.mu.Unlock() }()
+			defer func() {
+				child.mu.Lock()
+				child.launchPath = ""
+				child.mu.Unlock()
+			}()
+			if launchCtx.Err() != nil {
+				return
+			}
 			if err := child.OpenPath(launchPath); err != nil {
 				child.mu.Lock()
 				child.startupError = err
 				child.mu.Unlock()
+				return
 			}
+			if launchCtx.Err() != nil {
+				return
+			}
+			child.prewarmActiveSheetIndex(launchCtx)
 		})
 		routes = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			open()
 			next.ServeHTTP(w, r)
 		})
+		if prewarmLaunch {
+			done := make(chan struct{})
+			child.launchDone = done
+			go func() {
+				defer close(done)
+				open()
+			}()
+		}
 	}
 	return &browserSession{app: child, routes: routes, work: child.submitted}, nil
 }
@@ -220,13 +248,18 @@ func (a *App) PreparePathForLaunch(path string) (string, error) {
 	if a.restoreState.pending() {
 		return "", i18n.Error("service.sessions.completeRestorationProcessFirst")
 	}
+	prewarm := false
+	if path != "" {
+		_, statErr := os.Stat(path)
+		prewarm = statErr == nil
+	}
 	a.cacheResetMu.RLock()
 	defer a.cacheResetMu.RUnlock()
 	if a.restoreState.pending() {
 		return "", i18n.Error("service.sessions.completeRestorationProcessFirst")
 	}
 	id := randomID()
-	s, err := a.acquireSession(id, path, sessionAccess{})
+	s, err := a.acquireSession(id, path, sessionAccess{prewarmLaunch: prewarm})
 	if err != nil {
 		return "", err
 	}

@@ -18,6 +18,7 @@ import (
 
 	"excellens/internal/editdoc"
 	"excellens/internal/formats"
+	"excellens/internal/zipread"
 )
 
 const (
@@ -71,6 +72,7 @@ func openXLSXPackage(r io.ReaderAt, size int64) (*xlsxPackage, error) {
 	if err != nil {
 		return nil, err
 	}
+	zipread.UseDeflate(z)
 	if len(z.File) > formats.EditOfficeParts {
 		return nil, fmt.Errorf("%w：ZIP 条目数量超限", ErrXLSX)
 	}

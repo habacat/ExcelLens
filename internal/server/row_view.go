@@ -125,6 +125,14 @@ func (v *sheetRowView) payload() map[string]any {
 	}
 }
 
+func (v *sheetRowView) statePayload() map[string]any {
+	defer runtime.KeepAlive(v)
+	payload := v.payload()
+	payload["hiddenRanges"] = v.data.visibility.HiddenRanges()
+	payload["groupCount"] = v.data.visibility.GroupCount()
+	return payload
+}
+
 func pruneRowViewsLocked(views map[string]*sheetRowView, keep int) {
 	for len(views) > keep {
 		oldest := ""

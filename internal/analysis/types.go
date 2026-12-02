@@ -17,14 +17,25 @@ import (
 const MaxSourceColumns = 256
 const MaxSourceFields = 80
 
+const (
+	exactStateUnset   uint8 = 0
+	exactStateFixed   uint8 = 1
+	exactStateRat     uint8 = 2
+	exactStateInvalid uint8 = 3
+)
+
 type Value struct {
 	exact            *big.Rat // immutable calculated number for this row only, never serialized or inferred from text
-	Text             string   `json:"text"`
-	Display          string   `json:"display,omitempty"`
-	Numeric          bool     `json:"numeric,omitempty"`
-	MissingCache     bool     `json:"missingCache,omitempty"`
-	ConversionFailed bool     `json:"conversionFailed,omitempty"`
-	Textual          bool     `json:"textual,omitempty"` // trusted text eligibility; not type inference
+	exactLo          uint64
+	exactHi          uint64
+	Text             string `json:"text"`
+	Display          string `json:"display,omitempty"`
+	Numeric          bool   `json:"numeric,omitempty"`
+	MissingCache     bool   `json:"missingCache,omitempty"`
+	ConversionFailed bool   `json:"conversionFailed,omitempty"`
+	Textual          bool   `json:"textual,omitempty"` // trusted text eligibility; not type inference
+	exactScale       uint8
+	exactState       uint8
 }
 type Record struct {
 	Number   int              `json:"number"`

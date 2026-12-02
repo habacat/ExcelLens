@@ -43,7 +43,7 @@ func (w *Workbook) FilterSheetResumable(ctx context.Context, idx *SheetIndex, ru
 		}
 		return state, nil
 	}
-	scanner, err := newFilterScanner(w, idx, rules, nil, state.Next == 0)
+	scanner, err := newFilterScanner(w, idx, rules, nil, state.Next == 0, false)
 	if err != nil {
 		return state, err
 	}
@@ -93,7 +93,7 @@ func (w *Workbook) SortFilteredRowOrder(ctx context.Context, idx *SheetIndex, fi
 		return nil, errors.New("排序阶段行序与来源索引不一致")
 	}
 	whole := rows.Len() == idx.RowCount() && rows.Increasing()
-	scanner, err := newFilterScanner(w, idx, nil, keys, whole)
+	scanner, err := newFilterScanner(w, idx, nil, keys, whole, false)
 	if err != nil {
 		return nil, err
 	}

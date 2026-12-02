@@ -22,6 +22,7 @@ type xlsxRuleScan struct {
 	sheet                         string
 	count                         string
 	from, tagEnd, closeAt, insert int
+	openTag                       []byte
 	nodes                         []ruleElement
 	node                          ruleElement
 	first, second                 bool
@@ -245,17 +246,24 @@ func (s xlsxRuleScan) patches(data []byte, changes []editdoc.Rule) ([]xmlPatch, 
 		text := fmt.Sprintf(`<dataValidations xmlns="%s" count="%d">%s</dataValidations>`, mainNS, added, appended.String())
 		return append(patches, xmlPatch{s.insert, s.insert, text}), nil
 	}
+	tag := s.openTag
+	if len(tag) == 0 && data != nil {
+		tag = data[s.from:s.tagEnd]
+	}
+	if len(tag) < 2 {
+		return nil, ErrXLSX
+	}
 	end := s.tagEnd - 1
 	if s.count != "" {
-		counts, err := removeXMLAttributes(data, s.from, s.tagEnd, "count")
+		counts, err := removeXMLAttributesTag(tag, s.from, "count")
 		if err != nil {
 			return nil, err
 		}
 		patches = append(patches, counts...)
 	}
 	count := fmt.Sprintf(` count="%d"`, len(s.nodes)+added)
-	if data[end-1] == '/' {
-		name := strings.Fields(string(data[s.from+1 : end-1]))[0]
+	if tag[len(tag)-2] == '/' {
+		name := strings.Fields(string(tag[1 : len(tag)-2]))[0]
 		return append(patches, xmlPatch{end - 1, s.tagEnd, count + ">" + appended.String() + "</" + name + ">"}), nil
 	}
 	return append(patches, xmlPatch{end, end, count}, xmlPatch{s.closeAt, s.closeAt, appended.String()}), nil

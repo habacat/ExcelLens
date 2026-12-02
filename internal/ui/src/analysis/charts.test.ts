@@ -825,3 +825,114 @@ test('pareto and treemap render interactive shapes and block false drill clicks 
     h.restore();
   }
 });
+
+test('pareto and treemap sort all valid positive categories before applying capacity cap and use full-positive denominator', () => {
+  const h = setup();
+  try {
+    // 50 categories in ascending / unsorted order:
+    // - indices 0..4 are negative/zero (must be excluded without consuming the plotting cap)
+    // - indices 5..47 have values 10..430 (step 10)
+    // - index 48 = 9007199254740992, index 49 = 9007199254740993 (exact order beyond float64)
+    // Using a second clean integer dataset first for exact closed-form denominator assertions.
+    const rows = Array.from({ length: 50 }, (_, i) => {
+      const val = i < 4 ? -(i + 1) * 10 : i === 4 ? 0 : (i - 4) * 10; // 45 positive rows: 10, 20, ..., 450
+      return { keys: [`Cat-${String(i).padStart(2, '0')}`], values: [makeCell(String(val))] };
+    });
+    // Independent oracle: 45 valid positive values = 10 * (1 + 2 + ... + 45) = 10 * 1035 = 10350.
+    const fullPositiveSum = 10350;
+    // Top 24 positive values = 450, 440, ..., 220 (indices 49 down to 26), sum = 24 * (450 + 220) / 2 = 8040.
+    const top24Sum = 8040;
+    const expectedParetoCoverage = top24Sum / fullPositiveSum; // 8040 / 10350 ≈ 0.77681159
+    // Top 36 positive values = 450, 440, ..., 100 (indices 49 down to 14), sum = 36 * (450 + 100) / 2 = 9900.
+    const top36Sum = 9900;
+    const expectedTreemapCoverage = top36Sum / fullPositiveSum; // 9900 / 10350 ≈ 0.95652174
+
+    const data: ChartResultLike = { columnKeys: ['金额'], rows };
+    const ctx = h.canvas.getContext('2d');
+    assert.ok(ctx);
+
+    // 1. Pareto sorts all 45 positive categories FIRST (highest at index 49), then takes top 24.
+    const pDesc = describeChart(data, 'pareto');
+    assert.equal(pDesc.totalRows, 50);
+    assert.equal(pDesc.consideredRows, 50);
+    assert.equal(pDesc.positiveRows, 45);
+    assert.equal(pDesc.negativeExcluded, true);
+    assert.equal(pDesc.denominatorScope, 'all_positive_in_result');
+    assert.equal(pDesc.rowIndices.length, 24);
+    assert.equal(pDesc.rowIndices[0], 49);
+    assert.equal(pDesc.rowIndices[23], 26);
+    assert.ok(Math.abs((pDesc.plottedPositiveShare ?? 0) - expectedParetoCoverage) < 1e-12);
+
+    const picked: (readonly string[])[] = [];
+    drawChart(h.canvas, data, 'pareto', (keys) => picked.push(keys));
+    h.text.length = 0;
+    const pareto = paintChart(ctx, 800, 360, data, 'pareto', {}, undefined, { showLabels: true });
+    assert.equal(pareto.status, 'ok');
+    assert.equal(pareto.hit.length, 24);
+    const bar0 = pareto.hit[0];
+    const barLast = pareto.hit[23];
+    assert.ok(bar0 && !bar0.pie && !bar0.legend && bar0.row === 49);
+    assert.ok(barLast && !barLast.pie && !barLast.legend && barLast.row === 26);
+    // Bar 0 share = 450 / 10350 = 4.3478% (NOT 450 / 8040 = 5.6%!), final cumulative = 77.7% (NOT 100.0%!).
+    assert.ok(bar0.tipText?.includes('4.3%'), bar0.tipText);
+    assert.ok(barLast.tipText?.includes('77.7%'), barLast.tipText);
+    assert.ok(!barLast.tipText?.includes('100.0%'), barLast.tipText);
+    // Scope annotation explicitly communicates full-positive denominator and 77.7% plotted share.
+    assert.ok(h.text.some((t) => t.value.includes('45') && t.value.includes('24') && t.value.includes('77.7%')));
+    // Clicking bar 0 drills into the real original row #49 ('Cat-49').
+    const clickEv = new Event('click') as PointerEvent;
+    Object.defineProperty(clickEv, 'clientX', { value: bar0.x + bar0.w / 2 });
+    Object.defineProperty(clickEv, 'clientY', { value: bar0.y + bar0.h / 2 });
+    h.canvas.onclick?.(clickEv);
+    assert.deepEqual(picked, [['Cat-49']]);
+
+    // 2. Treemap sorts all 45 positive categories FIRST, then takes top 36 and reports full-positive shares.
+    const tDesc = describeChart(data, 'treemap');
+    assert.equal(tDesc.consideredRows, 50);
+    assert.equal(tDesc.positiveRows, 45);
+    assert.equal(tDesc.rowIndices.length, 36);
+    assert.equal(tDesc.rowIndices[0], 49);
+    assert.equal(tDesc.rowIndices[35], 14);
+    assert.ok(Math.abs((tDesc.plottedPositiveShare ?? 0) - expectedTreemapCoverage) < 1e-12);
+
+    h.text.length = 0;
+    const treemap = paintChart(ctx, 800, 400, data, 'treemap', {}, undefined, { showLabels: true });
+    assert.equal(treemap.status, 'ok');
+    assert.equal(treemap.hit.length, 36);
+    const tile0 = treemap.hit[0];
+    assert.ok(tile0 && !tile0.pie && !tile0.legend && tile0.row === 49);
+    assert.ok(tile0.tipText?.includes('4.3%'), tile0.tipText);
+    assert.ok(h.text.some((t) => t.value.includes('45') && t.value.includes('36') && t.value.includes('95.7%')));
+
+    // 3. Exact tie-breaking & ordering beyond float64 precision (9007199254740993 before 9007199254740992).
+    const bigRows = [
+      ...Array.from({ length: 30 }, (_, i) => ({
+        keys: [`Small-${i}`],
+        values: [makeCell(String(i + 1))],
+      })),
+      { keys: ['BigLow'], values: [makeCell('9007199254740992')] },
+      { keys: ['BigHigh'], values: [makeCell('9007199254740993')] },
+    ];
+    const bigDesc = describeChart({ columnKeys: ['金额'], rows: bigRows }, 'pareto');
+    assert.equal(bigDesc.rowIndices[0], 31);
+    assert.equal(bigDesc.rowIndices[1], 30);
+
+    // 4. Truncated backend result with <= 24 rows explicitly marks truncated_result_positive scope.
+    const truncData: ChartResultLike = {
+      columnKeys: ['金额'],
+      truncated: true,
+      rows: [
+        { keys: ['A'], values: [makeCell('60')] },
+        { keys: ['B'], values: [makeCell('40')] },
+      ],
+    };
+    const truncDesc = describeChart(truncData, 'pareto');
+    assert.equal(truncDesc.denominatorScope, 'truncated_result_positive');
+    assert.equal(truncDesc.plottedPositiveShare, 1);
+    h.text.length = 0;
+    paintChart(ctx, 640, 300, truncData, 'pareto');
+    assert.ok(h.text.some((t) => t.value.includes('非全量合计') && t.value.includes('2')));
+  } finally {
+    h.restore();
+  }
+});

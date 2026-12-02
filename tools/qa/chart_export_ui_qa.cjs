@@ -101,4 +101,11 @@ async function compare(p){return p.run(async()=>{
   for(const f of [file,copy,million])assert.equal(hash(f),hashes[path.basename(f)]);assert.equal(await p.evaluate('window.chartQA.alerts.length'),0);assert.equal(report.errors.length,0);report.sourceSHA256=hashes;report.sourceUnchanged=true;
   execFileSync('go',['run','./tools/chartprobe','-dir',out,'-report',path.join(base,'chart-export-standard-roundtrip.json')],{cwd:root,stdio:'pipe',windowsHide:true});report.standardRoundtrip='PASS';report.result='PASS';
 }catch(error){report.errors.push(String(error.stack||error));if(h)try{report.failure=await h.page.run(()=>({status:document.getElementById('chartExportStatus')?.textContent,source:document.getElementById('fileBadge')?.textContent,dialogs:[...document.querySelectorAll('dialog[open]')].map(n=>n.id),metrics:document.getElementById('analysisMetrics')?.textContent,job:window.ExcelLensAnalytics?.diagnostics().resultJob,images:window.chartQA?.images.length,live:window.chartQA?.live.size,requests:window.chartQA?.requests.slice(-6)}));await shot(h.page,'chart-export-failure');}catch(diagnostic){report.errors.push(diagnostic.message);}}
-finally{if(h)await h.close();fs.writeFileSync(path.join(base,'chart-export-ui-browser.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));if(report.result!=='PASS')process.exitCode=1;}})();
+finally {
+  try { if (h) await h.close(); }
+  catch (error) { report.cleanupError = {code: error.code || error.name, operation: 'remove isolated QA directory'};
+    console.error(error); process.exitCode = 1; }
+  fs.writeFileSync(path.join(base,'chart-export-ui-browser.json'),JSON.stringify(report,null,2)+'\n');
+  console.log(JSON.stringify(report,null,2));
+  if (report.result !== 'PASS') process.exitCode = 1;
+}})();

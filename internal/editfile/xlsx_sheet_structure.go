@@ -6,8 +6,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"excellens/internal/calculator"
 	"excellens/internal/editdoc"
@@ -57,6 +59,8 @@ type worksheetStructure struct {
 	unknownScope     bool
 	protected        bool
 	window           bool
+	allowPromote     bool
+	promoted         bool
 
 	drawing, legacyDrawing, printer string
 }
@@ -105,7 +109,10 @@ func (p *xlsxPackage) preservedWorksheetElement(e xmlEvent, shape XLSXSheet, s *
 	kind := e.stack[1].Local
 	if kind == "sheetProtection" || kind == "protectedRanges" {
 		if !p.layout.Structured {
-			return true, errStructuredXLSX
+			if !s.allowPromote {
+				return true, errStructuredXLSX
+			}
+			s.promoted = true
 		}
 		if kind == "sheetProtection" {
 			if el, ok := e.token.(xml.StartElement); ok {
@@ -146,7 +153,10 @@ func (p *xlsxPackage) preservedWorksheetElement(e xmlEvent, shape XLSXSheet, s *
 		return false, nil
 	}
 	if !p.layout.Structured {
-		return true, errStructuredXLSX
+		if !s.allowPromote {
+			return true, errStructuredXLSX
+		}
+		s.promoted = true
 	}
 	if el, ok := e.token.(xml.StartElement); ok && len(e.stack) == 2 {
 		if !seen["sheetData"] || seen[kind] {
@@ -317,6 +327,90 @@ func (p *xlsxPackage) sourceFormulaTag(el xml.StartElement, cm string, row, col 
 	return tag, nil
 }
 
+func ordinaryFormulaAttrs(attrs []parsedAttr) bool {
+	for i := range attrs {
+		a := attrs[i]
+		if a.isNS {
+			continue
+		}
+		if a.space == "" && string(a.local) == "ca" && ruleBoolBytes(a.val) {
+			continue
+		}
+		if a.space == "" && string(a.local) == "t" && string(a.val) == "normal" {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (p *xlsxPackage) sourceFormulaTagAttrs(attrs []parsedAttr, cm string, row, col int) (sourceFormulaTag, error) {
+	var tag sourceFormulaTag
+	if ordinaryFormulaAttrs(attrs) && cm == "" {
+		return tag, nil
+	}
+	tBytes, _ := attrBytes(attrs, "t")
+	switch string(tBytes) {
+	case "shared":
+		tag.kind = "shared"
+	case "array":
+		tag.kind = "array"
+	default:
+		return tag, fmt.Errorf("%w：公式类型或属性", ErrXLSX)
+	}
+	if !p.layout.Structured {
+		return tag, errStructuredXLSX
+	}
+	var ok bool
+	switch tag.kind {
+	case "shared":
+		siBytes, _ := attrBytes(attrs, "si")
+		tag.group, ok = parseCanonicalNonNegIntBytes(siBytes, (1<<31)-1)
+		if !ok || cm != "" {
+			return tag, fmt.Errorf("%w：共享公式组", ErrXLSX)
+		}
+		for i := range attrs {
+			a := attrs[i]
+			if a.isNS {
+				continue
+			}
+			if a.space != "" {
+				return tag, fmt.Errorf("%w：共享公式组", ErrXLSX)
+			}
+			switch string(a.local) {
+			case "t", "si", "ref", "ca":
+			default:
+				return tag, fmt.Errorf("%w：共享公式组", ErrXLSX)
+			}
+		}
+	case "array":
+		for i := range attrs {
+			a := attrs[i]
+			if a.isNS {
+				continue
+			}
+			if a.space != "" {
+				return tag, fmt.Errorf("%w：数组公式属性", ErrXLSX)
+			}
+			switch string(a.local) {
+			case "t", "ref", "aca", "ca":
+			default:
+				return tag, fmt.Errorf("%w：数组公式属性", ErrXLSX)
+			}
+		}
+		tag.dynamic = cm != ""
+	}
+	refBytes, _ := attrBytes(attrs, "ref")
+	if len(refBytes) == 0 && tag.kind == "shared" {
+		return tag, nil
+	}
+	tag.area, ok = parseRect(string(refBytes))
+	if !ok || tag.area.firstRow != row || tag.area.firstCol != col {
+		return tag, fmt.Errorf("%w：公式锚点或覆盖范围", ErrXLSX)
+	}
+	return tag, nil
+}
+
 func (p *xlsxPackage) checkSourceFormula(ctx context.Context, s *worksheetStructure, tag sourceFormulaTag, body, sheet string, row, col int) error {
 	if s.window {
 		if body == "" && tag.kind != "shared" && tag.kind != "dataTable" {
@@ -435,7 +529,7 @@ func (p *xlsxPackage) parseFormula(ctx context.Context, body string, a editdoc.A
 
 type sheetDependencies map[string]map[string]bool
 
-func (p *xlsxPackage) inspectWorksheets(ctx context.Context) error {
+func (p *xlsxPackage) inspectWorksheets(ctx context.Context, allowPromote bool) error {
 	checked := slices.Clone(p.layout.Sheets)
 	var rules []editdoc.Rule
 	var generated []GeneratedArea
@@ -445,26 +539,126 @@ func (p *xlsxPackage) inspectWorksheets(ctx context.Context) error {
 	}
 	dependencies := make(sheetDependencies, len(checked))
 	locks := make(map[string]string)
-	for i, s := range checked {
-		data, err := p.readPart(ctx, s.Part)
-		if err != nil {
-			return err
+	type scannedSheet struct {
+		scanned   bool
+		sheet     XLSXSheet
+		rules     []ruleElement
+		structure worksheetStructure
+		err       error
+	}
+	results := make([]scannedSheet, len(checked))
+	runScan := func(indices []int, promote bool) {
+		scanOne := func(sctx context.Context, i int) {
+			s := checked[i]
+			var rs xlsxRuleScan
+			structure := worksheetStructure{allowPromote: promote}
+			if p.layout.Structured {
+				structure.dependencies = map[string]bool{}
+			}
+			var err error
+			s, err = p.scanSheetPart(sctx, s, nil, &rs, nil, &structure, 0)
+			if err != nil {
+				results[i] = scannedSheet{scanned: true, structure: structure, err: fmt.Errorf("工作表 %s：%w", s.Name, err)}
+				return
+			}
+			results[i] = scannedSheet{scanned: true, sheet: s, rules: rs.nodes, structure: structure}
 		}
-		var rs xlsxRuleScan
-		structure := worksheetStructure{}
-		if p.layout.Structured {
-			structure.dependencies = map[string]bool{}
+		if len(indices) > 1 && runtime.GOMAXPROCS(0) > 1 {
+			sctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			workers := min(runtime.GOMAXPROCS(0), 4, len(indices))
+			jobs := make(chan int, len(indices))
+			for _, i := range indices {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						if sctx.Err() != nil {
+							return
+						}
+						scanOne(sctx, i)
+						if results[i].err != nil && (!promote || !errors.Is(results[i].err, errStructuredXLSX)) {
+							cancel()
+						}
+					}
+				}()
+			}
+			wg.Wait()
+		} else {
+			for _, i := range indices {
+				scanOne(ctx, i)
+				if results[i].err != nil {
+					break
+				}
+			}
 		}
-		s, err = p.scanSheet(ctx, data, s, nil, &rs, nil, &structure)
-		if err != nil {
-			return fmt.Errorf("工作表 %s：%w", s.Name, err)
+	}
+
+	all := make([]int, len(checked))
+	for i := range checked {
+		all[i] = i
+	}
+	promotePass := allowPromote && !p.layout.Structured
+	runScan(all, promotePass)
+
+	if promotePass {
+		promoted := false
+		for i := range results {
+			if results[i].structure.promoted || errors.Is(results[i].err, errStructuredXLSX) {
+				promoted = true
+				break
+			}
 		}
+		if promoted {
+			p.layout.Structured = true
+			var rescan []int
+			for i := range results {
+				if !results[i].scanned || results[i].err != nil || results[i].sheet.Formulas > 0 {
+					rescan = append(rescan, i)
+				}
+			}
+			if len(rescan) > 0 {
+				runScan(rescan, false)
+			}
+		}
+	}
+
+	var firstErr error
+	for i := range results {
+		if results[i].err == nil {
+			continue
+		}
+		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && ctx.Err() == nil && !errors.Is(results[i].err, context.Canceled)) {
+			firstErr = results[i].err
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	tails := make(map[string]sheetTailSnapshot, len(results))
+	for i := range results {
+		s := results[i].sheet
 		checked[i] = s
-		for _, node := range rs.nodes {
+		for _, node := range results[i].rules {
 			rules = append(rules, node.rule)
 		}
-		dependencies[s.Name] = structure.dependencies
-		for _, rect := range structure.arrayRanges {
+		st := results[i].structure
+		dependencies[s.Name] = st.dependencies
+		tails[s.Name] = sheetTailSnapshot{
+			protected:    st.protected,
+			merges:       slices.Clone(st.merges),
+			filter:       st.filter,
+			filtered:     st.filtered,
+			hasRules:     st.hasRules,
+			unknownScope: st.unknownScope,
+			validTail:    !st.hasRules && !st.unknownScope && len(st.blocks) == 0,
+		}
+		for _, rect := range st.arrayRanges {
 			if !rect.single() {
 				addArea(s.Name, rect, s.Name, false)
 			}
@@ -507,6 +701,7 @@ func (p *xlsxPackage) inspectWorksheets(ctx context.Context) error {
 	}
 	p.layout.Sheets, p.layout.Rules = checked, rules
 	p.layout.Generated = generated
+	p.layout.checkedTails = tails
 	p.layout.Inputs = map[string][]string{}
 	for sheet, upstream := range dependencies {
 		for input := range upstream {

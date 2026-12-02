@@ -56,7 +56,9 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 	}
 	h := sha256.New()
 	_, _ = io.WriteString(h, "ExcelLens-external-source-v2:\x00"+ext+"\x00")
-	if _, err := io.CopyBuffer(h, f, make([]byte, 1<<20)); err != nil {
+	// os.File implements WriterTo, so CopyBuffer would allocate its supplied
+	// buffer and then bypass it. Copy still hashes every byte including the WAL.
+	if _, err := io.Copy(h, f); err != nil {
 		return "", nil, err
 	}
 	// A SQLite WAL can contain committed rows not yet checkpointed into DB.
@@ -82,7 +84,7 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 				walStamp, walStampOK = Revision(wf, wi)
 			}
 			_, _ = io.WriteString(h, "\x00WAL\x00")
-			if _, copyErr := io.CopyBuffer(h, wf, make([]byte, 1<<20)); copyErr != nil {
+			if _, copyErr := io.Copy(h, wf); copyErr != nil {
 				return "", nil, copyErr
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {

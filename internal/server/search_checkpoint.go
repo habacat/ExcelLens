@@ -27,6 +27,9 @@ const searchCheckpointDriver = "source-search"
 func searchCheckpointSemantics(format, mode string) uint32 {
 	switch format {
 	case "xlsx":
+		if mode == "value" {
+			return 5 // Earlier checkpoints could skip values spanning XML search tiles.
+		}
 		return 4 // Date/currency display, XML row parsing and advanced numeric comparisons.
 	case "xls", "xls-html", "xlsb":
 		return 2 // Native cell interpretation or displayed values have changed.

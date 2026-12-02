@@ -111,6 +111,11 @@ func (root *App) cacheSourceProtection(dir string) (map[string]bool, error) {
 		sources = append(sources, path)
 	}
 	for _, tab := range root.activeBrowserWorkbooks() {
+		tab.mu.RLock()
+		if tab.launchPath != "" {
+			sources = append(sources, tab.launchPath)
+		}
+		tab.mu.RUnlock()
 		tab.archiveMu.Lock()
 		if view := tab.archiveView; view != nil {
 			sources = append(sources, view.rootPath)

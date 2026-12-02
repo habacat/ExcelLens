@@ -1,7 +1,6 @@
 package editfile
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -44,15 +43,6 @@ func (w *officeWindow) rebase(change xmlPatch) (xmlPatch, error) {
 	change.from += delta
 	change.to += delta
 	return change, nil
-}
-
-func officeWalk(ctx context.Context, f *zip.File, visit func(xmlEvent) error) error {
-	raw, err := f.Open()
-	if err != nil {
-		return err
-	}
-	defer raw.Close()
-	return walkXMLBuffered(ctx, bufio.NewReaderSize(raw, 64<<10), visit)
 }
 
 func walkXMLBuffered(ctx context.Context, r *bufio.Reader, visit func(xmlEvent) error) error {
@@ -103,7 +93,106 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 	var ownerArea cellRect
 	var body strings.Builder
 	ownerGroup = -1
-	err = officeWalk(ctx, f, func(e xmlEvent) error {
+	finishOwner := func(rawExpr string) {
+		parsed, err := p.parseFormula(ctx, rawExpr, editdoc.Address{Sheet: sheet.Name, Row: ownerArea.firstRow, Col: ownerArea.firstCol}, nil)
+		group := sharedGroup{area: ownerArea, formula: parsed}
+		if err == nil {
+			_, err = parsed.Shift(ownerArea.lastRow-ownerArea.firstRow, ownerArea.lastCol-ownerArea.firstCol)
+		}
+		if err != nil {
+			group.readOnly = "该共享公式组的相对引用需由 Excel 展开"
+		}
+		w.structure.groups[ownerGroup] = group
+		ownerGroup = -1
+	}
+	handler := &officeSheetDataHandler{
+		onRow: func(rAttr []byte, from int) error {
+			n, ok := parseCanonicalPositiveIntBytes(rAttr, formats.ExcelRows)
+			if !ok || n <= lastRow {
+				return fmt.Errorf("%w：工作表行坐标", ErrXLSX)
+			}
+			lastRow = n
+			_, needed := targets.spanBlocks[(n-1)/16]
+			for next < len(targets.rows) && targets.rows[next].row <= n {
+				needed = true
+				next++
+			}
+			if selected && !needed {
+				if err := keep(cursor, from); err != nil {
+					return err
+				}
+			}
+			if !selected && needed {
+				cursor = from
+			}
+			selected = needed
+			return nil
+		},
+		onCell: func(_, cmAttr []byte) error {
+			dynamic = len(cmAttr) > 0
+			return nil
+		},
+		onFormulaStart: func(tAttr, refAttr, siAttr []byte, _ int) (bool, error) {
+			if len(refAttr) == 0 {
+				return false, nil
+			}
+			area, ok := parseRect(string(refAttr))
+			if !ok {
+				return false, fmt.Errorf("%w：公式所属范围", ErrXLSX)
+			}
+			if !targets.intersects(area) {
+				return false, nil
+			}
+			switch string(tAttr) {
+			case "array", "dataTable":
+				if len(w.structure.arrayRanges) >= formats.EditXLSXRangeLimit {
+					return false, ErrXLSX
+				}
+				if string(tAttr) == "array" {
+					w.structure.arrayRanges = append(w.structure.arrayRanges, area)
+					if dynamic {
+						if w.structure.arrayDynamic == nil {
+							w.structure.arrayDynamic = map[cellRect]bool{}
+						}
+						w.structure.arrayDynamic[area] = true
+					}
+				} else {
+					w.structure.blocks = append(w.structure.blocks, ownedRange{area: area, reason: "模拟运算表的结果区域"})
+				}
+			case "shared":
+				group, ok := parseCanonicalNonNegIntBytes(siAttr, (1<<31)-1)
+				if !ok {
+					return false, ErrXLSX
+				}
+				if _, duplicate := w.structure.groups[group]; duplicate {
+					return false, fmt.Errorf("%w：共享公式组重复", ErrXLSX)
+				}
+				ownerGroup, ownerArea = group, area
+				body.Reset()
+				return true, nil
+			}
+			return false, nil
+		},
+		onFormulaPartial: func(chunk []byte) error {
+			if ownerGroup >= 0 {
+				if body.Len()+len(chunk) > formats.EditFormulaBytes {
+					return ErrXLSX
+				}
+				body.Write(chunk)
+			}
+			return nil
+		},
+		onFormulaEnd: func(rawBody []byte, _ int) error {
+			if ownerGroup >= 0 {
+				if len(rawBody) > formats.EditFormulaBytes {
+					return ErrXLSX
+				}
+				finishOwner(string(rawBody))
+			}
+			return nil
+		},
+	}
+	err = officeWalkFast(ctx, f, handler, func(e xmlEvent) error {
 		switch t := e.token.(type) {
 		case xml.StartElement:
 			if len(e.stack) == 3 && e.stack[1] == (xml.Name{Space: mainNS, Local: "sheetData"}) {
@@ -182,16 +271,7 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 			}
 		case xml.EndElement:
 			if ownerGroup >= 0 && e.local() == "f" {
-				parsed, err := p.parseFormula(ctx, body.String(), editdoc.Address{Sheet: sheet.Name, Row: ownerArea.firstRow, Col: ownerArea.firstCol}, nil)
-				group := sharedGroup{area: ownerArea, formula: parsed}
-				if err == nil {
-					_, err = parsed.Shift(ownerArea.lastRow-ownerArea.firstRow, ownerArea.lastCol-ownerArea.firstCol)
-				}
-				if err != nil {
-					group.readOnly = "该共享公式组的相对引用需由 Excel 展开"
-				}
-				w.structure.groups[ownerGroup] = group
-				ownerGroup = -1
+				finishOwner(body.String())
 			}
 			if len(e.stack) == 2 && t.Name == (xml.Name{Space: mainNS, Local: "sheetData"}) && !selected {
 				selected = true
@@ -239,7 +319,59 @@ func (p *xlsxPackage) officeGroupPatches(ctx context.Context, sheet XLSXSheet, w
 	var address editdoc.Address
 	var change *xmlPatch
 	materialized := 0
-	err := officeWalk(ctx, p.files[sheet.Part], func(e xmlEvent) error {
+	groupHandler := &officeSheetDataHandler{
+		onCell: func(rAttr, _ []byte) error {
+			col, row, ok := parseCanonicalCellRefBytes(rAttr)
+			if !ok {
+				var err error
+				col, row, err = workbook.ParseCellRef(string(rAttr))
+				if err != nil {
+					return err
+				}
+			}
+			address = editdoc.Address{Sheet: sheet.Name, Row: row, Col: col}
+			return nil
+		},
+		onFormulaStart: func(tAttr, _, siAttr []byte, from int) (bool, error) {
+			if string(tAttr) != "shared" {
+				return false, nil
+			}
+			group, ok := parseCanonicalNonNegIntBytes(siAttr, (1<<31)-1)
+			if !ok {
+				return false, ErrXLSX
+			}
+			if !w.targets.changedGroups[group] || edits[address].Kind != "" {
+				return false, nil
+			}
+			master, ok := w.structure.groups[group]
+			if !ok || master.readOnly != "" || !master.area.contains(address.Row, address.Col) {
+				return false, ErrBinding
+			}
+			value, err := master.formula.Shift(address.Row-master.area.firstRow, address.Col-master.area.firstCol)
+			if err != nil {
+				return false, err
+			}
+			var buf strings.Builder
+			buf.WriteString(`<f xmlns="` + mainNS + `">`)
+			_ = xml.EscapeText(&buf, []byte(value[1:]))
+			buf.WriteString("</f>")
+			materialized += buf.Len()
+			if materialized > formats.EditXLSXPartBytes {
+				return false, fmt.Errorf("%w：共享公式展开超限", ErrXLSX)
+			}
+			change = &xmlPatch{from: from, data: buf.String()}
+			return false, nil
+		},
+		onFormulaEnd: func(_ []byte, to int) error {
+			if change != nil {
+				change.to = to
+				changes = append(changes, *change)
+				change = nil
+			}
+			return nil
+		},
+	}
+	err := officeWalkFast(ctx, p.files[sheet.Part], groupHandler, func(e xmlEvent) error {
 		switch t := e.token.(type) {
 		case xml.StartElement:
 			if len(e.stack) == 4 && e.parent() == "row" && t.Name == (xml.Name{Space: mainNS, Local: "c"}) {

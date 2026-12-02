@@ -384,17 +384,15 @@ func (e *Engine) evalBinary(node *Expression[EvalValue], anchorRow, anchorCol in
 		}
 		e.TextBytes -= len(a) + len(b)
 		return TextValue(a + b), "", nil
-	case "+", "-", "*", "/", "^":
-		ar, errA := AsRat(left)
+	case "+", "-", "*", "/":
+		af, errA := asFloat64(left)
 		if errA != nil {
 			return *errA, "", nil
 		}
-		br, errB := AsRat(right)
+		bf, errB := asFloat64(right)
 		if errB != nil {
 			return *errB, "", nil
 		}
-		af, _ := ar.Float64()
-		bf, _ := br.Float64()
 		switch node.Op {
 		case "+":
 			return FloatResult(af + bf), "", nil
@@ -407,9 +405,17 @@ func (e *Engine) evalBinary(node *Expression[EvalValue], anchorRow, anchorCol in
 				return ErrorValue("#DIV/0!"), "", nil
 			}
 			return FloatResult(af / bf), "", nil
-		case "^":
-			return Power(ar, br), "", nil
 		}
+	case "^":
+		ar, errA := AsRat(left)
+		if errA != nil {
+			return *errA, "", nil
+		}
+		br, errB := AsRat(right)
+		if errB != nil {
+			return *errB, "", nil
+		}
+		return Power(ar, br), "", nil
 	}
 	return EvalValue{}, "条件格式公式尚未求值", nil
 }

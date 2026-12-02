@@ -119,26 +119,42 @@ func (a *App) compositionAnalysisSource(ctx context.Context, wb *workbook.Workbo
 			columns = append(columns, 1)
 			ids[1] = "C1"
 		}
-		err := source.scan(ctx, columns, func(row composition.Record) error {
-			book := source.data.books[row.Input]
-			scratch := strings.HasPrefix(origins[row.Input].Source, "scratch:")
+		inputTextAmounts := make([]bool, len(source.data.books))
+		inputTextClustering := make([]bool, len(source.data.books))
+		inputScratch := make([]bool, len(source.data.books))
+		for i, book := range source.data.books {
 			capability, _ := formats.Lookup(book.Format)
+			inputTextAmounts[i] = capability.TextAmounts
+			inputTextClustering[i] = capability.TextClustering
+			inputScratch[i] = strings.HasPrefix(origins[i].Source, "scratch:")
+		}
+		err := source.scan(ctx, columns, func(row composition.Record) error {
+			scratch := inputScratch[row.Input]
+			textAmounts := inputTextAmounts[row.Input]
+			textClustering := inputTextClustering[row.Input]
 			values := make(map[string]analysis.Value, len(row.Cells))
 			for _, mapped := range row.Cells {
 				if !mapped.Exists {
 					continue
 				}
 				cell := mapped.Data
-				numeric := sourceCellNumeric(book, cell)
+				var ex analysis.ExactNum
+				var numeric bool
 				if scratch {
-					numeric = analysis.IsNumericLiteral(cell.Raw)
+					ex, numeric = analysis.ParseExactLiteral(cell.Raw)
+				} else {
+					ex, numeric = sourceCellExact(textAmounts, cell)
 				}
 				text := cell.Display
 				if numeric {
 					text = cell.Raw
 				}
-				textual := (scratch || capability.TextClustering) && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
-				values[ids[mapped.Column]] = analysis.Value{Text: text, Display: cell.Display, Numeric: numeric, MissingCache: cell.CacheMissing, Textual: textual}
+				textual := (scratch || textClustering) && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
+				v := analysis.Value{Text: text, Display: cell.Display, Numeric: numeric, MissingCache: cell.CacheMissing, Textual: textual}
+				if numeric {
+					v.SetExact(ex)
+				}
+				values[ids[mapped.Column]] = v
 			}
 			return visit(analysis.Record{Number: row.Row, Sequence: row.Sequence, Origin: &origins[row.Input], Values: values})
 		})

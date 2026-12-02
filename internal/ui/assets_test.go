@@ -2,6 +2,8 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"regexp"
@@ -172,5 +174,62 @@ func TestRecoveryIndexLoadsSingleVersionedBundle(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^storage-recovery\.js\?v=[a-f0-9]{64}$`).MatchString(scripts[0][1]) {
 		t.Fatalf("unexpected recovery bundle script src: %s", scripts[0][1])
+	}
+	links := regexp.MustCompile(`<link rel="stylesheet" href="/assets/([^"]+)">`).FindAllStringSubmatch(page, -1)
+	if len(links) != 2 {
+		t.Fatalf("expected 2 recovery stylesheet links, got %d: %v", len(links), links)
+	}
+}
+
+func TestIndexBundlesStylesheetsInDocumentOrderWithMatchingETag(t *testing.T) {
+	pageBytes, err := Index("token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(pageBytes)
+	links := regexp.MustCompile(`<link rel="stylesheet" href="/assets/([^"]+)">`).FindAllStringSubmatch(page, -1)
+	if len(links) != 1 {
+		t.Fatalf("expected exactly 1 bundled stylesheet link, got %d: %v", len(links), links)
+	}
+	if !regexp.MustCompile(`^app-bundle\.css\?v=[a-f0-9]{64}$`).MatchString(links[0][1]) {
+		t.Fatalf("unexpected bundled stylesheet href: %s", links[0][1])
+	}
+	bundle, mime, etag, err := ReadAssetWithETag("app-bundle.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mime != "text/css; charset=utf-8" {
+		t.Fatalf("unexpected bundle mime: %s", mime)
+	}
+	digest := sha256.Sum256(bundle)
+	wantHash := hex.EncodeToString(digest[:])
+	if etag != `"`+wantHash+`"` {
+		t.Fatalf("etag = %q, want %q", etag, `"`+wantHash+`"`)
+	}
+	if links[0][1] != "app-bundle.css?v="+wantHash {
+		t.Fatalf("index link %q does not match bundle digest %q", links[0][1], wantHash)
+	}
+
+	rawIndex, err := Files.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLinks := indexStylesheetLinkRe.FindAllStringSubmatch(string(rawIndex), -1)
+	if len(rawLinks) < 20 {
+		t.Fatalf("expected source stylesheet links in web/index.html, got %d", len(rawLinks))
+	}
+	var expected bytes.Buffer
+	for _, m := range rawLinks {
+		part, partMime, partTag, partErr := ReadAssetWithETag(m[1])
+		if partErr != nil || partMime != "text/css; charset=utf-8" || partTag == "" {
+			t.Fatalf("individual stylesheet %s failed: mime=%q etag=%q err=%v", m[1], partMime, partTag, partErr)
+		}
+		if expected.Len() > 0 && expected.Bytes()[expected.Len()-1] != '\n' {
+			expected.WriteByte('\n')
+		}
+		expected.Write(part)
+	}
+	if !bytes.Equal(bundle, expected.Bytes()) {
+		t.Fatalf("bundled CSS bytes (%d) do not match ordered concatenation (%d)", len(bundle), expected.Len())
 	}
 }

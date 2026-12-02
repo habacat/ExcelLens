@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -147,34 +148,121 @@ func completeTextPrefix(f *os.File, size int64, encoding string) (int64, error) 
 	return 0, errors.New("TXT 片段末尾 64MB 内没有完整换行，无法安全确认记录边界；请重新获取完整文件")
 }
 
+type utf8BOMSkipper struct {
+	r       io.Reader
+	checked bool
+	pending []byte
+}
+
+func (s *utf8BOMSkipper) Read(p []byte) (int, error) {
+	if !s.checked {
+		s.checked = true
+		var bom [3]byte
+		n, err := io.ReadFull(s.r, bom[:])
+		if n == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+			if err != nil {
+				return 0, err
+			}
+		} else if n > 0 {
+			copied := copy(p, bom[:n])
+			if copied < n {
+				s.pending = append(s.pending[:0], bom[copied:n]...)
+			}
+			if err == io.ErrUnexpectedEOF || err == io.EOF {
+				if len(s.pending) == 0 {
+					return copied, io.EOF
+				}
+				return copied, nil
+			}
+			return copied, err
+		} else if err != nil {
+			return 0, err
+		}
+	}
+	if len(s.pending) > 0 {
+		n := copy(p, s.pending)
+		s.pending = s.pending[n:]
+		return n, nil
+	}
+	return s.r.Read(p)
+}
+
 func (w *Workbook) streamTextRows(emit func([]string) error, progress func(int64, int64, string)) error {
+	return w.streamTextRowsCore(emit, nil, nil, progress)
+}
+
+func (w *Workbook) streamTextRowsToWriter(writer *externalRowWriter, cancel <-chan struct{}, progress func(int64, int64, string)) error {
+	emitStrings := func(fields []string) error {
+		if cancel != nil && (writer.rows == 0 || writer.rows&255 == 0) {
+			select {
+			case <-cancel:
+				return errors.New("读取已取消")
+			default:
+			}
+		}
+		return writer.row(fields)
+	}
+	emitBytes := func(fields [][]byte) error {
+		if cancel != nil && (writer.rows == 0 || writer.rows&255 == 0) {
+			select {
+			case <-cancel:
+				return errors.New("读取已取消")
+			default:
+			}
+		}
+		return writer.rowBytes(fields)
+	}
+	return w.streamTextRowsCore(emitStrings, emitBytes, writer, progress)
+}
+
+func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitBytes func([][]byte) error, writer *externalRowWriter, progress func(int64, int64, string)) error {
 	f, err := os.Open(w.Path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	var raw io.Reader = f
+	totalSize := w.source.size
 	if w.source.textReadLimit > 0 {
 		raw = io.NewSectionReader(f, 0, w.source.textReadLimit)
+		totalSize = w.source.textReadLimit
 	}
 	input := &countingReader{r: raw}
-	// UTF-8 needs no transcoding. Pass buffered file bytes directly to
-	// encoding/csv: the previous line-decoder allocated and copied each
-	// physical line twice, including for quoted multi-line fields.
+	if writer != nil {
+		writer.setDimLenHint(func() int {
+			rows := max(writer.rows, 1)
+			cols := max(writer.cols, 1)
+			estRows := rows
+			if input.n > 0 && totalSize > input.n {
+				est := int64(rows) * totalSize / input.n
+				if est > int64(estRows) {
+					estRows = int(min(est, int64(maxExternalRows)))
+				}
+			}
+			return 3 + len(ColumnName(cols)) + len(strconv.Itoa(estRows))
+		})
+	}
 	var source io.Reader
 	directUTF8 := w.source.encoding == "UTF-8" || w.source.encoding == "UTF-8 BOM"
 	if directUTF8 {
-		buffered := bufio.NewReaderSize(input, 1<<20)
 		if w.source.encoding == "UTF-8 BOM" {
-			if hdr, err := buffered.Peek(3); err == nil && bytes.Equal(hdr, []byte{0xEF, 0xBB, 0xBF}) {
-				_, _ = buffered.Discard(3)
-			}
+			source = &utf8BOMSkipper{r: input}
+		} else {
+			source = input
 		}
-		source = buffered
 	} else {
 		source = newDecodedTextReader(input, w.source.encoding)
 	}
 	seen := int64(0)
+	reportProgress := func() {
+		if progress != nil && input.n-seen >= 1<<20 {
+			seen = input.n
+			progress(min(input.n, w.source.size), w.source.size, "正在解析文本并建立只读索引")
+		}
+	}
+	if w.source.fixed == nil && w.source.oracle == nil && w.source.delimiter != 0 {
+		return w.streamDelimitedRecordsCore(source, maxTextLine, directUTF8, emitStrings, emitBytes, reportProgress)
+	}
 	track := func(fields []string) error {
 		if directUTF8 {
 			for col, field := range fields {
@@ -183,13 +271,10 @@ func (w *Workbook) streamTextRows(emit func([]string) error, progress func(int64
 				}
 			}
 		}
-		if err := emit(fields); err != nil {
+		if err := emitStrings(fields); err != nil {
 			return err
 		}
-		if progress != nil && input.n-seen >= 1<<20 {
-			seen = input.n
-			progress(min(input.n, w.source.size), w.source.size, "正在解析文本并建立只读索引")
-		}
+		reportProgress()
 		return nil
 	}
 	return w.streamTextRecords(source, track)
@@ -225,9 +310,17 @@ func (w *Workbook) streamTextRecords(source io.Reader, track func([]string) erro
 }
 
 func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track func([]string) error) error {
-	const bufSize = 4096
-	// encoding/csv reuses this bufio.Reader. Account for one buffer of
-	// read-ahead while parsing, then enforce the exact logical record length.
+	return w.streamDelimitedRecordsCore(source, limit, false, track, nil, nil)
+}
+
+func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, validateUTF8 bool, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
+	bufSize := 1 << 20
+	if limit < bufSize {
+		bufSize = max(4096, limit)
+	}
+	// encoding/csv reuses this bufio.Reader directly (since bufSize >= 4096).
+	// Account for one buffer of read-ahead while parsing, then enforce the exact
+	// logical record length.
 	recordGuard := &boundedRecordReader{r: source, limit: limit + bufSize}
 	buffer := bufio.NewReaderSize(recordGuard, bufSize)
 	reader := csv.NewReader(buffer)
@@ -235,8 +328,157 @@ func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track fun
 	reader.FieldsPerRecord = -1
 	reader.LazyQuotes = w.Format == "txt"
 	reader.ReuseRecord = true
+
+	canFastUnquoted := w.source.delimiter > 0 && w.source.delimiter < 0x80 &&
+		w.source.delimiter != '"' && w.source.delimiter != '\r' && w.source.delimiter != '\n' &&
+		(w.Format != "txt" || w.source.delimiter != '|')
+	fastDelim := byte(w.source.delimiter)
+	var fieldBytes [][]byte
+	var fieldStrings []string
+
 	skippedLines := 0
-	for record := 1; ; record++ {
+	validatedBytes := 0
+	consecutiveSlow := 0
+	skipFastProbe := 0
+
+	for record := 1; ; {
+		if canFastUnquoted && skipFastProbe == 0 {
+			avail := buffer.Buffered()
+			if avail == 0 {
+				recordGuard.used = 0
+				_, err := buffer.Peek(1)
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				avail = buffer.Buffered()
+				validatedBytes = 0
+			}
+			peek, err := buffer.Peek(avail)
+			if err != nil && err != io.EOF {
+				return err
+			}
+			if validateUTF8 && validatedBytes == 0 && len(peek) > 0 {
+				if lastNL := bytes.LastIndexByte(peek, '\n'); lastNL >= 0 && utf8.Valid(peek[:lastNL+1]) {
+					validatedBytes = lastNL + 1
+				}
+			}
+			nextQuote := bytes.IndexByte(peek, '"')
+			if nextQuote < 0 {
+				nextQuote = len(peek)
+			}
+			nextCR := bytes.IndexByte(peek, '\r')
+			if nextCR < 0 {
+				nextCR = len(peek)
+			}
+			pos := 0
+			for pos < len(peek) {
+				b0 := peek[pos]
+				if b0 == '\n' {
+					pos++
+					skippedLines++
+					continue
+				}
+				if b0 == '\r' {
+					if pos+1 < len(peek) && peek[pos+1] == '\n' {
+						pos += 2
+						skippedLines++
+						if nextCR < pos {
+							if rel := bytes.IndexByte(peek[pos:], '\r'); rel >= 0 {
+								nextCR = pos + rel
+							} else {
+								nextCR = len(peek)
+							}
+						}
+						continue
+					}
+					break
+				}
+				nl := bytes.IndexByte(peek[pos:], '\n')
+				if nl < 0 {
+					break
+				}
+				lineEnd := pos + nl + 1
+				if lineEnd-pos > limit {
+					return fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
+				}
+				contentEnd := pos + nl
+				if nextQuote < contentEnd {
+					break
+				}
+				if nextCR < contentEnd {
+					if nextCR == contentEnd-1 {
+						contentEnd--
+						if rel := bytes.IndexByte(peek[lineEnd:], '\r'); rel >= 0 {
+							nextCR = lineEnd + rel
+						} else {
+							nextCR = len(peek)
+						}
+					} else {
+						break
+					}
+				}
+				content := peek[pos:contentEnd]
+				fieldBytes = fieldBytes[:0]
+				start := 0
+				for {
+					idx := bytes.IndexByte(content[start:], fastDelim)
+					if idx < 0 {
+						fieldBytes = append(fieldBytes, content[start:])
+						break
+					}
+					fieldBytes = append(fieldBytes, content[start:start+idx])
+					start += idx + 1
+				}
+				if validateUTF8 && lineEnd > validatedBytes {
+					for col, fb := range fieldBytes {
+						if !utf8.Valid(fb) {
+							return fmt.Errorf("第 %d 列含非法 UTF-8 字节；请检查原文件编码", col+1)
+						}
+					}
+				}
+				if trackBytes != nil {
+					if err := trackBytes(fieldBytes); err != nil {
+						return err
+					}
+				} else {
+					if cap(fieldStrings) < len(fieldBytes) {
+						fieldStrings = make([]string, len(fieldBytes))
+					} else {
+						fieldStrings = fieldStrings[:len(fieldBytes)]
+					}
+					for i, fb := range fieldBytes {
+						fieldStrings[i] = string(fb)
+					}
+					if err := trackStrings(fieldStrings); err != nil {
+						return err
+					}
+				}
+				pos = lineEnd
+				skippedLines++
+				record++
+				consecutiveSlow = 0
+			}
+			if pos > 0 {
+				_, _ = buffer.Discard(pos)
+				if validatedBytes > pos {
+					validatedBytes -= pos
+				} else {
+					validatedBytes = 0
+				}
+				if onProgress != nil {
+					onProgress()
+				}
+				if pos == len(peek) {
+					continue
+				}
+			}
+		} else if skipFastProbe > 0 {
+			skipFastProbe--
+		}
+
 		// Blank lines between records have no CSV fields. Leave every byte
 		// inside quoted multiline fields to the standard reader.
 		for {
@@ -262,9 +504,25 @@ func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track fun
 				break
 			}
 			_, _ = buffer.Discard(n)
+			if validatedBytes > n {
+				validatedBytes -= n
+			} else {
+				validatedBytes = 0
+			}
 			skippedLines++
 		}
+		if validateUTF8 && validatedBytes == 0 {
+			if avail := buffer.Buffered(); avail > 0 {
+				if peek, err := buffer.Peek(avail); err == nil || err == io.EOF {
+					if lastNL := bytes.LastIndexByte(peek, '\n'); lastNL >= 0 && utf8.Valid(peek[:lastNL+1]) {
+						validatedBytes = lastNL + 1
+					}
+				}
+			}
+		}
 		recordGuard.used = buffer.Buffered()
+		readBefore := recordGuard.totalRead
+		bufBefore := buffer.Buffered()
 		start := reader.InputOffset()
 		fields, err := reader.Read()
 		if err == io.EOF {
@@ -281,21 +539,45 @@ func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track fun
 		if reader.InputOffset()-start > int64(limit) {
 			return fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
 		}
+		consumed := (recordGuard.totalRead - readBefore) + int64(bufBefore-buffer.Buffered())
+		recordValidated := validateUTF8 && consumed <= int64(validatedBytes)
+		if int64(validatedBytes) > consumed {
+			validatedBytes -= int(consumed)
+		} else {
+			validatedBytes = 0
+		}
 		if w.Format == "txt" && w.source.delimiter == '|' {
 			for i, v := range fields {
 				fields[i] = strings.TrimSpace(v)
 			}
 		}
-		if err := track(fields); err != nil {
+		if validateUTF8 && !recordValidated {
+			for col, field := range fields {
+				if !utf8.ValidString(field) {
+					return fmt.Errorf("第 %d 列含非法 UTF-8 字节；请检查原文件编码", col+1)
+				}
+			}
+		}
+		if err := trackStrings(fields); err != nil {
 			return err
+		}
+		if onProgress != nil {
+			onProgress()
+		}
+		record++
+		consecutiveSlow++
+		if consecutiveSlow >= 32 {
+			skipFastProbe = 256
+			consecutiveSlow = 0
 		}
 	}
 }
 
 type boundedRecordReader struct {
-	r     io.Reader
-	used  int
-	limit int
+	r         io.Reader
+	used      int
+	limit     int
+	totalRead int64
 }
 
 func (b *boundedRecordReader) Read(p []byte) (int, error) {
@@ -304,6 +586,7 @@ func (b *boundedRecordReader) Read(p []byte) (int, error) {
 	}
 	n, err := b.r.Read(p)
 	b.used += n
+	b.totalRead += int64(n)
 	if b.used > b.limit {
 		return 0, fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
 	}

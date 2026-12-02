@@ -431,3 +431,64 @@ test('row view validation and outline rendering tolerate null slices from Go JSO
     h.restore();
   }
 });
+
+test('immediate ready /api/row-view/start skips status polling and supports inline RowViewState payload', async () => {
+  // Fast path 1: status === 'done' with viewId skips /api/row-view/status and fetches /api/row-view directly.
+  const h1 = setupRowViews((url) => {
+    if (url === '/api/row-view/start') {
+      return { jobId: 'fast-1', status: 'done', viewId: 'fast-1' };
+    }
+    if (url.startsWith('/api/row-view/status')) {
+      throw new Error('status polling must be skipped when start already returned done');
+    }
+    return undefined;
+  });
+  try {
+    const view = await h1.views.build();
+    assert.equal(view.id, 'fast-1');
+    assert.deepEqual(
+      h1.calls.map((c) => c.url),
+      ['/api/row-view/start', '/api/row-view?id=fast-1'],
+    );
+  } finally {
+    h1.restore();
+  }
+
+  // Fast path 2: status === 'done' with inline view skips both /api/row-view/status and /api/row-view.
+  const h2 = setupRowViews((url) => {
+    if (url === '/api/row-view/start') {
+      return { jobId: 'fast-2', status: 'done', viewId: 'fast-2', view: h2.snapshot('fast-2') };
+    }
+    if (url.startsWith('/api/row-view/status') || url.startsWith('/api/row-view?')) {
+      throw new Error(`unexpected follow-up request: ${url}`);
+    }
+    return undefined;
+  });
+  try {
+    const view = await h2.views.build();
+    assert.equal(view.id, 'fast-2');
+    assert.deepEqual(
+      h2.calls.map((c) => c.url),
+      ['/api/row-view/start'],
+    );
+  } finally {
+    h2.restore();
+  }
+
+  // Fast error path: status === 'error' fails immediately without polling status and cleans up.
+  const h3 = setupRowViews((url) => {
+    if (url === '/api/row-view/start') {
+      return { jobId: 'err-1', status: 'error', error: 'sync row-view failure' };
+    }
+    if (url.startsWith('/api/row-view/status')) {
+      throw new Error('status polling must be skipped on immediate error');
+    }
+    return undefined;
+  });
+  try {
+    await assert.rejects(h3.views.build(), /sync row-view failure/);
+    assert.ok(h3.calls.some((c) => c.url === '/api/row-view/clear' && c.body?.id === 'err-1'));
+  } finally {
+    h3.restore();
+  }
+});

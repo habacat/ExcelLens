@@ -190,37 +190,131 @@ func mergeMetrics(ctx context.Context, target, source []accumulator, needs []met
 		if need.number {
 			a.numericCount += b.numericCount
 		}
-		if need.sum && b.sum != nil {
-			if a.sum == nil {
-				a.sum = new(big.Rat).Set(b.sum)
-			} else {
-				a.sum.Add(a.sum, b.sum)
-			}
-		}
-		if need.sumSq && b.sumSq != nil {
-			if a.sumSq == nil {
-				a.sumSq = new(big.Rat).Set(b.sumSq)
-			} else {
-				a.sumSq.Add(a.sumSq, b.sumSq)
-			}
-		}
-		if need.min && b.min != nil && (a.min == nil || b.min.Cmp(a.min) < 0) {
-			a.min = new(big.Rat).Set(b.min)
-		}
-		if need.max && b.max != nil && (a.max == nil || b.max.Cmp(a.max) > 0) {
-			a.max = new(big.Rat).Set(b.max)
-		}
-		if err := a.checkStorage(memory); err != nil {
-			return err
-		}
-		if need.samples && len(b.samples) > 0 {
-			if memory != nil {
-				if err := memory.reserve(int64(len(b.samples)) * 8); err != nil {
-					return err
+		wantNum := need.sum || need.sumSq || need.min || need.max || need.samples
+		if wantNum && b.hasAnyNumericState() {
+			mergedFixed := false
+			if !a.isRatMode() && !b.isRatMode() {
+				newSumLo, newSumHi, newSumScale := a.sumLo, a.sumHi, a.sumScale
+				newHasSum := a.flags&accFlagHasFixedSum != 0
+				newSqLo, newSqHi, newSqScale := a.sumSqLo, a.sumSqHi, a.sumSqScale
+				newHasSq := a.flags&accFlagHasFixedSq != 0
+				overflow := false
+
+				if need.sum && b.flags&accFlagHasFixedSum != 0 {
+					if !newHasSum {
+						newSumLo, newSumHi, newSumScale = b.sumLo, b.sumHi, b.sumScale
+						newHasSum = true
+					} else {
+						var ok bool
+						newSumLo, newSumHi, newSumScale, ok = addFixed128(newSumLo, newSumHi, newSumScale, b.sumLo, b.sumHi, b.sumScale)
+						if !ok {
+							overflow = true
+						}
+					}
+				}
+				if !overflow && need.sumSq && b.flags&accFlagHasFixedSq != 0 {
+					if !newHasSq {
+						newSqLo, newSqHi, newSqScale = b.sumSqLo, b.sumSqHi, b.sumSqScale
+						newHasSq = true
+					} else {
+						var ok bool
+						newSqLo, newSqHi, newSqScale, ok = addUFixed128(newSqLo, newSqHi, newSqScale, b.sumSqLo, b.sumSqHi, b.sumSqScale)
+						if !ok {
+							overflow = true
+						}
+					}
+				}
+				if !overflow {
+					if need.samples && len(b.fixedSamples) > 0 {
+						if memory != nil {
+							if err := memory.reserve(int64(len(b.fixedSamples)) * 24); err != nil {
+								return err
+							}
+						}
+						a.fixedSamples = append(a.fixedSamples, b.fixedSamples...)
+						a.setSorted(false)
+					}
+					if newHasSum {
+						a.sumLo, a.sumHi, a.sumScale = newSumLo, newSumHi, newSumScale
+						a.flags |= accFlagHasFixedSum
+					}
+					if newHasSq {
+						a.sumSqLo, a.sumSqHi, a.sumSqScale = newSqLo, newSqHi, newSqScale
+						a.flags |= accFlagHasFixedSq
+					}
+					if need.min && b.flags&accFlagHasFixedMin != 0 && (a.flags&accFlagHasFixedMin == 0 || cmpFixed128(b.minLo, b.minHi, b.minScale, a.minLo, a.minHi, a.minScale) < 0) {
+						a.minLo, a.minHi, a.minScale = b.minLo, b.minHi, b.minScale
+						a.flags |= accFlagHasFixedMin
+					}
+					if need.max && b.flags&accFlagHasFixedMax != 0 && (a.flags&accFlagHasFixedMax == 0 || cmpFixed128(b.maxLo, b.maxHi, b.maxScale, a.maxLo, a.maxHi, a.maxScale) > 0) {
+						a.maxLo, a.maxHi, a.maxScale = b.maxLo, b.maxHi, b.maxScale
+						a.flags |= accFlagHasFixedMax
+					}
+					mergedFixed = true
 				}
 			}
-			a.samples = append(a.samples, b.samples...)
-			a.sorted = false
+			if !mergedFixed {
+				if err := a.promoteToRat(memory); err != nil {
+					return err
+				}
+				if need.sum {
+					if bSum := b.sumRat(); bSum != nil {
+						if a.sum == nil {
+							a.sum = bSum
+						} else {
+							a.sum.Add(a.sum, bSum)
+						}
+					}
+				}
+				if need.sumSq {
+					if bSq := b.sumSqRat(); bSq != nil {
+						if a.sumSq == nil {
+							a.sumSq = bSq
+						} else {
+							a.sumSq.Add(a.sumSq, bSq)
+						}
+					}
+				}
+				if need.min {
+					if bMin := b.minRat(); bMin != nil && (a.min == nil || bMin.Cmp(a.min) < 0) {
+						a.min = bMin
+					}
+				}
+				if need.max {
+					if bMax := b.maxRat(); bMax != nil && (a.max == nil || bMax.Cmp(a.max) > 0) {
+						a.max = bMax
+					}
+				}
+				if err := a.checkStorage(memory); err != nil {
+					return err
+				}
+				if need.samples {
+					if len(b.samples) > 0 {
+						if memory != nil {
+							if err := memory.reserve(int64(len(b.samples)) * 8); err != nil {
+								return err
+							}
+						}
+						a.samples = append(a.samples, b.samples...)
+						a.setSorted(false)
+					} else if len(b.fixedSamples) > 0 {
+						converted := make([]*big.Rat, len(b.fixedSamples))
+						var extra int64
+						for k, fs := range b.fixedSamples {
+							r := fixed128ToRat(fs.lo, fs.hi, fs.scale)
+							converted[k] = r
+							extra += 48 + rationalBytes(r)
+						}
+						if memory != nil {
+							if err := memory.reserve(extra); err != nil {
+								return err
+							}
+						}
+						a.samples = append(a.samples, converted...)
+						a.setSorted(false)
+					}
+				}
+			}
 		}
 		if need.distinct {
 			at := 0
@@ -300,17 +394,28 @@ func comparedCell(base Cell, numerator Cell, denominator *Cell, metric Metric, p
 	return base, nil
 }
 
+func isPercentComparison(mode string) bool {
+	switch mode {
+	case "percent_grand", "percent_row", "percent_column", "percent_parent", "running_percent", "pct_change_prev", "yoy_pct":
+		return true
+	}
+	return false
+}
+
 func notApplicableCell(base Cell, metric Metric, memory *queryMemory) (Cell, error) {
-	axis := metric.ComparisonAxis
-	if axis == "" {
-		axis = "rows"
+	axis := ""
+	if running(metric) || isSeriesComparison(metric.Comparison) {
+		axis = metric.ComparisonAxis
+		if axis == "" {
+			axis = "rows"
+		}
 	}
 	value := &ComparedValue{
 		Mode:    metric.Comparison,
 		Axis:    axis,
 		Status:  "not_applicable",
 		Display: "—",
-		Percent: metric.Comparison == "pct_change_prev" || metric.Comparison == "yoy_pct",
+		Percent: isPercentComparison(metric.Comparison),
 	}
 	if err := reserveComparedValue(value, memory); err != nil {
 		return Cell{}, err
@@ -319,9 +424,9 @@ func notApplicableCell(base Cell, metric Metric, memory *queryMemory) (Cell, err
 	return base, nil
 }
 
-// Called once after deterministic raw-value sorting and before Top-N. The
-// complete per-level totals already come from this same source scan.
-func applyComparisons(ctx context.Context, q Query, result *Result, groups map[string]*metricGroup, otherGroup *metricGroup, colTotals map[string][]accumulator, grand []accumulator, plan metricPlan, distinctUsed *int, memory *queryMemory) error {
+// Called once after deterministic raw-value sorting and before Top-N / TopOther.
+// The complete per-level and per-parent totals come from all original groups.
+func applyComparisons(ctx context.Context, q Query, result *Result, groups *groupTable, colTotals map[string][]accumulator, grand []accumulator, plan metricPlan, distinctUsed *int, memory *queryMemory) error {
 	if !HasComparisons(q) {
 		return nil
 	}
@@ -332,7 +437,8 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 	if err := memory.reserve(int64(states*(len(result.ColumnKeys)+3))*256 + int64(len(result.Rows))*128); err != nil {
 		return err
 	}
-	// Precompute parent-group accumulators when percent_parent is active with >= 2 row dimensions.
+	// Precompute parent-group accumulators across ALL original groups (before
+	// any Top-N truncation or TopOther rollup) in deterministic row/column order.
 	var parentTotalAcc map[string][]accumulator
 	var parentColAcc map[string]map[string][]accumulator
 	if hasParent && len(result.RowFields) >= 2 {
@@ -343,17 +449,14 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				return err
 			}
 			row := &result.Rows[r]
-			if row.IsOther {
-				continue
-			}
 			pKey := groupKey(row.Keys[:len(row.Keys)-1])
-			grp := groups[groupKey(row.Keys)]
+			grp := groups.lookup(row.Keys)
 			if grp == nil {
 				continue
 			}
 			pt := parentTotalAcc[pKey]
 			if pt == nil {
-				if err := memory.reserve(int64(states)*128 + 64); err != nil {
+				if err := memory.reserve(int64(states)*192 + 64); err != nil {
 					return err
 				}
 				pt = make([]accumulator, states)
@@ -363,16 +466,17 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			if err := mergeMetrics(ctx, pt, grp.total, parentNeeds, distinctUsed, memory); err != nil {
 				return err
 			}
-			for colKey, bucket := range grp.buckets {
+			for _, colKey := range grp.columns {
 				pc := parentColAcc[pKey][colKey]
 				if pc == nil {
-					if err := memory.reserve(int64(states)*128 + 64); err != nil {
+					if err := memory.reserve(int64(states)*192 + 64); err != nil {
 						return err
 					}
 					pc = make([]accumulator, states)
 					parentColAcc[pKey][colKey] = pc
 				}
-				if err := mergeMetrics(ctx, pc, bucket, parentNeeds, distinctUsed, memory); err != nil {
+				bkt, _ := grp.bucketFor(colKey)
+				if err := mergeMetrics(ctx, pc, bkt, parentNeeds, distinctUsed, memory); err != nil {
 					return err
 				}
 			}
@@ -404,35 +508,25 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			return err
 		}
 		row := &result.Rows[r]
-		group := groups[groupKey(row.Keys)]
-		if row.IsOther {
-			group = otherGroup
-		}
+		group := groups.lookup(row.Keys)
 		if err := mergeMetrics(ctx, prefix, group.total, rowNeeds, distinctUsed, memory); err != nil {
 			return err
 		}
 		across := columnPrefix()
 		pKey := ""
-		if !row.IsOther && len(row.Keys) >= 2 {
+		if len(row.Keys) >= 2 {
 			pKey = groupKey(row.Keys[:len(row.Keys)-1])
 		}
 		for j, key := range result.ColumnKeys {
-			if err := mergeMetrics(ctx, prefixColumns[j], group.buckets[key], rowNeeds, distinctUsed, memory); err != nil {
+			bkt, _ := group.bucketFor(key)
+			if err := mergeMetrics(ctx, prefixColumns[j], bkt, rowNeeds, distinctUsed, memory); err != nil {
 				return err
 			}
-			if err := mergeColumn(across, group.buckets[key]); err != nil {
+			if err := mergeColumn(across, bkt); err != nil {
 				return err
 			}
 			for m, metric := range metrics {
 				if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
-					continue
-				}
-				if row.IsOther && metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
-					cell, err := notApplicableCell(row.MetricValues[j][m], metric, memory)
-					if err != nil {
-						return err
-					}
-					row.MetricValues[j][m] = cell
 					continue
 				}
 				numerator := row.MetricValues[j][m]
@@ -479,14 +573,6 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		}
 		for m, metric := range metrics {
 			if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
-				continue
-			}
-			if row.IsOther && metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
-				cell, err := notApplicableCell(row.MetricTotals[m], metric, memory)
-				if err != nil {
-					return err
-				}
-				row.MetricTotals[m] = cell
 				continue
 			}
 			numerator := row.MetricTotals[m]
@@ -568,17 +654,11 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		}
 		result.MetricGrand[m] = cell
 	}
-	// Second pass: series/window comparisons (rank, rank_parent, diff_prev, pct_change_prev, yoy_*, moving_avg)
-	rowKeySlices := make([][]string, 0, len(result.Rows))
-	nonOtherRows := make([]int, 0, len(result.Rows))
-	otherRows := make([]int, 0, 1)
+	// Second pass: series/window comparisons over all original rows so ranks,
+	// within-parent ranks, and year-over-year matches are unaffected by Top/TopOther.
+	rowKeySlices := make([][]string, len(result.Rows))
 	for r := range result.Rows {
-		if result.Rows[r].IsOther {
-			otherRows = append(otherRows, r)
-			continue
-		}
-		nonOtherRows = append(nonOtherRows, r)
-		rowKeySlices = append(rowKeySlices, result.Rows[r].Keys)
+		rowKeySlices[r] = result.Rows[r].Keys
 	}
 	colKeySlices := make([][]string, len(result.ColumnKeys))
 	for j, k := range result.ColumnKeys {
@@ -615,19 +695,12 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			}
 		} else {
 			for j := range result.ColumnKeys {
-				series := make([]*Cell, len(nonOtherRows))
-				for idx, r := range nonOtherRows {
-					series[idx] = &result.Rows[r].MetricValues[j][m]
+				series := make([]*Cell, len(result.Rows))
+				for r := range result.Rows {
+					series[r] = &result.Rows[r].MetricValues[j][m]
 				}
 				if err := applySeriesComparison(ctx, series, rowKeySlices, metric, q.Precision, memory); err != nil {
 					return err
-				}
-				for _, r := range otherRows {
-					cell, err := notApplicableCell(result.Rows[r].MetricValues[j][m], metric, memory)
-					if err != nil {
-						return err
-					}
-					result.Rows[r].MetricValues[j][m] = cell
 				}
 				cell, err := notApplicableCell(result.MetricColumnTotals[j][m], metric, memory)
 				if err != nil {
@@ -635,19 +708,12 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				}
 				result.MetricColumnTotals[j][m] = cell
 			}
-			totSeries := make([]*Cell, len(nonOtherRows))
-			for idx, r := range nonOtherRows {
-				totSeries[idx] = &result.Rows[r].MetricTotals[m]
+			totSeries := make([]*Cell, len(result.Rows))
+			for r := range result.Rows {
+				totSeries[r] = &result.Rows[r].MetricTotals[m]
 			}
 			if err := applySeriesComparison(ctx, totSeries, rowKeySlices, metric, q.Precision, memory); err != nil {
 				return err
-			}
-			for _, r := range otherRows {
-				cell, err := notApplicableCell(result.Rows[r].MetricTotals[m], metric, memory)
-				if err != nil {
-					return err
-				}
-				result.Rows[r].MetricTotals[m] = cell
 			}
 		}
 		grandCell, err := notApplicableCell(result.MetricGrand[m], metric, memory)
@@ -667,5 +733,147 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		result.Totals[j] = result.MetricColumnTotals[j][0]
 	}
 	result.Grand = result.MetricGrand[0]
+	return ctx.Err()
+}
+
+// applyOtherRowComparisons populates comparison metadata on the synthetic
+// TopOther rollup row without altering any kept row, column total, or grand total.
+// Because kept rows + otherRow partition all surviving groups, row-axis running
+// totals on otherRow reach the exact full-scope column and grand aggregates.
+func applyOtherRowComparisons(ctx context.Context, q Query, result *Result, otherRow *ResultRow, otherGroup *metricGroup, plan metricPlan, distinctUsed *int, memory *queryMemory) error {
+	if !HasComparisons(q) {
+		return nil
+	}
+	metrics := queryMetrics(q)
+	columnNeeds := comparisonNeeds(metrics, plan, true)
+	states := len(plan.fields)
+	across := make([]accumulator, states)
+	columnUsed, columnBytes := 0, int64(0)
+	defer func() {
+		*distinctUsed -= columnUsed
+		memory.used -= columnBytes
+	}()
+	for j, key := range result.ColumnKeys {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		used, bytes := *distinctUsed, memory.used
+		bkt, _ := otherGroup.bucketFor(key)
+		if err := mergeMetrics(ctx, across, bkt, columnNeeds, distinctUsed, memory); err != nil {
+			return err
+		}
+		columnUsed += *distinctUsed - used
+		columnBytes += memory.used - bytes
+		for m, metric := range metrics {
+			if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
+				continue
+			}
+			if metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
+				cell, err := notApplicableCell(otherRow.MetricValues[j][m], metric, memory)
+				if err != nil {
+					return err
+				}
+				otherRow.MetricValues[j][m] = cell
+				continue
+			}
+			numerator := otherRow.MetricValues[j][m]
+			var denominator *Cell
+			switch metric.Comparison {
+			case "percent_grand":
+				denominator = &result.MetricGrand[m]
+			case "percent_row":
+				denominator = &otherRow.MetricTotals[m]
+			case "percent_column", "percent_parent":
+				denominator = &result.MetricColumnTotals[j][m]
+			default:
+				if metric.ComparisonAxis == "columns" {
+					var err error
+					numerator, err = plan.evalMetric(ctx, m, metric, across, q.Precision)
+					if err != nil {
+						return err
+					}
+					denominator = &otherRow.MetricTotals[m]
+				} else {
+					numerator = result.MetricColumnTotals[j][m]
+					denominator = &result.MetricColumnTotals[j][m]
+				}
+				if metric.Comparison == "running_total" {
+					denominator = nil
+				}
+			}
+			cell, err := comparedCell(otherRow.MetricValues[j][m], numerator, denominator, metric, q.Precision, memory)
+			if err != nil {
+				return err
+			}
+			otherRow.MetricValues[j][m] = cell
+		}
+	}
+	for m, metric := range metrics {
+		if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
+			continue
+		}
+		if metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 {
+			cell, err := notApplicableCell(otherRow.MetricTotals[m], metric, memory)
+			if err != nil {
+				return err
+			}
+			otherRow.MetricTotals[m] = cell
+			continue
+		}
+		numerator := otherRow.MetricTotals[m]
+		denominator := &result.MetricGrand[m]
+		if metric.Comparison == "percent_row" || running(metric) && metric.ComparisonAxis == "columns" {
+			denominator = &otherRow.MetricTotals[m]
+		}
+		if running(metric) && metric.ComparisonAxis != "columns" {
+			numerator = result.MetricGrand[m]
+		}
+		if metric.Comparison == "running_total" {
+			denominator = nil
+		}
+		cell, err := comparedCell(otherRow.MetricTotals[m], numerator, denominator, metric, q.Precision, memory)
+		if err != nil {
+			return err
+		}
+		otherRow.MetricTotals[m] = cell
+	}
+	colKeySlices := make([][]string, len(result.ColumnKeys))
+	for j, k := range result.ColumnKeys {
+		colKeySlices[j] = []string{k}
+	}
+	for m, metric := range metrics {
+		if !isSeriesComparison(metric.Comparison) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if metric.ComparisonAxis == "columns" {
+			series := make([]*Cell, len(result.ColumnKeys))
+			for j := range result.ColumnKeys {
+				series[j] = &otherRow.MetricValues[j][m]
+			}
+			if err := applySeriesComparison(ctx, series, colKeySlices, metric, q.Precision, memory); err != nil {
+				return err
+			}
+		} else {
+			for j := range result.ColumnKeys {
+				cell, err := notApplicableCell(otherRow.MetricValues[j][m], metric, memory)
+				if err != nil {
+					return err
+				}
+				otherRow.MetricValues[j][m] = cell
+			}
+		}
+		totCell, err := notApplicableCell(otherRow.MetricTotals[m], metric, memory)
+		if err != nil {
+			return err
+		}
+		otherRow.MetricTotals[m] = totCell
+	}
+	for j := range result.ColumnKeys {
+		otherRow.Values[j] = otherRow.MetricValues[j][0]
+	}
+	otherRow.Total = otherRow.MetricTotals[0]
 	return ctx.Err()
 }

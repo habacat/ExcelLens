@@ -11,9 +11,12 @@ import (
 // conversion and map construction for every source record.
 type preparedFilter struct {
 	Filter
+	slot                  int // dense slot index when bound for slot-indexed scans (-1 if unbound)
 	lower                 string
 	set                   map[string]struct{}
 	first, second         *big.Rat
+	firstNum, secondNum   ExactNum
+	hasFirst, hasSecond   bool
 	dateFirst, dateSecond time.Time
 	dateMode              bool
 	timeOnly              bool
@@ -22,7 +25,7 @@ type preparedFilter struct {
 func compileFilters(filters []Filter) ([]preparedFilter, error) {
 	out := make([]preparedFilter, 0, len(filters))
 	for _, f := range filters {
-		p := preparedFilter{Filter: f, lower: strings.ToLower(f.Value)}
+		p := preparedFilter{Filter: f, slot: -1, lower: strings.ToLower(f.Value)}
 		switch f.Op {
 		case "in":
 			p.set = make(map[string]struct{})
@@ -38,8 +41,10 @@ func compileFilters(filters []Filter) ([]preparedFilter, error) {
 				return nil, fmt.Errorf("多选条件最多128项")
 			}
 		case "gt", "gte", "lt", "lte":
-			if d, ok := Decimal(f.Value); ok {
-				p.first = d
+			if n, ok := ParseExactNum(f.Value, false); ok {
+				p.firstNum = n
+				p.hasFirst = true
+				p.first = n.Rat()
 			} else if t, err := parseISODate(f.Value); err == nil {
 				p.dateFirst = t
 				p.dateMode = true
@@ -53,12 +58,14 @@ func compileFilters(filters []Filter) ([]preparedFilter, error) {
 				return nil, fmt.Errorf("区间请使用 100..200 或 2026-01-01..2026-12-31")
 			}
 			lo, hi := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-			if first, ok := Decimal(lo); ok {
-				second, yes := Decimal(hi)
+			if first, ok := ParseExactNum(lo, false); ok {
+				second, yes := ParseExactNum(hi, false)
 				if !yes || first.Cmp(second) > 0 {
 					return nil, fmt.Errorf("数字区间上下限无效")
 				}
-				p.first, p.second = first, second
+				p.firstNum, p.secondNum = first, second
+				p.hasFirst, p.hasSecond = true, true
+				p.first, p.second = first.Rat(), second.Rat()
 			} else {
 				l, e1 := parseISODate(lo)
 				h, e2 := parseISODate(hi)
@@ -82,31 +89,18 @@ func parseISODate(s string) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("需要标准日期或时间")
 }
-func filterCompare(v Value, p preparedFilter) (int, bool) {
-	if p.dateMode {
-		for _, s := range []string{v.Text, v.Display} {
-			t, err := parseISODate(s)
-			if err == nil && (t.Year() == 0) == p.timeOnly {
-				if t.Before(p.dateFirst) {
-					return -1, true
-				}
-				if t.After(p.dateFirst) {
-					return 1, true
-				}
-				return 0, true
-			}
-		}
-		return 0, false
+func filterValueExact(v Value) (ExactNum, bool) {
+	if v.Numeric {
+		return v.exactNumber()
 	}
 	// Text identifiers with leading zeroes are not numeric evidence.
-	if !v.Numeric && !IsNumericLiteral(v.Text) {
-		return 0, false
+	if v.exact != nil {
+		if !IsNumericLiteral(v.Text) {
+			return ExactNum{}, false
+		}
+		return ExactNum{rat: v.exact}, true
 	}
-	a, ok := v.number()
-	if !ok || p.first == nil {
-		return 0, false
-	}
-	return a.Cmp(p.first), true
+	return ParseExactLiteral(v.Text)
 }
 func matchSingleFilter(v Value, f preparedFilter) bool {
 	a := v.Text
@@ -132,10 +126,34 @@ func matchSingleFilter(v Value, f preparedFilter) bool {
 	case "endswith":
 		return strings.HasSuffix(strings.ToLower(a), f.lower)
 	case "gt", "gte", "lt", "lte", "between":
-		cmp, valid := filterCompare(v, f)
-		if !valid {
+		if f.dateMode {
+			for _, s := range []string{v.Text, v.Display} {
+				date, err := parseISODate(s)
+				if err == nil && (date.Year() == 0) == f.timeOnly {
+					switch f.Op {
+					case "gt":
+						return date.After(f.dateFirst)
+					case "gte":
+						return !date.Before(f.dateFirst)
+					case "lt":
+						return date.Before(f.dateFirst)
+					case "lte":
+						return !date.After(f.dateFirst)
+					case "between":
+						return !date.Before(f.dateFirst) && !date.After(f.dateSecond)
+					}
+				}
+			}
 			return false
 		}
+		if !f.hasFirst {
+			return false
+		}
+		num, ok := filterValueExact(v)
+		if !ok {
+			return false
+		}
+		cmp := num.Cmp(f.firstNum)
 		switch f.Op {
 		case "gt":
 			return cmp > 0
@@ -146,17 +164,7 @@ func matchSingleFilter(v Value, f preparedFilter) bool {
 		case "lte":
 			return cmp <= 0
 		case "between":
-			if f.dateMode {
-				for _, s := range []string{v.Text, v.Display} {
-					if date, err := parseISODate(s); err == nil && (date.Year() == 0) == f.timeOnly {
-						return !date.Before(f.dateFirst) && !date.After(f.dateSecond)
-					}
-				}
-				return false
-			}
-			if n, yes := v.number(); yes {
-				return cmp >= 0 && n.Cmp(f.second) <= 0
-			}
+			return f.hasSecond && cmp >= 0 && num.Cmp(f.secondNum) <= 0
 		}
 	}
 	return false
@@ -176,8 +184,73 @@ func compileQueryFilters(q Query) (queryFilters, error) {
 	return queryFilters{report: report, dashboard: dashboard, logic: q.FilterLogic}, err
 }
 
+func (f *queryFilters) bindSlots(slotOf map[string]int) {
+	for i := range f.report {
+		if slot, ok := slotOf[f.report[i].Field]; ok {
+			f.report[i].slot = slot
+		} else {
+			f.report[i].slot = -1
+		}
+	}
+	for i := range f.dashboard {
+		if slot, ok := slotOf[f.dashboard[i].Field]; ok {
+			f.dashboard[i].slot = slot
+		} else {
+			f.dashboard[i].slot = -1
+		}
+	}
+}
+
+func (f queryFilters) needsDisplay() bool {
+	for _, p := range f.report {
+		if p.dateMode {
+			return true
+		}
+	}
+	for _, p := range f.dashboard {
+		if p.dateMode {
+			return true
+		}
+	}
+	return false
+}
+
 func (f queryFilters) matches(values map[string]Value) bool {
 	return matchCompiledLogic(values, f.report, f.logic) && matchCompiled(values, f.dashboard)
+}
+
+func (f queryFilters) matchesSlots(values []Value) bool {
+	return matchCompiledLogicSlots(values, f.report, f.logic) && matchCompiledLogicSlots(values, f.dashboard, "and")
+}
+
+func matchCompiledLogicSlots(vals []Value, filters []preparedFilter, logic string) bool {
+	if len(filters) == 0 {
+		return true
+	}
+	if logic == "or" {
+		for i := range filters {
+			f := &filters[i]
+			var v Value
+			if f.slot >= 0 && f.slot < len(vals) {
+				v = vals[f.slot]
+			}
+			if matchSingleFilter(v, *f) {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range filters {
+		f := &filters[i]
+		var v Value
+		if f.slot >= 0 && f.slot < len(vals) {
+			v = vals[f.slot]
+		}
+		if !matchSingleFilter(v, *f) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchCompiled(vals map[string]Value, filters []preparedFilter) bool {

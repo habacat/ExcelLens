@@ -41,6 +41,8 @@
   "docs/development/monolith-and-modularization-audit.md",
   "docs/development/xlsb-compatibility.md",
   "docs/development/reading-benchmarks.md",
+  "docs/development/office-wps-performance-matrix.md",
+  "validation/1.23.0/office-wps-benchmark.json",
   "validation/1.8.19/reading-benchmarks.json",
   "docs/development/ui-stability.md",
   "docs/development/ui-design-system.md",

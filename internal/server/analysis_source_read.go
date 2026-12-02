@@ -15,6 +15,86 @@ import (
 	"excellens/internal/workbook"
 )
 
+func makeAnalysisValue(textAmounts, textClustering bool, cell workbook.CellData) analysis.Value {
+	ex, numeric := sourceCellExact(textAmounts, cell)
+	text := cell.Raw
+	if !numeric {
+		text = cell.Display
+	}
+	textual := textClustering && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
+	v := analysis.Value{
+		Text:         text,
+		Display:      cell.Display,
+		Numeric:      numeric,
+		MissingCache: cell.CacheMissing,
+		Textual:      textual,
+	}
+	if numeric {
+		v.SetExact(ex)
+	}
+	return v
+}
+
+func compileAnalysisSlots(needed []string, selection *sourceview.Selection) ([]int, [257]int, map[int]int, error) {
+	var colToSlot [257]int
+	for i := range colToSlot {
+		colToSlot[i] = -1
+	}
+	var colToSlotHigh map[int]int
+	columns := make([]int, 0, len(needed))
+	for slot, id := range needed {
+		if !strings.HasPrefix(id, "C") {
+			continue
+		}
+		column, err := strconv.Atoi(strings.TrimPrefix(id, "C"))
+		if err != nil || column < 1 || column > formats.ExcelColumns {
+			continue
+		}
+		if selection != nil && (column < selection.StartColumn || column > selection.EndColumn) {
+			return nil, colToSlot, nil, i18n.Error("service.analysisSourceRead.analyzedFieldsNotWithinCaptured")
+		}
+		if column < len(colToSlot) {
+			if colToSlot[column] < 0 {
+				colToSlot[column] = slot
+				columns = append(columns, column)
+			}
+		} else {
+			if colToSlotHigh == nil {
+				colToSlotHigh = make(map[int]int)
+			}
+			if _, exists := colToSlotHigh[column]; !exists {
+				colToSlotHigh[column] = slot
+				columns = append(columns, column)
+			}
+		}
+	}
+	if len(columns) > analysis.MaxSourceFields {
+		return nil, colToSlot, nil, i18n.Error("service.analysisSourceRead.maximumOriginalFieldsCanBe")
+	}
+	if len(columns) == 0 {
+		if selection != nil {
+			columns = []int{selection.StartColumn}
+		} else {
+			columns = []int{1}
+		}
+	} else {
+		sort.Ints(columns)
+	}
+	return columns, colToSlot, colToSlotHigh, nil
+}
+
+func lookupAnalysisSlot(col int, colToSlot *[257]int, colToSlotHigh map[int]int) int {
+	if col >= 0 && col < len(colToSlot) {
+		return colToSlot[col]
+	}
+	if colToSlotHigh != nil {
+		if slot, ok := colToSlotHigh[col]; ok {
+			return slot
+		}
+	}
+	return -1
+}
+
 func scanWorkbookAnalysisRows(ctx context.Context, wb *workbook.Workbook, idx *workbook.SheetIndex, rows iter.Seq[workbook.SourceRowReference], need []string, observer sourceCellObserver, visit func(analysis.Record) error) error {
 	columns := make([]int, 0, len(need))
 	seen := make(map[int]bool, len(need))
@@ -40,21 +120,18 @@ func scanWorkbookAnalysisRows(ctx context.Context, wb *workbook.Workbook, idx *w
 		ids[column] = "C" + strconv.Itoa(column)
 	}
 	capability, _ := formats.Lookup(wb.Format)
-	err := wb.VisitRowsByReferencesWithOptionsContext(ctx, idx, rows, columns[0], columns[len(columns)-1], workbook.RowReadOptions{FormatValue: true, Columns: columns}, func(row workbook.RowData) error {
+	textAmounts := capability.TextAmounts
+	textClustering := capability.TextClustering
+	err := wb.VisitRowsByReferencesWithOptionsContext(ctx, idx, rows, columns[0], columns[len(columns)-1], workbook.RowReadOptions{FormatValue: true, OmitRef: true, Columns: columns}, func(row workbook.RowData) error {
 		values := make(map[string]analysis.Value, len(row.Cells))
 		for _, cell := range row.Cells {
-			numeric := sourceCellNumeric(wb, cell)
+			v := makeAnalysisValue(textAmounts, textClustering, cell)
 			if observer != nil {
-				if err := observer(row.Number, cell, numeric); err != nil {
+				if err := observer(row.Number, cell, v.Numeric); err != nil {
 					return err
 				}
 			}
-			text := cell.Raw
-			if !numeric {
-				text = cell.Display
-			}
-			textual := capability.TextClustering && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
-			values[ids[cell.Col]] = analysis.Value{Text: text, Display: cell.Display, Numeric: numeric, MissingCache: cell.CacheMissing, Textual: textual}
+			values[ids[cell.Col]] = v
 		}
 		return visit(analysis.Record{Number: row.Number, Values: values})
 	})
@@ -142,6 +219,53 @@ func (a *App) sourceQuery(ctx context.Context, wb *workbook.Workbook, q analysis
 			}
 		}
 		return scanWorkbookAnalysisRows(ctx, wb, snapshot.data.index, snapshot.rowsAfter(q.HeaderRow), need, observer, visit)
+	}
+	base.runSharded = nil
+	if observer == nil {
+		fields := base.fields
+		selection := scope.Selection
+		headerRow := q.HeaderRow
+		capability, _ := formats.Lookup(wb.Format)
+		textAmounts := capability.TextAmounts
+		textClustering := capability.TextClustering
+		base.runSharded = func(ctx context.Context, query analysis.Query, path []string, isTree bool, progress func(int64)) (analysis.Result, error) {
+			_, needsDisplay, err := analysis.QueryNeededFields(query, fields, path...)
+			if err != nil {
+				return analysis.Result{}, err
+			}
+			scanShard := func(shardCtx context.Context, _, _ int, neededFields []string, visit func(analysis.SlotRecord) error) error {
+				columns, colToSlot, colToSlotHigh, err := compileAnalysisSlots(neededFields, selection)
+				if err != nil {
+					return err
+				}
+				opts := workbook.RowReadOptions{
+					FormatValue:    needsDisplay,
+					IncludeFormula: false,
+					OmitRef:        true,
+					Columns:        columns,
+				}
+				slotValues := make([]analysis.Value, len(neededFields))
+				err = wb.VisitRowsByReferencesWithOptionsContext(shardCtx, snapshot.data.index, snapshot.rowsAfter(headerRow), columns[0], columns[len(columns)-1], opts, func(row workbook.RowData) error {
+					clear(slotValues)
+					for _, cell := range row.Cells {
+						slot := lookupAnalysisSlot(cell.Col, &colToSlot, colToSlotHigh)
+						if slot < 0 {
+							continue
+						}
+						slotValues[slot] = makeAnalysisValue(textAmounts, textClustering, cell)
+					}
+					return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
+				})
+				if err == nil {
+					err = shardCtx.Err()
+				}
+				return err
+			}
+			if isTree {
+				return analysis.RunTreeLevelSharded(ctx, query, fields, path, 1, scanShard, progress)
+			}
+			return analysis.RunSharded(ctx, query, fields, 1, scanShard, progress)
+		}
 	}
 	accepted = true
 	return base, nil
@@ -267,7 +391,8 @@ func scopedAnalysisPreview(ctx context.Context, wb *workbook.Workbook, src *anal
 			}
 		}
 	}
-	err := wb.VisitRowsByReferencesWithOptionsContext(ctx, src.lease.data.index, rows, columns[0], columns[len(columns)-1], workbook.RowReadOptions{FormatValue: true, Columns: columns}, func(row workbook.RowData) error {
+	textAmounts := workbookTextAmounts(wb)
+	err := wb.VisitRowsByReferencesWithOptionsContext(ctx, src.lease.data.index, rows, columns[0], columns[len(columns)-1], workbook.RowReadOptions{FormatValue: true, OmitRef: true, Columns: columns}, func(row workbook.RowData) error {
 		cells := make([]string, min(16, len(columns)))
 		for _, cell := range row.Cells {
 			slot, found := slots[cell.Col]
@@ -280,7 +405,7 @@ func scopedAnalysisPreview(ctx context.Context, wb *workbook.Workbook, src *anal
 			}
 			if strings.TrimSpace(text) != "" {
 				counts[slot]++
-				if sourceCellNumeric(wb, cell) {
+				if _, ok := sourceCellExact(textAmounts, cell); ok {
 					numbers[slot]++
 				}
 			}

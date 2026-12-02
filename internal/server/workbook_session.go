@@ -18,7 +18,18 @@ type workbookSession struct {
 	wb           *workbook.Workbook
 	startupError error
 	launchPath   string // native open reserved for this page's first request
+	launchCancel context.CancelFunc
+	launchDone   chan struct{}
 	maintenance  bool
+}
+
+func (s *workbookSession) waitLaunchPrewarm() {
+	s.mu.RLock()
+	done := s.launchDone
+	s.mu.RUnlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func (s *workbookSession) currentWorkbook() *workbook.Workbook {

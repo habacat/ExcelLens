@@ -3,6 +3,7 @@ package workbook
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"io"
 	"math"
 	"strconv"
@@ -27,6 +28,7 @@ type sourceMetadataCapture struct {
 	conditionalStart int64
 	conditionalBytes int64
 	columnStates     []SourceAxisRange
+	paneSeen         bool
 }
 
 func validSourceAxisRanges(ranges []SourceAxisRange, maximum int) bool {
@@ -218,6 +220,266 @@ func (s *SourceLayout) captureColumnAxisState(r SourceAxisRange, maximum int) {
 	}
 }
 
+// parseRowTagAttributes extracts all row attributes needed by both the row
+// indexer and layout metadata capture in a single pass over the <row ...> tag.
+func parseRowTagAttributes(tag []byte) (rVal, htVal, hiddenVal, outlineVal, collapsedVal []byte) {
+	i := 1
+	if i < len(tag) && tag[i] == '/' {
+		i++
+	}
+	for i < len(tag) && isXMLSpace(tag[i]) {
+		i++
+	}
+	for i < len(tag) && !isXMLSpace(tag[i]) && tag[i] != '/' && tag[i] != '>' && tag[i] != '?' {
+		i++
+	}
+	for i < len(tag) {
+		for i < len(tag) && (isXMLSpace(tag[i]) || tag[i] == '/') {
+			i++
+		}
+		if i >= len(tag) || tag[i] == '>' || tag[i] == '?' {
+			break
+		}
+		nameStart := i
+		for i < len(tag) && !isXMLSpace(tag[i]) && tag[i] != '=' && tag[i] != '/' && tag[i] != '>' {
+			i++
+		}
+		name := tag[nameStart:i]
+		for i < len(tag) && isXMLSpace(tag[i]) {
+			i++
+		}
+		if i >= len(tag) || tag[i] != '=' {
+			continue
+		}
+		i++
+		for i < len(tag) && isXMLSpace(tag[i]) {
+			i++
+		}
+		if i >= len(tag) {
+			break
+		}
+		quote := tag[i]
+		if quote != '\'' && quote != '"' {
+			continue
+		}
+		i++
+		valueStart := i
+		for i < len(tag) && tag[i] != quote {
+			i++
+		}
+		value := tag[valueStart:i]
+		if i < len(tag) {
+			i++
+		}
+		switch len(name) {
+		case 1:
+			if name[0] == 'r' && rVal == nil {
+				rVal = value
+			}
+		case 2:
+			if name[0] == 'h' && name[1] == 't' && htVal == nil {
+				htVal = value
+			}
+		case 6:
+			if hiddenVal == nil && string(name) == "hidden" {
+				hiddenVal = value
+			}
+		case 9:
+			if collapsedVal == nil && string(name) == "collapsed" {
+				collapsedVal = value
+			}
+		case 12:
+			if outlineVal == nil && string(name) == "outlineLevel" {
+				outlineVal = value
+			}
+		}
+	}
+	return
+}
+
+func parsePaneAttributes(tag []byte) (stateVal, xSplitVal, ySplitVal []byte) {
+	i := 1
+	if i < len(tag) && tag[i] == '/' {
+		i++
+	}
+	for i < len(tag) && isXMLSpace(tag[i]) {
+		i++
+	}
+	for i < len(tag) && !isXMLSpace(tag[i]) && tag[i] != '/' && tag[i] != '>' && tag[i] != '?' {
+		i++
+	}
+	for i < len(tag) {
+		for i < len(tag) && (isXMLSpace(tag[i]) || tag[i] == '/') {
+			i++
+		}
+		if i >= len(tag) || tag[i] == '>' || tag[i] == '?' {
+			break
+		}
+		nameStart := i
+		for i < len(tag) && !isXMLSpace(tag[i]) && tag[i] != '=' && tag[i] != '/' && tag[i] != '>' {
+			i++
+		}
+		name := tag[nameStart:i]
+		for i < len(tag) && isXMLSpace(tag[i]) {
+			i++
+		}
+		if i >= len(tag) || tag[i] != '=' {
+			continue
+		}
+		i++
+		for i < len(tag) && isXMLSpace(tag[i]) {
+			i++
+		}
+		if i >= len(tag) {
+			break
+		}
+		quote := tag[i]
+		if quote != '\'' && quote != '"' {
+			continue
+		}
+		i++
+		valueStart := i
+		for i < len(tag) && tag[i] != quote {
+			i++
+		}
+		value := tag[valueStart:i]
+		if i < len(tag) {
+			i++
+		}
+		switch string(name) {
+		case "state":
+			if stateVal == nil {
+				stateVal = value
+			}
+		case "xSplit":
+			if xSplitVal == nil {
+				xSplitVal = value
+			}
+		case "ySplit":
+			if ySplitVal == nil {
+				ySplitVal = value
+			}
+		}
+	}
+	return
+}
+
+func (s *SourceLayout) capturePane(tag []byte) {
+	state, xSplit, ySplit := parsePaneAttributes(tag)
+	s.HasPane = true
+	if !bytes.HasPrefix(state, []byte("frozen")) {
+		s.FrozenRows = 0
+		s.FrozenCols = 0
+		return
+	}
+	var rows, cols int
+	if len(xSplit) > 0 {
+		n, err := strconv.ParseFloat(string(xSplit), 64)
+		if err == nil || errors.Is(err, strconv.ErrRange) {
+			if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > formats.ExcelColumns {
+				s.FrozenRows = 0
+				s.FrozenCols = 0
+				return
+			}
+			cols = int(math.Round(n))
+		}
+	}
+	if len(ySplit) > 0 {
+		n, err := strconv.ParseFloat(string(ySplit), 64)
+		if err == nil || errors.Is(err, strconv.ErrRange) {
+			if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > formats.ExcelRows {
+				s.FrozenRows = 0
+				s.FrozenCols = 0
+				return
+			}
+			rows = int(math.Round(n))
+		}
+	}
+	s.FrozenRows = rows
+	s.FrozenCols = cols
+}
+
+func (s *SourceLayout) captureRowAttrs(row int, ht, hidden, outline, collapsed []byte) {
+	if len(ht) == 0 && len(hidden) == 0 && len(outline) == 0 && len(collapsed) == 0 {
+		return
+	}
+	var htVal float64
+	htValid := false
+	if len(ht) > 0 {
+		v, err := strconv.ParseFloat(string(ht), 64)
+		if err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+			htVal = v
+			htValid = true
+			if v > 0 {
+				appendSourceRowSize(&s.Rows, row, v*4/3)
+			}
+		}
+	}
+	r := SourceAxisRange{Min: row, Max: row}
+	if len(hidden) > 0 {
+		var valid bool
+		r.Hidden, valid = sourceBool(hidden)
+		r.HiddenSet = true
+		if !valid {
+			s.StateNotice = "部分源显隐或大纲属性无效，未完整还原"
+			return
+		}
+	}
+	if len(outline) > 0 {
+		v, err := strconv.Atoi(string(outline))
+		if err != nil || v < 0 || v > 7 {
+			s.StateNotice = "部分源大纲层级无效，未完整还原"
+			return
+		}
+		r.Level = uint8(v)
+	}
+	if len(collapsed) > 0 {
+		var valid bool
+		r.Collapsed, valid = sourceBool(collapsed)
+		if !valid {
+			s.StateNotice = "部分源折叠属性无效，未完整还原"
+			return
+		}
+	}
+	if len(ht) > 0 {
+		if !htValid {
+			s.StateNotice = "部分源行列尺寸无效，未完整还原"
+		} else {
+			r.ZeroSize = htVal == 0
+			r.PositiveSize = htVal > 0
+		}
+	}
+	s.appendRowAxisState(r)
+}
+
+func (s *SourceLayout) captureRowToken(tag []byte, info tagInfo, start, end int64, row int, ht, hidden, outline, collapsed []byte) {
+	if s.capture == nil {
+		s.capture = &sourceMetadataCapture{conditionalStart: -1}
+	}
+	c := s.capture
+	level := c.depth + 1
+	if !info.selfClosing {
+		c.depth++
+	}
+	if s.catalogue != nil && (level < 3 || s.catalogue.rootClosed) {
+		s.catalogue.captureToken(tag, info, start, end, level)
+	}
+	if !c.root {
+		return
+	}
+	if level == 2 {
+		if info.selfClosing {
+			c.container = ""
+		} else {
+			c.container = "row"
+		}
+		return
+	}
+	if level == 3 && c.container == "sheetData" && row > 0 && row <= formats.ExcelRows {
+		s.captureRowAttrs(row, ht, hidden, outline, collapsed)
+	}
+}
+
 func (s *SourceLayout) appendRowAxisState(r SourceAxisRange) {
 	if !r.HiddenSet && r.Level == 0 && !r.Collapsed && !r.ZeroSize && !r.PositiveSize {
 		return
@@ -261,7 +523,7 @@ func (s *SourceLayout) captureMetadataToken(tag []byte, info tagInfo, start, end
 		s.catalogue.captureToken(tag, info, start, end, level)
 	}
 	switch string(info.name) {
-	case "worksheet", "sheetData", "cols", "sheetPr", "sheetViews", "sheetView", "mergeCells", "mergeCell", "extLst", "conditionalFormatting", "sheetFormatPr", "outlinePr", "row", "col":
+	case "worksheet", "sheetData", "cols", "sheetPr", "sheetViews", "sheetView", "pane", "mergeCells", "mergeCell", "extLst", "conditionalFormatting", "sheetFormatPr", "outlinePr", "row", "col":
 	default:
 		return
 	}
@@ -354,6 +616,11 @@ func (s *SourceLayout) captureMetadataToken(tag []byte, info tagInfo, start, end
 		if level == 3 && c.container == "sheetViews" {
 			s.captureXML(tag, info.name, 0)
 		}
+	case "pane":
+		if level == 4 && c.container == "sheetViews" && !c.paneSeen {
+			c.paneSeen = true
+			s.capturePane(tag)
+		}
 	case "mergeCell":
 		if level == 3 && c.container == "mergeCells" {
 			s.captureXML(tag, info.name, 0)
@@ -376,8 +643,8 @@ func (s *SourceLayout) captureMetadataToken(tag []byte, info tagInfo, start, end
 		}
 	case "row":
 		if level == 3 && c.container == "sheetData" && row > 0 && row <= formats.ExcelRows {
-			s.captureXML(tag, info.name, row)
-			s.axisState(tag, row, row, false)
+			_, ht, hidden, outline, collapsed := parseRowTagAttributes(tag)
+			s.captureRowAttrs(row, ht, hidden, outline, collapsed)
 		}
 	case "col":
 		if level == 3 && c.container == "cols" {
@@ -397,6 +664,10 @@ func (s *SourceLayout) finishMetadataCapture() {
 		return
 	}
 	c := s.capture
+	if c.root {
+		s.PaneScanned = true
+		s.ColsScanned = true
+	}
 	if c.conditionalStart >= 0 {
 		s.ConditionalNotice = "条件格式XML未完整结束"
 	}

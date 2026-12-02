@@ -14,7 +14,7 @@ import (
 )
 
 func (s *calcRevision) current(a editdoc.Address) editdoc.Value {
-	v := s.book.cells[a].value
+	v, _ := s.book.cellValue(a)
 	if patch, ok := s.patches[a]; ok {
 		v = patch.Apply(v)
 	}
@@ -92,7 +92,7 @@ func (s *calcRevision) value(a editdoc.Address) (calculator.FormulaValue, error)
 	v := s.current(a)
 	if v.Kind != "formula" || !s.dirty[a] {
 		if v.Kind == "formula" {
-			cache := s.book.cells[a].cache
+			cache := s.book.cellCache(a)
 			if cache == nil {
 				return calculator.FormulaValue{}, calculator.ErrWorksheetPending
 			}
@@ -126,7 +126,7 @@ func (s *calcRevision) value(a editdoc.Address) (calculator.FormulaValue, error)
 			}
 		}), nil
 	}
-	tag := s.book.cells[a].tag
+	tag := s.book.cellTag(a)
 	var operand calculator.FormulaValue
 	err := calculator.ErrWorksheetPending
 	if s.arrays != nil && s.arrays.specs[a].kind == "array" {
@@ -224,7 +224,16 @@ func (s *calcRevision) sparse(r calculator.WorksheetReference) []editdoc.Address
 	var found []editdoc.Address
 	for col := r.Left; col <= r.Right; col++ {
 		k := calcColumn{r.Sheet, col}
-		for _, rows := range [][]int{s.book.columns[k], s.added[k]} {
+		if rows := s.book.columns[k]; len(rows) > 0 {
+			start, _ := slices.BinarySearch(rows, int32(r.Top))
+			for _, row := range rows[start:] {
+				if int(row) > r.Bottom {
+					break
+				}
+				found = append(found, editdoc.Address{Sheet: r.Sheet, Row: int(row), Col: col})
+			}
+		}
+		if rows := s.added[k]; len(rows) > 0 {
 			start := sort.SearchInts(rows, r.Top)
 			for _, row := range rows[start:] {
 				if row > r.Bottom {
@@ -349,8 +358,9 @@ func (s *calcRevision) rangeValue(r calculator.WorksheetReference, failure func(
 	if rows == 1 && cols == 1 {
 		anchor := editdoc.Address{Sheet: r.Sheet, Row: r.Top, Col: r.Left}
 		rv.Spill = func() (calculator.RangeValue, error) {
-			area := s.book.cells[anchor].tag.area
-			dynamic := s.book.cells[anchor].tag.dynamic
+			anchorTag := s.book.cellTag(anchor)
+			area := anchorTag.area
+			dynamic := anchorTag.dynamic
 			if s.arrays != nil {
 				if out, ok := s.result.Arrays[anchor]; ok {
 					area, dynamic = out.area, out.dynamic

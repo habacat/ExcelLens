@@ -2615,9 +2615,6 @@ const isRowViewGroupsResponse = /* @__PURE__ */ object({
 }, {
   groups: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(isAxisOutlineGroup)),
 });
-const isRowViewStartResponse = /* @__PURE__ */ object({}, {
-  jobId: text,
-});
 const isAxisRange = /* @__PURE__ */ object({
   min: numeric,
   max: numeric,
@@ -2639,6 +2636,13 @@ const isRowViewState = /* @__PURE__ */ object({
 }, {
   matchedPinnedRows: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(numeric)),
   hiddenRanges: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(isAxisRange)),
+});
+const isRowViewStartResponse = /* @__PURE__ */ object({}, {
+  jobId: text,
+  status: text,
+  viewId: text,
+  view: /* @__PURE__ */ oneOf(nil, isRowViewState),
+  error: text,
 });
 const isRowViewStatusResponse = /* @__PURE__ */ object({
   id: text,

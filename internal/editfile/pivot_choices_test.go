@@ -9,10 +9,10 @@ import (
 )
 
 func BenchmarkPivotPaging32(b *testing.B) {
-	book := &CalculationBook{cells: make(map[editdoc.Address]calcCell)}
+	book := &CalculationBook{}
 	info := PivotInfo{Fields: []string{"ID"}, SourceSheet: "Data", SourceRef: "A1:A16385"}
 	for row := 2; row <= 16385; row++ {
-		book.cells[editdoc.Address{Sheet: "Data", Row: row, Col: 1}] = calcCell{value: editdoc.Value{Kind: "text", Raw: "Item " + strconv.Itoa(row)}}
+		book.setCell(editdoc.Address{Sheet: "Data", Row: row, Col: 1}, editdoc.Value{Kind: "text", Raw: "Item " + strconv.Itoa(row)}, nil, sourceFormulaTag{})
 	}
 	ctx := context.Background()
 	b.ReportAllocs()
@@ -32,10 +32,10 @@ func BenchmarkPivotPaging32(b *testing.B) {
 }
 
 func TestPivotItemPagingSharesReadsAndRetainsTypedIdentity(t *testing.T) {
-	book := &CalculationBook{cells: make(map[editdoc.Address]calcCell)}
+	book := &CalculationBook{}
 	info := PivotInfo{Fields: []string{"Field"}, SourceSheet: "Data", SourceRef: "A1:A301"}
 	set := func(row int, v editdoc.Value) {
-		book.cells[editdoc.Address{Sheet: "Data", Row: row, Col: 1}] = calcCell{value: v}
+		book.setCell(editdoc.Address{Sheet: "Data", Row: row, Col: 1}, v, nil, sourceFormulaTag{})
 	}
 	for row := 2; row <= 301; row++ {
 		set(row, editdoc.Value{Kind: "number", Raw: strconv.Itoa(row)})

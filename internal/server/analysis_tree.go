@@ -228,11 +228,7 @@ func (a *App) runAnalysisTree(job *analysisTreeTask) {
 		a.finishAnalysisTree(job, analysis.Result{}, i18n.Error("service.analysisTree.sourceDataChangedRunHierarchical"))
 		return
 	}
-	scan := source.scan
-	if job.RecipePlan != nil {
-		scan = recipeScanInputs(scan, job.RecipePlan.Masks)
-	}
-	result, err := analysis.RunTreeLevel(job.ctx, job.Query, source.fields, job.Path, scan, func(scanned int64) { job.mu.Lock(); job.Progress = scanned; job.mu.Unlock() })
+	result, err := source.runQuery(job.ctx, job.Query, job.Path, true, job.RecipePlan, func(scanned int64) { job.mu.Lock(); job.Progress = scanned; job.mu.Unlock() })
 	a.finishAnalysisTree(job, result, err)
 }
 

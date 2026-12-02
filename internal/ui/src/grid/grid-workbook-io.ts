@@ -60,6 +60,9 @@ export interface WorkbookIOPanels {
   readonly frozenPanes?: {
     reset(options?: { readonly preserveDOM?: boolean }): void;
   } | null;
+  readonly pictures?: {
+    reset(): void;
+  } | null;
   readonly searchPanel?: {
     resetWorkbook(): void;
   } | null;
@@ -382,6 +385,24 @@ export class WorkbookIO {
     document.title = S.fileName || 'ExcelLens';
   }
 
+  private startStylePalette(): Promise<void> {
+    const { S, fileFormats, loadStylePalette } = this.d;
+    S.styles = [];
+    if (!fileFormats.source(S.source?.format).styled) {
+      S.stylesReady = null;
+      return Promise.resolve();
+    }
+    const ready: Promise<void> = loadStylePalette()
+      .catch(() => {
+        // loadStylePalette clears S.styles and surfaces any error toast.
+      })
+      .finally(() => {
+        if (S.stylesReady === ready) S.stylesReady = null;
+      });
+    S.stylesReady = ready;
+    return ready;
+  }
+
   async loadStatus(): Promise<void> {
     const {
       S,
@@ -391,7 +412,6 @@ export class WorkbookIO {
       setStatus,
       showWelcome,
       showWorkspace,
-      loadStylePalette,
       selectSheet,
       refreshSearchHistory,
       panels,
@@ -410,8 +430,13 @@ export class WorkbookIO {
       if (!data.opened) {
         if (data.archive) panels.archiveCenter?.present(data.archive);
         S.opened = false;
+        S.workbookKey = '';
+        S.book = '';
+        S.styles = [];
+        S.stylesReady = null;
         S.visitedHyperlinks.clear();
         this.d.cancelConditionalStats?.(false, false);
+        panels.pictures?.reset();
         panels.catalogueCenter?.resetBook?.();
         panels.dataRulesCenter?.resetBook?.();
         panels.printingCenter?.resetBook?.();
@@ -459,7 +484,7 @@ export class WorkbookIO {
       panels.profileCenter?.changed?.();
       this.updateFileTitle();
       showWorkspace();
-      await loadStylePalette();
+      const stylesPromise = this.startStylePalette();
       const launchParams = new URLSearchParams(window.location.search || '');
       const requested = launchParams.get('sourceSheet');
       const active =
@@ -476,6 +501,7 @@ export class WorkbookIO {
         this.renderSheetTabs();
         setStatus(localize('ui.gridWorkbookIo.noWorksheetsWorkbook'));
       }
+      await stylesPromise;
       panels.bookmarkCenter?.load(true).catch(() => {
         // Ignore initial bookmark load errors.
       });
@@ -602,7 +628,6 @@ export class WorkbookIO {
       invalidateViewport,
       cancelFilter,
       showWorkspace,
-      loadStylePalette,
       selectSheet,
       refreshSearchHistory,
       panels,
@@ -628,6 +653,7 @@ export class WorkbookIO {
     S.tilesSkippedConditional = false;
     invalidateViewport();
     panels.frozenPanes?.reset();
+    panels.pictures?.reset();
     panels.searchPanel?.resetWorkbook();
     panels.traceUI?.reset();
     panels.formulaInspector?.resetWorkbook();
@@ -679,7 +705,7 @@ export class WorkbookIO {
     panels.analytics?.bookChanged(S.workbookKey, S.book);
     this.updateFileTitle();
     showWorkspace();
-    await loadStylePalette();
+    const stylesPromise = this.startStylePalette();
     const active = S.sheets[S.activeTab] ?? S.sheets[0];
     if (active) {
       await selectSheet(active.name, revisionRef, false, null, activity);
@@ -687,6 +713,7 @@ export class WorkbookIO {
       this.renderSheetTabs();
       setStatus(localize('ui.gridWorkbookIo.noWorksheetsWorkbook'));
     }
+    await stylesPromise;
     panels.bookmarkCenter?.load(true).catch(() => {
       // Ignore initial bookmark load errors.
     });

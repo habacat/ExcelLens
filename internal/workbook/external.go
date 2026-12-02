@@ -165,12 +165,12 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	writer, err := newExternalRowWriter(tmp)
+	writer, err := newExternalRowWriterDirect(tmp, nil)
 	if err != nil {
 		_ = tmp.Close()
 		return nil, err
 	}
-	defer writer.offsets.Close()
+	defer writer.closeOffsets()
 	emit := func(fields []string) error {
 		if cancel != nil {
 			select {
@@ -191,33 +191,14 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 	var xlsbData *xlsbSheetData
 	switch w.Format {
 	case "csv", "tsv", "txt":
-		err = w.streamTextRows(emit, progress)
+		err = w.streamTextRowsToWriter(writer, cancel, progress)
 	case "xls":
 		catalogue = newBIFFTableCapture(meta)
 		err = w.streamXLSRows(meta, writer, cancel, progress, catalogue)
 	case "xlsb":
 		xlsbData, err = w.streamXLSBRows(meta, writer, cancel, progress)
 	case "xls-html":
-		err = w.streamHTMLXLSStyled(meta, func(fields []string, styles []int) error {
-			if cancel != nil {
-				select {
-				case <-cancel:
-					return errors.New("读取已取消")
-				default:
-				}
-			}
-			cells := make([]externalCell, 0, len(fields))
-			for i, raw := range fields {
-				style := 0
-				if i < len(styles) {
-					style = styles[i]
-				}
-				if raw != "" || style != 0 {
-					cells = append(cells, htmlExternalCell(raw, style, i+1))
-				}
-			}
-			return writer.cells(cells, len(fields))
-		}, progress)
+		err = w.streamHTMLXLSStyledToWriter(meta, writer, cancel, progress)
 	case "sqlite":
 		table, ok := w.source.sqliteNames[meta.Path]
 		if !ok {
@@ -233,10 +214,6 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 		return nil, err
 	}
 	if err = writer.finish(); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if err = tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return nil, err
 	}
@@ -275,8 +252,14 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 func (w *Workbook) publishExternalIndex(meta SheetMeta, rowsPath, idxPath string, writer *externalRowWriter) (*SheetIndex, error) {
 	idx := externalSheetIndex(meta, rowsPath, idxPath, writer)
 	idx.SourceFormat = w.Format
-	if err := writeIndex(idx, writer.offsets.Count(), writer.offsets.SpillFile()); err != nil {
-		return nil, err
+	if writer.direct != nil {
+		if err := writer.direct.publish(idx, writer.direct.count); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := writeIndex(idx, writer.offsets.Count(), writer.offsets.SpillFile()); err != nil {
+			return nil, err
+		}
 	}
 	w.indexMu.Lock()
 	w.indexes[meta.Path] = idx
@@ -285,10 +268,14 @@ func (w *Workbook) publishExternalIndex(meta SheetMeta, rowsPath, idxPath string
 }
 
 func externalSheetIndex(meta SheetMeta, rowsPath, idxPath string, writer *externalRowWriter) *SheetIndex {
+	var resident []RowOffset
+	if writer.direct == nil {
+		resident = writer.offsets.Rows()
+	}
 	return &SheetIndex{
 		SheetPath: meta.Path, XMLPath: rowsPath, IndexPath: idxPath,
 		Dimension: writer.dimension(), MaxRow: writer.rows, MaxCol: writer.cols,
-		XMLSize: writer.count, RowIndex: NewRowIndex(writer.offsets.Rows()), HyperlinkStart: -1,
+		XMLSize: writer.count, RowIndex: NewRowIndex(resident), HyperlinkStart: -1,
 		SharedAnchors: make(map[string]SharedFormulaAnchor),
 	}
 }

@@ -45,7 +45,7 @@ func (b *CalculationBook) ArrayChange(ctx context.Context, doc *editdoc.Document
 	explicit := map[editdoc.Address]sourceFormulaTag{}
 	released := map[editdoc.Address]bool{}
 	for _, c := range plan.Changes {
-		old := b.cells[c.Address]
+		oldTag := b.cellTag(c.Address)
 		next := c.Value.Apply(patches[c.Address])
 		patches[c.Address] = next
 		if c.Value.Kind == "" {
@@ -54,8 +54,8 @@ func (b *CalculationBook) ArrayChange(ctx context.Context, doc *editdoc.Document
 		needs = needs || len(b.arrays) > 0
 		if c.Value.Kind == "formula" {
 			form, err := b.source.parseFormula(ctx, strings.TrimPrefix(next.Raw, "="), c.Address, nil)
-			if err == nil && (!form.Scalar || old.tag.kind == "array" && !old.tag.area.single()) {
-				tag := old.tag
+			if err == nil && (!form.Scalar || oldTag.kind == "array" && !oldTag.area.single()) {
+				tag := oldTag
 				if tag.kind != "array" {
 					tag = sourceFormulaTag{kind: "array", dynamic: true, area: anchorRect(c.Address)}
 				}
@@ -67,8 +67,8 @@ func (b *CalculationBook) ArrayChange(ctx context.Context, doc *editdoc.Document
 				patches[c.Address] = next
 				needs = true
 			}
-		} else if old.tag.kind == "array" && old.tag.dynamic && !old.tag.area.single() {
-			cells, err := old.tag.area.addresses(c.Sheet)
+		} else if oldTag.kind == "array" && oldTag.dynamic && !oldTag.area.single() {
+			cells, err := oldTag.area.addresses(c.Sheet)
 			if err != nil {
 				return nil, err
 			}
@@ -110,7 +110,8 @@ func (b *CalculationBook) ArrayChange(ctx context.Context, doc *editdoc.Document
 	for a := range calc.Arrays {
 		if v, ok := ordinary[a]; ok && v.Kind == "formula" {
 			delete(ordinary, a)
-			if v.Style != "" && (v.Style != b.cells[a].value.Style || v.NumberStyle != "" || v.BuiltinFormat != 0) {
+			baseVal, _ := b.cellValue(a)
+			if v.Style != "" && (v.Style != baseVal.Style || v.NumberStyle != "" || v.BuiltinFormat != 0) {
 				ordinary[a] = editdoc.Value{Style: v.Style, NumberStyle: v.NumberStyle, BuiltinFormat: v.BuiltinFormat}
 			}
 		}

@@ -48,7 +48,7 @@ func TestDictionaryFilterScanMatchesScalarAtEveryPosition(t *testing.T) {
 		rule := tc.rule
 		rule.Column = 1
 		rules := []FilterRule{rule, {Column: 2, Operator: "notEquals", Value: "TRUE"}}
-		s, err := newFilterScanner(w, idx, rules, nil, true)
+		s, err := newFilterScanner(w, idx, rules, nil, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,5 +100,34 @@ func TestDictionaryFilterScanMatchesScalarAtEveryPosition(t *testing.T) {
 		if err != context.Canceled {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestParallelColumnRegionsRemapCodesInPlace(t *testing.T) {
+	target := &cachedColumn{codes: make([]uint32, 6), kind: make([]byte, 6), dictionary: []string{""}, bytes: 110}
+	first := newChunkColumnDict(0, 3, nil, target)
+	last := newChunkColumnDict(3, 6, nil, target)
+	first.writeRawBytes(0, []byte("north"), 2)
+	first.writeRawBytes(1, []byte("south"), 2)
+	// The second worker assigns the same two strings opposite codes.
+	last.writeRawBytes(3, []byte("south"), 2)
+	last.writeRawBytes(4, []byte("north"), 2)
+	last.writeRawBytes(5, nil, 2)
+	for _, part := range []*chunkColumnDict{first, last} {
+		part.finishWorkerScratch()
+	}
+	got := mergeChunkColumnDicts(target, []*chunkColumnDict{first, last})
+	if got != target {
+		t.Fatal("cache storage was not reused")
+	}
+	for i, want := range []string{"north", "south", "", "south", "north", ""} {
+		cell, exists := cacheCell(got, i)
+		if exists != (i != 2) || cell.Display != want {
+			t.Fatalf("row %d: cell=%v exists=%t", i, cell, exists)
+		}
+	}
+	last.abort()
+	if mergeChunkColumnDicts(target, []*chunkColumnDict{first, last}) != nil {
+		t.Fatal("aborted worker published a partial cache")
 	}
 }

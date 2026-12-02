@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type {
+  AnalysisCell,
   AnalysisField,
   AnalysisMetric,
   AnalysisReport,
   AnalysisResult,
   AnalysisTransform,
+  ComparedValue,
   DashboardConfig,
 } from '../contracts/analysis.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
@@ -701,6 +703,153 @@ test('pivot alert style highlights exact threshold matches, renders synthetic Ot
     topInput.dispatchEvent(new Event('change'));
     assert.equal(query.topOther, false);
     assert.equal(topOther.disabled, true);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('pivot alert style uses exact numeric comparison for huge integers, high-precision decimals, rationals, percentages, and equality boundaries', () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const query = makeQuery({ rows: ['C1'], columns: [] });
+    const makeExactCell = (exact: string, display: string = exact): AnalysisCell => ({
+      exact,
+      display,
+      count: 1,
+    });
+    const makePctCell = (
+      exact: string,
+      display: string,
+      status?: ComparedValue['status'],
+    ): AnalysisCell => ({
+      exact: '100',
+      display: '100',
+      count: 1,
+      comparison: {
+        mode: 'percent_grand',
+        exact: status ? '' : exact,
+        display,
+        percent: true,
+        ...(status ? { status } : {}),
+      },
+    });
+    const rowsData: readonly (readonly [string, AnalysisCell])[] = [
+      ['BigEq', makeExactCell('9007199254740992')],
+      ['BigPlus1', makeExactCell('9007199254740993')],
+      ['Overflow400', makeExactCell(`1${'0'.repeat(400)}`, '1.00e+400')],
+      ['DecEq', makeExactCell('0.1')],
+      ['DecPlusEps', makeExactCell('0.10000000000000000001', '0.10')],
+      ['Third', makeExactCell('1/3', '0.33')],
+      ['PctQuarter', makePctCell('1/4', '25.00%')],
+      ['PctThird', makePctCell('1/3', '33.33%')],
+      ['ZeroDenom', makePctCell('', '分母为0', 'zero_denominator')],
+    ];
+    const result: AnalysisResult = {
+      rowFields: ['C1'],
+      columnKeys: [''],
+      metrics: query.metrics,
+      rows: rowsData.map(([name, c]) => ({
+        keys: [name],
+        values: [c],
+        total: c,
+        metricValues: [[c]],
+        metricTotals: [c],
+        count: 1,
+      })),
+      totals: [makeExactCell('0')],
+      metricColumnTotals: [[makeExactCell('0')]],
+      metricGrand: [makeExactCell('0')],
+      grand: makeExactCell('0'),
+      scanned: rowsData.length,
+      included: rowsData.length,
+      invalidNumbers: 0,
+      missingFormulaCaches: 0,
+      aggregation: 'sum',
+    };
+    const stubApi = (async () => ({})) as never;
+    const tree = new AnalysisTree({
+      api: stubApi,
+      context: () => ({ bookKey: 'fp', book: 'book.xlsx', opened: true }),
+      limits: { nodes: 8, bytes: 100_000, pageRows: 20, active: 2 },
+    });
+    const view = new AnalysisPivotView({
+      state: {
+        opened: true,
+        tab: 'pivot',
+        fingerprint: 'fp',
+        book: 'book.xlsx',
+        openSerial: 1,
+        reportOpenSerial: 1,
+        reportPending: 0,
+        jobID: 'j2',
+        activeReportID: '',
+        chartBusy: false,
+        pivotLimit: 100,
+        workspace: { workbook: 'book.xlsx', sheets: [] },
+        query,
+        activeResult: result,
+        activeResultQuery: query,
+        activeResultFields: [
+          { id: 'C1', name: 'Case', column: 1 },
+          { id: 'C2', name: 'Value', column: 2, numeric: true },
+        ],
+        chartCapture: null,
+        drillQuery: null,
+        drillJob: '',
+        drillKeys: [],
+        drillColumn: '',
+        drillColumnSelected: undefined,
+        drillOffset: 0,
+        drillAbort: null,
+      },
+      api: stubApi,
+      toast: () => {},
+      setText: () => {},
+      tree,
+      treeRenderer: new AnalysisTreeRenderer(),
+      issuePanel: null,
+      snapshots: null,
+      navigateComposition: async () => {},
+      navigateSheet: async () => {},
+      navigateWorkbook: () => {},
+      close: () => {},
+    });
+    view.bindViewControls(document.body);
+    view.pivotStyle = 'alert';
+
+    const alertedKeys = (op: 'gt' | 'gte' | 'lt' | 'lte', threshold: string): string[] => {
+      view.pivotAlertOp = op;
+      view.pivotAlertValue = threshold;
+      view.renderPivot();
+      return Array.from(document.querySelectorAll('#analysisPivotTable tbody tr'))
+        .filter((tr) => tr.querySelector('td.has-alert-cell') !== null)
+        .map((tr) => tr.querySelector('td.analysis-dim-col')?.textContent ?? '');
+    };
+
+    // Super-long integer boundary: 9007199254740993 > 9007199254740992 (float64 falsely treated them as equal!),
+    // AND 1e400 (beyond float64 max) is still alerted accurately.
+    assert.deepEqual(alertedKeys('gt', '9007199254740992'), ['BigPlus1', 'Overflow400']);
+    assert.deepEqual(alertedKeys('gte', '9007199254740992'), ['BigEq', 'BigPlus1', 'Overflow400']);
+
+    // High-precision decimal boundary: 0.10000000000000000001 > 0.1, while 0.1 itself is excluded for 'gt'.
+    assert.deepEqual(alertedKeys('lte', '0.1'), ['DecEq']);
+    assert.deepEqual(alertedKeys('lt', '0.10000000000000000001'), ['DecEq']);
+
+    // Rational boundary: 1/3 > 0.3333333333333333, and 1/3 == 2/6 == 100/3%.
+    assert.deepEqual(alertedKeys('gt', '0.3333333333333333'), [
+      'BigEq',
+      'BigPlus1',
+      'Overflow400',
+      'Third',
+      'PctThird',
+    ]);
+    assert.deepEqual(alertedKeys('lte', '1/3'), ['DecEq', 'DecPlusEps', 'Third', 'PctQuarter', 'PctThird']);
+    assert.deepEqual(alertedKeys('lt', '100/3%'), ['DecEq', 'DecPlusEps', 'PctQuarter']);
+
+    // Percentage boundary: 25% == 1/4 exact equality (ZeroDenom never alerted).
+    assert.deepEqual(alertedKeys('lt', '25%'), ['DecEq', 'DecPlusEps']);
+    assert.deepEqual(alertedKeys('lte', '25%'), ['DecEq', 'DecPlusEps', 'PctQuarter']);
+    assert.deepEqual(alertedKeys('gt', '33.33%'), ['BigEq', 'BigPlus1', 'Overflow400', 'Third', 'PctThird']);
   } finally {
     dom.restore();
   }

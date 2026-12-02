@@ -143,6 +143,9 @@ export interface ChartPlan {
   readonly positive: readonly ChartPieSliceDatum[];
   readonly pie: readonly ChartPieSliceDatum[];
   readonly mode: ChartMode;
+  readonly positiveUnit?: number;
+  readonly positiveTotalWeight?: number;
+  readonly plottedPositiveWeight?: number;
 }
 
 export interface ChartDescription {
@@ -150,6 +153,9 @@ export interface ChartDescription {
   readonly totalRows: number;
   readonly totalSeries: number;
   readonly consideredRows: number;
+  readonly positiveRows?: number;
+  readonly plottedPositiveShare?: number;
+  readonly denominatorScope?: 'all_positive_in_result' | 'truncated_result_positive';
   readonly rowIndices: readonly number[];
   readonly seriesIndices: readonly number[];
   readonly drawableCells: number;

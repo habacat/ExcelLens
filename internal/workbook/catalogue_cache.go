@@ -109,9 +109,6 @@ func (w *Workbook) saveCatalogueBytes(path string, data []byte) {
 	name := f.Name()
 	defer os.Remove(name)
 	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
 	closed := f.Close()
 	if err == nil && closed == nil {
 		_ = replaceFile(name, path)

@@ -32,6 +32,34 @@ func (work workAdmission) backgroundQuery(ctx context.Context) (func(), error) {
 	return taskmanager.AcquireBackground(ctx, work.scanQueries, work.querySem)
 }
 
+func (work workAdmission) tryBackgroundQuery() (func(), bool) {
+	if work.scanQueries != nil {
+		select {
+		case work.scanQueries <- struct{}{}:
+		default:
+			return nil, false
+		}
+	}
+	if work.querySem != nil {
+		select {
+		case work.querySem <- struct{}{}:
+		default:
+			if work.scanQueries != nil {
+				<-work.scanQueries
+			}
+			return nil, false
+		}
+	}
+	return sync.OnceFunc(func() {
+		if work.querySem != nil {
+			<-work.querySem
+		}
+		if work.scanQueries != nil {
+			<-work.scanQueries
+		}
+	}), true
+}
+
 func (work workAdmission) backgroundIndex(ctx context.Context) (func(), error) {
 	return taskmanager.AcquireBackground(ctx, work.scanIndexes, work.indexSem)
 }

@@ -148,7 +148,7 @@ func TestStructureWritePhysicalRowsColumnsAndRemoval(t *testing.T) {
 
 func TestChartCacheReadsTypedPointsInOrder(t *testing.T) {
 	p := xlsxPackage{layout: XLSXLayout{Sheets: []XLSXSheet{{Name: "A B"}}}}
-	values := objectValues{book: &CalculationBook{cells: map[editdoc.Address]calcCell{}}, calculation: &Calculation{}, overlay: map[editdoc.Address]editdoc.Value{}}
+	values := objectValues{book: &CalculationBook{}, calculation: &Calculation{}, overlay: map[editdoc.Address]editdoc.Value{}}
 	values.overlay[editdoc.Address{Sheet: "A B", Row: 2, Col: 1}] = editdoc.Value{Kind: "number", Raw: "7"}
 	values.overlay[editdoc.Address{Sheet: "A B", Row: 4, Col: 1}] = editdoc.Value{Kind: "number", Raw: "2"}
 	data := []byte(`<c:chartSpace xmlns:c="` + chartNS + `"><c:numRef><c:f>'A B'!$A$2:$A$4</c:f><c:numCache><c:formatCode>0.00</c:formatCode><c:ptCount val="1"/></c:numCache></c:numRef></c:chartSpace>`)
@@ -202,7 +202,7 @@ func TestStructureCarriesWholeObjectsAndExtendedRuleTargets(t *testing.T) {
 
 func TestChartDependentRetainsUnrelatedSeriesAndPointFormatting(t *testing.T) {
 	p := xlsxPackage{layout: XLSXLayout{Sheets: []XLSXSheet{{Name: "Data"}}}}
-	v := objectValues{book: &CalculationBook{cells: map[editdoc.Address]calcCell{}}, calculation: &Calculation{}, overlay: map[editdoc.Address]editdoc.Value{}}
+	v := objectValues{book: &CalculationBook{}, calculation: &Calculation{}, overlay: map[editdoc.Address]editdoc.Value{}}
 	a := editdoc.Address{Sheet: "Data", Row: 1, Col: 1}
 	v.overlay[a] = editdoc.Value{Kind: "number", Raw: "73"}
 	v.overlay[editdoc.Address{Sheet: "Data", Row: 3, Col: 1}] = editdoc.Value{Kind: "number", Raw: "2"}

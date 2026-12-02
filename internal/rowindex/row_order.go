@@ -11,6 +11,7 @@ import (
 	"iter"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"sync/atomic"
 
@@ -396,7 +397,7 @@ func (b *RowOrderBuilder) Finish(ctx context.Context) (*RowOrder, error) {
 			for i, source := range d.rows {
 				d.inverse[i] = uint64(source)<<32 | uint64(uint32(i))
 			}
-			sort.Slice(d.inverse, func(i, j int) bool { return d.inverse[i] < d.inverse[j] })
+			slices.Sort(d.inverse)
 			for i := 1; i < len(d.inverse); i++ {
 				if d.inverse[i]>>32 == d.inverse[i-1]>>32 {
 					return nil, errors.New("行序不能包含重复源位置")

@@ -69,7 +69,7 @@ func writePartPatches(ctx context.Context, out io.Writer, src io.Reader, size in
 	// A recalculated sheet can have thousands of splices. Reuse the copy
 	// buffer and limiter across them instead of allocating for each XML span.
 	limited := io.LimitedReader{R: src}
-	buf := make([]byte, 32<<10)
+	buf := make([]byte, 256<<10)
 	copySpan := func(dst io.Writer, size int) error {
 		if size == 0 {
 			return nil
@@ -99,6 +99,6 @@ func writePartPatches(ctx context.Context, out io.Writer, src io.Reader, size in
 		}
 		pos = patch.to
 	}
-	_, err := io.Copy(out, src)
+	_, err := io.CopyBuffer(out, src, buf)
 	return err
 }

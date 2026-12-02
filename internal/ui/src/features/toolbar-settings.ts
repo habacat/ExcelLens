@@ -12,6 +12,7 @@ import type { AdaptiveToolbar } from './toolbar.ts';
 
 const WATCH_NAME = 'ExcelLens.interface.v1';
 const SETTINGS_CHANGED = 'changed';
+const INITIAL_WATCH_DELAY_MS = 800;
 
 interface InterfaceSettings {
   readonly ribbon?: boolean;
@@ -22,11 +23,12 @@ interface InterfaceSettings {
 }
 
 export interface ToolbarSettingsDependencies {
-  readonly ribbon: AdaptiveToolbar;
+  readonly ribbon: Pick<AdaptiveToolbar, 'ribbon' | 'setLayout'>;
   readonly session?: SessionService | null;
   readonly menus?: OverlayMenus | null;
   readonly token?: string;
   readonly canReloadLanguage: () => boolean;
+  readonly initialWatchDelayMs?: number;
 }
 
 export interface ToolbarSettingsController {
@@ -65,8 +67,11 @@ export function initToolbarSettings(
     [languageHeader]: interfaceLocale(),
   };
   const epoch = document.documentElement.dataset.cacheEpoch ?? '';
+  const initialWatchDelayMs = deps.initialWatchDelayMs ?? INITIAL_WATCH_DELAY_MS;
   let channel: BroadcastChannel | null = null;
   let controller: AbortController | null = null;
+  let startTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
   let saving = false;
   let revision = 0;
   const pageLanguage = interfaceLocale();
@@ -153,33 +158,49 @@ export function initToolbarSettings(
     }
   }
 
+  function cancelDeferredWatch(): void {
+    if (startTimer !== null) {
+      clearTimeout(startTimer);
+      startTimer = null;
+    }
+  }
+
   function stopWatch(): void {
+    cancelDeferredWatch();
     controller?.abort();
     controller = null;
     channel?.close();
     channel = null;
   }
 
+  function ensureChannel(): BroadcastChannel | null {
+    if (channel || disposed) return channel;
+    try {
+      const next = new BroadcastChannel(WATCH_NAME);
+      next.onmessage = (event: MessageEvent): void => {
+        // Automatic language is negotiated for this tab's request.
+        if (!saving && event.data === SETTINGS_CHANGED) {
+          ++revision;
+          void syncNow(controller?.signal);
+        }
+      };
+      channel = next;
+    } catch {
+      channel = null;
+    }
+    return channel;
+  }
+
   function watch(): void {
-    if (document.hidden || deps.session?.cacheCleared) {
+    cancelDeferredWatch();
+    if (disposed || document.hidden || deps.session?.cacheCleared) {
       stopWatch();
       return;
     }
     if (controller) return;
     controller = new AbortController();
     const { signal } = controller;
-    try {
-      channel = new BroadcastChannel(WATCH_NAME);
-      channel.onmessage = (event: MessageEvent): void => {
-        // Automatic language is negotiated for this tab's request.
-        if (!saving && event.data === SETTINGS_CHANGED) {
-          ++revision;
-          void syncNow(signal);
-        }
-      };
-    } catch {
-      channel = null;
-    }
+    ensureChannel();
     const locks = navigator.locks as LockManager | undefined;
     if (channel && locks) {
       // Keep one long poll per origin so idle tabs leave HTTP connections for workbook requests.
@@ -190,6 +211,20 @@ export function initToolbarSettings(
     } else {
       void watchLoop(signal);
     }
+  }
+
+  function scheduleInitialWatch(): void {
+    if (disposed || document.hidden || deps.session?.cacheCleared || controller || startTimer !== null) {
+      return;
+    }
+    if (initialWatchDelayMs <= 0) {
+      watch();
+      return;
+    }
+    startTimer = setTimeout(() => {
+      startTimer = null;
+      if (!disposed) watch();
+    }, initialWatchDelayMs);
   }
 
   const onContextMenu = (event: MouseEvent): void => {
@@ -230,8 +265,10 @@ export function initToolbarSettings(
           throw new Error(settings.error || localize('ui.toolbarSettings.unableSaveToolbarLayout'));
         }
         apply(settings);
-        channel?.postMessage(SETTINGS_CHANGED);
-        watch();
+        if (!disposed) {
+          ensureChannel()?.postMessage(SETTINGS_CHANGED);
+          watch();
+        }
       } catch (error: unknown) {
         document.dispatchEvent(
           new CustomEvent<string>('toolbar-setting-error', { detail: errorMessage(error) }),
@@ -243,7 +280,20 @@ export function initToolbarSettings(
   };
 
   const onFocus = (): void => {
-    if (!document.hidden && !saving) void syncNow(controller?.signal);
+    if (!document.hidden && !saving && startTimer === null) void syncNow(controller?.signal);
+  };
+
+  const onPageShow = (event: PageTransitionEvent): void => {
+    if (startTimer !== null && !event.persisted) return;
+    watch();
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.hidden) {
+      stopWatch();
+    } else if (startTimer === null) {
+      watch();
+    }
   };
 
   document.addEventListener('contextmenu', onContextMenu);
@@ -251,23 +301,24 @@ export function initToolbarSettings(
   toggle.addEventListener('click', onToggleClick);
   window.addEventListener('focus', onFocus);
   window.addEventListener('languagechange', onFocus);
-  window.addEventListener('pageshow', watch);
+  window.addEventListener('pageshow', onPageShow);
   window.addEventListener('pagehide', stopWatch);
-  document.addEventListener('visibilitychange', watch);
-  watch();
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  scheduleInitialWatch();
 
   return {
     applyLanguageOnHome,
     dispose(): void {
+      disposed = true;
       stopWatch();
       document.removeEventListener('contextmenu', onContextMenu);
       document.removeEventListener('close', applyLanguageOnHome, true);
       toggle.removeEventListener('click', onToggleClick);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('languagechange', onFocus);
-      window.removeEventListener('pageshow', watch);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('pagehide', stopWatch);
-      document.removeEventListener('visibilitychange', watch);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     },
   };
 }

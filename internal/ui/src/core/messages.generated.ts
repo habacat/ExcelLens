@@ -295,6 +295,7 @@ export interface MessageArguments {
   'ui.chartExportSurface.onlyFirstValuesFromPrevious': [values: { consideredRows: unknown; count: unknown }];
   'ui.chartExportSurface.pngEncodingFailedTryAgain': [];
   'ui.chartExportSurface.preciseDataReferExactData': [];
+  'ui.chartExportSurface.rankedPositiveFromAll': [values: { count: unknown; coverage: unknown; positiveRows: unknown; totalRows: unknown }];
   'ui.chartExportSurface.resultSnapshotAcceptedPreciseValues': [];
   'ui.chartExportSurface.resultsHaveTruncatedFirstN': [];
   'ui.chartExportSurface.snapshotThousandthsScientificNotation': [values: { capturedAt: unknown; detail: unknown; detail2: unknown }];
@@ -324,6 +325,8 @@ export interface MessageArguments {
   'ui.charts.negativeNumbersPieChartOnly': [];
   'ui.charts.nonPlottableValues': [];
   'ui.charts.paretoCumulative': [];
+  'ui.charts.paretoScopeDenominator': [values: { coverage: unknown; plotted: unknown; positive: unknown; total: unknown }];
+  'ui.charts.paretoScopeTruncatedResult': [values: { positive: unknown }];
   'ui.charts.plotPositiveValueCategoriesTotal': [values: { count: unknown; count2: unknown }];
   'ui.charts.radarNeedThreeCategories': [];
   'ui.charts.recommended': [];

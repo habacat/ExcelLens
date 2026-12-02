@@ -185,6 +185,9 @@ func (a *App) Serve(ln net.Listener) error {
 
 func (a *App) cancelBackgroundTasks() {
 	a.mu.Lock()
+	if a.launchCancel != nil {
+		a.launchCancel()
+	}
 	a.cancelAllLocked()
 	a.cancelLocked()
 	a.exports.cancelAllLocked()
@@ -238,8 +241,12 @@ func (a *App) Shutdown() {
 }
 
 func (a *App) Close() {
-	a.closeArchive()
 	a.Shutdown()
+	a.waitLaunchPrewarm()
+	a.mu.Lock()
+	a.launchPath = ""
+	a.mu.Unlock()
+	a.closeArchive()
 	a.cacheResetMu.Lock()
 	defer a.cacheResetMu.Unlock()
 	a.closeDatabaseImport()

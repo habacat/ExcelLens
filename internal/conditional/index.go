@@ -10,6 +10,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -49,6 +50,7 @@ type indexPlan struct {
 	firstIssue     int
 	issue          Result
 	ordered        bool
+	countOnly      bool
 }
 
 type Index struct {
@@ -133,16 +135,40 @@ func openRead(file, key string, plans int) (*Index, error) {
 	}
 	idx := &Index{path: file, db: db, tx: tx}
 	b := tx.Bucket(meta)
-	if b == nil || !bytes.Equal(b.Get([]byte("complete")), []byte(key)) {
+	if b == nil {
+		_ = idx.Close()
+		return nil, errIncomplete
+	}
+	v2 := bytes.Equal(b.Get([]byte("complete-v2")), []byte(key))
+	if !v2 && !bytes.Equal(b.Get([]byte("complete")), []byte(key)) {
 		_ = idx.Close()
 		return nil, errIncomplete
 	}
 	idx.plans = make([]indexPlan, plans)
+	var aliasTarget []int
 	for id := range idx.plans {
 		bucket := tx.Bucket(bucketID(id))
 		if bucket == nil {
 			_ = idx.Close()
 			return nil, errIncomplete
+		}
+		if rawAlias := bucket.Get([]byte("alias")); rawAlias != nil {
+			if !v2 || len(rawAlias) != 4 {
+				_ = idx.Close()
+				return nil, errIncomplete
+			}
+			target := int(binary.BigEndian.Uint32(rawAlias))
+			if target < 0 || target >= plans || target == id {
+				_ = idx.Close()
+				return nil, errIncomplete
+			}
+			if aliasTarget == nil {
+				aliasTarget = make([]int, plans)
+				for j := range aliasTarget {
+					aliasTarget[j] = -1
+				}
+			}
+			aliasTarget[id] = target
 		}
 		p := &idx.plans[id]
 		p.values, p.issues = bucket.Bucket([]byte("values")), bucket.Bucket([]byte("issues"))
@@ -163,6 +189,21 @@ func openRead(file, key string, plans int) (*Index, error) {
 				return nil, errIncomplete
 			}
 		}
+	}
+	for id, target := range aliasTarget {
+		if target < 0 {
+			continue
+		}
+		if aliasTarget[target] >= 0 {
+			_ = idx.Close()
+			return nil, errIncomplete
+		}
+		t := &idx.plans[target]
+		idx.plans[id].values = t.values
+		idx.plans[id].issues = t.issues
+		idx.plans[id].firstIssue = t.firstIssue
+		idx.plans[id].issue = t.issue
+		idx.plans[id].countOnly = true
 	}
 	return idx, nil
 }
@@ -225,6 +266,18 @@ func Open(ctx context.Context, file, key string, plans int, build func(*Writer) 
 // Build verifies an existing index or builds and atomically publishes a new one
 // while enforcing single-file and optional cross-workbook cumulative capacity budgets.
 func Build(ctx context.Context, file, key string, plans int, build func(*Writer) error, policy *BudgetPolicy) (*Index, bool, error) {
+	return buildIndex(ctx, file, key, plans, build, policy, true)
+}
+
+// BuildToFile verifies an existing index or builds and atomically publishes a new one
+// without opening a read-only handle afterward. Background preparation tasks use this
+// to avoid an unnecessary mmap/verify/close cycle after publishing.
+func BuildToFile(ctx context.Context, file, key string, plans int, build func(*Writer) error, policy *BudgetPolicy) (bool, error) {
+	_, built, err := buildIndex(ctx, file, key, plans, build, policy, false)
+	return built, err
+}
+
+func buildIndex(ctx context.Context, file, key string, plans int, build func(*Writer) error, policy *BudgetPolicy, keepOpen bool) (*Index, bool, error) {
 	slot := slots[crc32.ChecksumIEEE([]byte(file))%uint32(len(slots))]
 	select {
 	case slot <- struct{}{}:
@@ -236,7 +289,11 @@ func Build(ctx context.Context, file, key string, plans int, build func(*Writer)
 		return nil, false, err
 	}
 	if idx, err := OpenExisting(file, key, plans); err == nil {
-		return idx, false, nil
+		if keepOpen {
+			return idx, false, nil
+		}
+		_ = idx.Close()
+		return nil, false, nil
 	} else if !errors.Is(err, ErrMissing) && !errors.Is(err, ErrDamaged) {
 		return nil, false, err
 	}
@@ -268,15 +325,7 @@ func Build(ctx context.Context, file, key string, plans int, build func(*Writer)
 	if policy != nil && policy.BudgetBytes > 0 && policy.BudgetBytes < maxBytes {
 		maxBytes = policy.BudgetBytes
 	}
-	db, err := bolt.Open(tmp, 0600, &bolt.Options{NoSync: true})
-	if err != nil {
-		return nil, false, err
-	}
-	err = writeIndex(ctx, db, key, plans, maxBytes, build)
-	closeErr := db.Close()
-	if err == nil {
-		err = closeErr
-	}
+	err = writeIndex(ctx, tmp, key, plans, maxBytes, build)
 	if err != nil {
 		if policy != nil && policy.BudgetBytes > 0 && errors.Is(err, ErrDiskLimit) && maxBytes == policy.BudgetBytes && policy.BudgetBytes < formats.ConditionalStatsDiskBytes {
 			return nil, false, ErrBudgetExceeded
@@ -293,10 +342,18 @@ func Build(ctx context.Context, file, key string, plans int, build func(*Writer)
 	if err = publishIndex(ctx, tmp, file, st.Size(), policy); err != nil {
 		if ctx.Err() == nil {
 			if idx, reopen := OpenExisting(file, key, plans); reopen == nil {
-				return idx, false, nil
+				if keepOpen {
+					return idx, false, nil
+				}
+				_ = idx.Close()
+				return nil, false, nil
 			}
 		}
 		return nil, false, err
+	}
+	if !keepOpen {
+		touchAccess(file, nil)
+		return nil, true, nil
 	}
 	idx, err := OpenExisting(file, key, plans)
 	return idx, true, err
@@ -324,67 +381,144 @@ func publishIndex(ctx context.Context, tmp, file string, size int64, policy *Bud
 type Writer struct {
 	values, issues         []*bolt.Bucket
 	groups                 []map[string]*groupedValue
+	groupSlab              []groupedValue
 	groupBytes, groupLimit int
 	dirty                  bool
+	dbPath                 string
 	db                     *bolt.DB
 	tx                     *bolt.Tx
 	ctx                    context.Context
 	maxBytes               int64
 	rows                   int
+	aliases                []int
+	hasAliases             bool
 	sums                   []*big.Rat
 	absolute               []*big.Rat
 	denBits                []int
 	unsafePrefix           []bool
 }
 
-func writeIndex(ctx context.Context, db *bolt.DB, key string, plans int, maxBytes int64, build func(*Writer) error) error {
+func (w *Writer) setCountOnlyAlias(id, target int) {
+	if w == nil || id < 0 || id >= len(w.values) || target < 0 || target >= len(w.values) || id == target {
+		return
+	}
+	if w.aliases == nil {
+		w.aliases = make([]int, len(w.values))
+		for i := range w.aliases {
+			w.aliases[i] = -1
+		}
+	}
+	w.aliases[id] = target
+	w.hasAliases = true
+}
+
+func (w *Writer) ensureDB(initialMmap int) error {
+	if w.db != nil {
+		return nil
+	}
+	db, err := bolt.Open(w.dbPath, 0600, &bolt.Options{
+		NoSync:          true,
+		NoGrowSync:      true,
+		NoFreelistSync:  true,
+		InitialMmapSize: initialMmap,
+	})
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin(true)
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
+	if _, err = tx.CreateBucket(meta); err != nil {
+		_ = tx.Rollback()
+		_ = db.Close()
+		return err
+	}
+	for i := range w.values {
+		b, err := tx.CreateBucket(bucketID(i))
+		if err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			return err
+		}
+		if w.values[i], err = b.CreateBucket([]byte("values")); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			return err
+		}
+		if w.issues[i], err = b.CreateBucket([]byte("issues")); err != nil {
+			_ = tx.Rollback()
+			_ = db.Close()
+			return err
+		}
+	}
+	w.db = db
+	w.tx = tx
+	return nil
+}
+
+func writeIndex(ctx context.Context, dbPath, key string, plans int, maxBytes int64, build func(*Writer) error) (err error) {
 	if maxBytes <= 0 {
 		maxBytes = formats.ConditionalStatsDiskBytes
 	}
-	w := &Writer{values: make([]*bolt.Bucket, plans), issues: make([]*bolt.Bucket, plans), groups: make([]map[string]*groupedValue, plans), groupLimit: formats.ConditionalStatsGroupBufferBytes, dirty: true, ctx: ctx, db: db, maxBytes: maxBytes, sums: make([]*big.Rat, plans), absolute: make([]*big.Rat, plans), denBits: make([]int, plans), unsafePrefix: make([]bool, plans)}
-	var err error
-	w.tx, err = db.Begin(true)
-	if err != nil {
-		return err
+	w := &Writer{
+		values:       make([]*bolt.Bucket, plans),
+		issues:       make([]*bolt.Bucket, plans),
+		groups:       make([]map[string]*groupedValue, plans),
+		groupLimit:   formats.ConditionalStatsGroupBufferBytes,
+		dirty:        false,
+		dbPath:       dbPath,
+		ctx:          ctx,
+		maxBytes:     maxBytes,
+		sums:         make([]*big.Rat, plans),
+		absolute:     make([]*big.Rat, plans),
+		denBits:      make([]int, plans),
+		unsafePrefix: make([]bool, plans),
 	}
 	defer func() {
 		if w.tx != nil {
 			_ = w.tx.Rollback()
 		}
+		if w.db != nil {
+			closeErr := w.db.Close()
+			if err == nil {
+				err = closeErr
+			}
+		}
 	}()
-	if _, err = w.tx.CreateBucket(meta); err != nil {
-		return err
-	}
-	for i := 0; i < plans; i++ {
-		b, err := w.tx.CreateBucket(bucketID(i))
-		if err != nil {
-			return err
-		}
-		if w.values[i], err = b.CreateBucket([]byte("values")); err != nil {
-			return err
-		}
-		if w.issues[i], err = b.CreateBucket([]byte("issues")); err != nil {
-			return err
-		}
-		w.sums[i] = new(big.Rat)
-		w.absolute[i] = new(big.Rat)
-	}
 	if err = build(w); err != nil {
 		return err
 	}
 	if err = w.ctx.Err(); err != nil {
 		return err
 	}
-	if err = w.flushGroups(); err != nil {
+	if err = w.flushGroups(false); err != nil {
 		return err
 	}
-	if err = w.tx.Bucket(meta).Put([]byte("complete"), []byte(key)); err != nil {
+	if err = w.ensureDB(0); err != nil {
 		return err
+	}
+	if w.hasAliases {
+		for id, target := range w.aliases {
+			if target >= 0 {
+				if err = w.tx.Bucket(bucketID(id)).Put([]byte("alias"), bucketID(target)); err != nil {
+					return err
+				}
+			}
+		}
+		if err = w.tx.Bucket(meta).Put([]byte("complete-v2"), []byte(key)); err != nil {
+			return err
+		}
+	} else {
+		if err = w.tx.Bucket(meta).Put([]byte("complete"), []byte(key)); err != nil {
+			return err
+		}
 	}
 	if err = w.commit(); err != nil {
 		return err
 	}
-	return db.Sync()
+	return w.db.Sync()
 }
 
 func (w *Writer) commit() error {
@@ -436,9 +570,9 @@ func (w *Writer) rotate() error {
 	return nil
 }
 
-// All v1 records, including buffered groups, share this wire header.
-func recordHeader(count, first int, fault string, unknown bool) []byte {
-	b := binary.AppendUvarint(nil, uint64(count))
+// All v1/v2 records, including buffered groups, share this wire header.
+func appendRecordHeader(b []byte, count, first int, fault string, unknown bool) []byte {
+	b = binary.AppendUvarint(b, uint64(count))
 	b = binary.AppendUvarint(b, uint64(first))
 	if fault != "" {
 		if unknown {
@@ -452,11 +586,47 @@ func recordHeader(count, first int, fault string, unknown bool) []byte {
 }
 
 func encode(r Result) []byte {
-	b := recordHeader(r.Count, r.First, r.Fault, r.Unknown)
+	b := appendRecordHeader(make([]byte, 0, 24), r.Count, r.First, r.Fault, r.Unknown)
 	if r.Fault == "" && r.Number != nil && r.Number.Sign() != 0 {
 		b = append(b, r.Number.RatString()...)
 	}
 	return b
+}
+
+func parseInt64Bytes(b []byte) (int64, bool) {
+	if len(b) == 0 || len(b) > 20 {
+		return 0, false
+	}
+	i := 0
+	neg := false
+	if b[0] == '-' {
+		neg = true
+		i = 1
+	}
+	if i >= len(b) {
+		return 0, false
+	}
+	var u uint64
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if u > (math.MaxUint64-9)/10 {
+			return 0, false
+		}
+		u = u*10 + uint64(c-'0')
+	}
+	if neg {
+		if u > math.MaxInt64+1 {
+			return 0, false
+		}
+		return -int64(u), true
+	}
+	if u > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(u), true
 }
 
 func decode(b []byte) (Result, error) {
@@ -480,10 +650,13 @@ func decode(b []byte) (Result, error) {
 		r.Unknown = b[0] == 'u'
 	case 'n':
 		if len(b) > 1 {
-			var ok bool
-			r.Number, ok = new(big.Rat).SetString(string(b[1:]))
-			if !ok {
-				return Result{}, errors.New("条件统计数值损坏")
+			if iv, ok := parseInt64Bytes(b[1:]); ok {
+				r.Number = big.NewRat(iv, 1)
+			} else {
+				r.Number, ok = new(big.Rat).SetString(string(b[1:]))
+				if !ok {
+					return Result{}, errors.New("条件统计数值损坏")
+				}
 			}
 		}
 	default:
@@ -492,7 +665,34 @@ func decode(b []byte) (Result, error) {
 	return r, nil
 }
 
+// decodeCountOnly reads Count and First from a shared group bucket record while
+// isolating a count-only plan (e.g. COUNTIF) from sum-column values and faults.
+func decodeCountOnly(b []byte) (Result, error) {
+	if b == nil {
+		return Result{}, nil
+	}
+	count, n := binary.Uvarint(b)
+	if n <= 0 {
+		return Result{}, errors.New("条件统计计数损坏")
+	}
+	b = b[n:]
+	first, n := binary.Uvarint(b)
+	if n <= 0 || len(b) <= n || count > formats.ExcelRows || first > formats.ExcelRows {
+		return Result{}, errors.New("条件统计位置损坏")
+	}
+	b = b[n:]
+	switch b[0] {
+	case 'e', 'u', 'n':
+		return Result{Count: int(count), First: int(first)}, nil
+	default:
+		return Result{}, errors.New("条件统计值无效")
+	}
+}
+
 func (w *Writer) recordIssue(id, row int, v Value) error {
+	if err := w.ensureDB(0); err != nil {
+		return err
+	}
 	w.dirty = true
 	return w.issues[id].Put(rowKey(row), encode(Result{First: row, Value: v}))
 }
@@ -503,6 +703,13 @@ func (w *Writer) addPrefix(id, row int, v Value) error {
 	}
 	if v.Number == nil || v.Number.Sign() == 0 {
 		return nil
+	}
+	if err := w.ensureDB(0); err != nil {
+		return err
+	}
+	if w.sums[id] == nil {
+		w.sums[id] = new(big.Rat)
+		w.absolute[id] = new(big.Rat)
 	}
 	// The difference of exact prefixes reproduces ordered binary addition
 	// when every partial sum is representable on the same binary grid.
@@ -522,23 +729,111 @@ func (w *Writer) addPrefix(id, row int, v Value) error {
 	sum := w.sums[id]
 	sum.Add(sum, v.Number)
 	w.dirty = true
+	w.values[id].FillPercent = 1.0
 	return w.values[id].Put(rowKey(row), encode(Result{Value: Value{Number: sum}}))
 }
 
+// LookupResult holds a decoded group or match lookup without allocating *big.Rat.
+type LookupResult struct {
+	Count, First int
+	Sum          float64
+	Fault        string
+	Unknown      bool
+}
+
+func decodeFloat(b []byte, countOnly bool) (LookupResult, error) {
+	if b == nil {
+		return LookupResult{}, nil
+	}
+	count, n := binary.Uvarint(b)
+	if n <= 0 {
+		return LookupResult{}, errors.New("条件统计计数损坏")
+	}
+	b = b[n:]
+	first, n := binary.Uvarint(b)
+	if n <= 0 || len(b) <= n || count > formats.ExcelRows || first > formats.ExcelRows {
+		return LookupResult{}, errors.New("条件统计位置损坏")
+	}
+	b = b[n:]
+	r := LookupResult{Count: int(count), First: int(first)}
+	if countOnly {
+		switch b[0] {
+		case 'e', 'u', 'n':
+			return r, nil
+		default:
+			return LookupResult{}, errors.New("条件统计值无效")
+		}
+	}
+	switch b[0] {
+	case 'e', 'u':
+		r.Fault = string(b[1:])
+		r.Unknown = b[0] == 'u'
+	case 'n':
+		if len(b) > 1 {
+			if iv, ok := parseInt64Bytes(b[1:]); ok {
+				r.Sum = float64(iv)
+			} else {
+				rat, ok := new(big.Rat).SetString(string(b[1:]))
+				if !ok {
+					return LookupResult{}, errors.New("条件统计数值损坏")
+				}
+				r.Sum, _ = rat.Float64()
+			}
+		}
+	default:
+		return LookupResult{}, errors.New("条件统计值无效")
+	}
+	return r, nil
+}
+
+// LookupFloat performs the same lookup as Lookup for group and match plans
+// while decoding numeric sums directly to float64 without allocating *big.Rat.
+func (i *Index) LookupFloat(id int, key []byte, match bool) (LookupResult, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.tx == nil {
+		return LookupResult{}, errors.New("条件统计读取已结束")
+	}
+	if id < 0 || id >= len(i.plans) {
+		return LookupResult{}, errors.New("条件统计方案不存在")
+	}
+	p := &i.plans[id]
+	r, err := decodeFloat(p.values.Get(key), p.countOnly)
+	if err != nil {
+		return LookupResult{}, err
+	}
+	if p.firstIssue > 0 && (!match || r.First == 0 || p.firstIssue <= r.First) {
+		r = LookupResult{Count: p.issue.Count, First: p.issue.First, Fault: p.issue.Fault, Unknown: p.issue.Unknown}
+	}
+	return r, nil
+}
+
 func (i *Index) Lookup(id int, key []byte, match bool) (Result, error) {
-	var r Result
-	err := i.view(id, func(p *indexPlan) error {
-		var err error
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.tx == nil {
+		return Result{}, errors.New("条件统计读取已结束")
+	}
+	if id < 0 || id >= len(i.plans) {
+		return Result{}, errors.New("条件统计方案不存在")
+	}
+	p := &i.plans[id]
+	var (
+		r   Result
+		err error
+	)
+	if p.countOnly {
+		r, err = decodeCountOnly(p.values.Get(key))
+	} else {
 		r, err = decode(p.values.Get(key))
-		if err != nil {
-			return err
-		}
-		if p.firstIssue > 0 && (!match || r.First == 0 || p.firstIssue <= r.First) {
-			r = p.issue
-		}
-		return err
-	})
-	return r, err
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if p.firstIssue > 0 && (!match || r.First == 0 || p.firstIssue <= r.First) {
+		r = p.issue
+	}
+	return r, nil
 }
 
 func (i *Index) Sum(id, from, to int) (Result, error) {
@@ -613,14 +908,29 @@ func (i *Index) Sum(id, from, to int) (Result, error) {
 	return r, err
 }
 
+// AppendTuple appends the compound key encoding of parts to dst, allowing
+// callers to reuse a scratch buffer across viewport lookups.
+func AppendTuple(dst []byte, parts []string) []byte {
+	if len(parts) == 0 {
+		return append(dst, 0)
+	}
+	for _, s := range parts {
+		dst = appendKeyPart(dst, s)
+	}
+	return dst
+}
+
 // Tuple preserves field boundaries for compound keys and empty fields.
 func Tuple(parts []string) []byte {
-	var b []byte
-	for _, s := range parts {
-		b = appendKeyPart(b, s)
-	}
-	if len(b) == 0 {
+	if len(parts) == 0 {
 		return []byte{0}
 	}
-	return b
+	total := 0
+	for _, s := range parts {
+		total += 1 + len(s)
+		if len(s) >= 128 {
+			total += 4
+		}
+	}
+	return AppendTuple(make([]byte, 0, total), parts)
 }

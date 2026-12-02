@@ -290,13 +290,32 @@ func (a *App) handleLayout(w http.ResponseWriter, r *http.Request) {
 		layout.SourceSummaryBelow, layout.SourceSummaryRight = source.SummaryBelow, source.SummaryRight
 		layout.SourceStateNotice = source.StateNotice
 		if idx != nil {
-			ranges, err := wb.SourceHiddenColumns(meta, idx)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				writeMessage(w, 500, "service.layout.failedReadOriginalColumnDisplay", i18n.Args{"detail": err})
-				return
+			if (wb.Format == "xlsx" || wb.Format == "xlsm") && source.ColsScanned && source.StateNotice == "" {
+				layout.SourceHidden = hiddenColumnsFromColStates(source.ColStates)
+			} else {
+				ranges, err := wb.SourceHiddenColumns(meta, idx)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					writeMessage(w, 500, "service.layout.failedReadOriginalColumnDisplay", i18n.Args{"detail": err})
+					return
+				}
+				layout.SourceHidden = ranges
 			}
-			layout.SourceHidden = ranges
 		}
 	}
 	writeJSON(w, layout)
+}
+
+func hiddenColumnsFromColStates(states []workbook.SourceAxisRange) []workbook.HiddenColumnRange {
+	var ranges []workbook.HiddenColumnRange
+	for _, s := range states {
+		if !s.Hidden {
+			continue
+		}
+		if len(ranges) > 0 && ranges[len(ranges)-1].Max+1 == s.Min {
+			ranges[len(ranges)-1].Max = s.Max
+			continue
+		}
+		ranges = append(ranges, workbook.HiddenColumnRange{Min: s.Min, Max: s.Max})
+	}
+	return ranges
 }

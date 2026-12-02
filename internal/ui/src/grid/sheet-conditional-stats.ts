@@ -201,6 +201,10 @@ export class SheetConditionalStats {
     if (!S.showStyles || !S.indexReady || !sheetName || epoch !== S.sheetEpoch || S.conditionalStatsJob) {
       return;
     }
+    if (!this.d.fileFormats.source(S.source?.format).conditionalMetadata) {
+      this.updateConditionalStatsUI('not_needed');
+      return;
+    }
     const seq = ++S.conditionalStatsSeq;
     S.conditionalStatsJob = 'starting';
     try {

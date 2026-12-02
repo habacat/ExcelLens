@@ -266,6 +266,10 @@ export class ViewportPipeline {
       activeMerge: (row, col) => this.activeMerge(row, col),
       nextVisibleRow: row => this.nextVisibleRow(row),
       repaint: () => {
+        if (deps.S.previewOnly && deps.S.previewData && !deps.S.indexReady) {
+          this.renderInitialPreview();
+          return;
+        }
         this.renderGridFromCurrentWindow();
         deps.getFrozenPanes().schedule(true);
       },
@@ -1285,6 +1289,13 @@ export class ViewportPipeline {
         b.startCol <= request.visibleColEnd
       ) {
         await this.gridWork.promise;
+        return;
+      }
+    }
+    const stylesReady = S.stylesReady;
+    if (stylesReady) {
+      await stylesReady;
+      if (ticket !== S.viewportRequest || expectedEpoch !== S.sheetEpoch || !reread(() => S.indexReady)) {
         return;
       }
     }

@@ -113,12 +113,332 @@ type decodedTextReader struct {
 }
 
 func newDecodedTextReader(file io.Reader, encoding string) *decodedTextReader {
-	if encoding == "GB18030" {
-		// Decode buffered chunks instead of allocating a UTF-16 buffer and
-		// making two Windows API calls for every physical journal line.
-		return &decodedTextReader{stream: transform.NewReader(&boundedTextLines{r: file}, simplifiedchinese.GB18030.NewDecoder())}
+	switch encoding {
+	case "GB18030":
+		// Decode GB18030 in 256 KiB chunks (instead of transform.NewReader's 4 KiB
+		// internal buffer) while enforcing the 64 MiB per-line safety bound.
+		return &decodedTextReader{stream: newChunkedGB18030Reader(file)}
+	case "UTF-8", "UTF-8 BOM":
+		// Validate UTF-8 and max line length directly on streaming chunks without
+		// per-line slice allocations or double bufio buffering.
+		return &decodedTextReader{stream: &utf8ValidatingReader{r: file, stripBOM: encoding == "UTF-8 BOM"}}
 	}
 	return &decodedTextReader{raw: bufio.NewReaderSize(file, 256<<10), encoding: encoding}
+}
+
+const (
+	gb18030SrcBufSize = 256 << 10
+	gb18030DstBufSize = 512 << 10
+)
+
+type chunkedGB18030Reader struct {
+	r       io.Reader
+	dec     transform.Transformer
+	src     []byte
+	srcOff  int
+	srcEnd  int
+	dst     []byte
+	dstOff  int
+	dstEnd  int
+	line    int
+	srcEOF  bool
+	done    bool
+	readErr error
+	lineErr error
+}
+
+func newChunkedGB18030Reader(r io.Reader) *chunkedGB18030Reader {
+	return &chunkedGB18030Reader{
+		r:   r,
+		dec: simplifiedchinese.GB18030.NewDecoder(),
+		src: make([]byte, gb18030SrcBufSize),
+	}
+}
+
+func (r *chunkedGB18030Reader) fillSrc(forceRead bool) {
+	if r.srcEOF || r.readErr != nil || r.lineErr != nil {
+		return
+	}
+	if !forceRead && r.srcEnd-r.srcOff >= gb18030SrcBufSize/2 {
+		return
+	}
+	if r.srcOff > 0 {
+		n := copy(r.src, r.src[r.srcOff:r.srcEnd])
+		r.srcOff = 0
+		r.srcEnd = n
+	}
+	for r.srcEnd < len(r.src) {
+		n, err := r.r.Read(r.src[r.srcEnd:])
+		if n > 0 {
+			remaining := r.src[r.srcEnd : r.srcEnd+n]
+			for len(remaining) > 0 {
+				end := bytes.IndexByte(remaining, '\n')
+				if end < 0 {
+					r.line += len(remaining)
+					if r.line > maxTextLine {
+						r.lineErr = errors.New("文本单行超过 64MB 安全上限")
+						break
+					}
+					break
+				}
+				r.line += end + 1
+				if r.line > maxTextLine {
+					r.lineErr = errors.New("文本单行超过 64MB 安全上限")
+					break
+				}
+				r.line = 0
+				remaining = remaining[end+1:]
+			}
+			r.srcEnd += n
+			if r.lineErr != nil {
+				return
+			}
+		}
+		if err == io.EOF {
+			r.srcEOF = true
+			return
+		}
+		if err != nil {
+			r.readErr = err
+			return
+		}
+		if n == 0 {
+			return
+		}
+	}
+}
+
+func (r *chunkedGB18030Reader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.dstOff < r.dstEnd {
+		n := copy(p, r.dst[r.dstOff:r.dstEnd])
+		r.dstOff += n
+		return n, nil
+	}
+	if r.done {
+		return 0, io.EOF
+	}
+	if r.lineErr != nil {
+		return 0, r.lineErr
+	}
+	for {
+		r.fillSrc(false)
+		if r.lineErr != nil {
+			return 0, r.lineErr
+		}
+		if r.srcOff == r.srcEnd {
+			if r.readErr != nil {
+				return 0, r.readErr
+			}
+			if r.srcEOF {
+				r.done = true
+				return 0, io.EOF
+			}
+			r.fillSrc(true)
+			if r.lineErr != nil {
+				return 0, r.lineErr
+			}
+			if r.srcOff == r.srcEnd {
+				if r.readErr != nil {
+					return 0, r.readErr
+				}
+				r.done = true
+				return 0, io.EOF
+			}
+		}
+		atEOF := r.srcEOF || r.readErr != nil
+		if len(p) >= 64<<10 {
+			nDst, nSrc, err := r.dec.Transform(p, r.src[r.srcOff:r.srcEnd], atEOF)
+			r.srcOff += nSrc
+			if nDst > 0 {
+				if err == nil && atEOF && r.srcOff == r.srcEnd && r.readErr == nil {
+					r.done = true
+				}
+				if err != nil && err != transform.ErrShortDst && err != transform.ErrShortSrc {
+					return nDst, err
+				}
+				return nDst, nil
+			}
+			if err == transform.ErrShortSrc && !atEOF {
+				prev := r.srcEnd - r.srcOff
+				r.fillSrc(true)
+				if r.lineErr != nil {
+					return 0, r.lineErr
+				}
+				if !r.srcEOF && r.readErr == nil && r.srcEnd-r.srcOff == prev {
+					return 0, io.ErrNoProgress
+				}
+				continue
+			}
+			if err == nil && atEOF {
+				if r.readErr != nil {
+					return 0, r.readErr
+				}
+				r.done = true
+				return 0, io.EOF
+			}
+			if err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if r.dst == nil {
+			r.dst = make([]byte, gb18030DstBufSize)
+		}
+		nDst, nSrc, err := r.dec.Transform(r.dst, r.src[r.srcOff:r.srcEnd], atEOF)
+		r.srcOff += nSrc
+		r.dstOff = 0
+		r.dstEnd = nDst
+		if nDst > 0 {
+			if err == nil && atEOF && r.srcOff == r.srcEnd && r.readErr == nil {
+				r.done = true
+			}
+			n := copy(p, r.dst[r.dstOff:r.dstEnd])
+			r.dstOff += n
+			if err != nil && err != transform.ErrShortDst && err != transform.ErrShortSrc {
+				return n, err
+			}
+			return n, nil
+		}
+		if err == transform.ErrShortSrc && !atEOF {
+			prev := r.srcEnd - r.srcOff
+			r.fillSrc(true)
+			if r.lineErr != nil {
+				return 0, r.lineErr
+			}
+			if !r.srcEOF && r.readErr == nil && r.srcEnd-r.srcOff == prev {
+				return 0, io.ErrNoProgress
+			}
+			continue
+		}
+		if err == nil && atEOF {
+			if r.readErr != nil {
+				return 0, r.readErr
+			}
+			r.done = true
+			return 0, io.EOF
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+}
+
+type utf8ValidatingReader struct {
+	r        io.Reader
+	stripBOM bool
+	started  bool
+	eof      bool
+	line     int
+	carry    [utf8.UTFMax]byte
+	carryLen int
+	pending  []byte
+	smallBuf [4096]byte
+}
+
+func (r *utf8ValidatingReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(r.pending) > 0 {
+		n := copy(p, r.pending)
+		r.pending = r.pending[n:]
+		return n, nil
+	}
+	if r.eof {
+		return 0, io.EOF
+	}
+	useSmall := len(p) < utf8.UTFMax+3
+	buf := p
+	if useSmall {
+		buf = r.smallBuf[:]
+	}
+	for {
+		filled := 0
+		if r.carryLen > 0 {
+			filled = copy(buf, r.carry[:r.carryLen])
+			r.carryLen = 0
+		}
+		total := filled
+		for {
+			rn, err := r.r.Read(buf[total:])
+			total += rn
+			if err == io.EOF {
+				r.eof = true
+			} else if err != nil {
+				return 0, err
+			}
+			if !r.started && r.stripBOM && total < 3 && !r.eof {
+				continue
+			}
+			break
+		}
+		if !r.started {
+			r.started = true
+			if r.stripBOM && total >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF {
+				copy(buf, buf[3:total])
+				total -= 3
+			}
+		}
+		if total == 0 {
+			if r.eof {
+				return 0, io.EOF
+			}
+			continue
+		}
+		emit := total
+		if !r.eof && buf[total-1] >= 0x80 {
+			start := max(0, total-(utf8.UTFMax-1))
+			for i := total - 1; i >= start; i-- {
+				b := buf[i]
+				if b < 0x80 {
+					break
+				}
+				if b >= 0xC0 {
+					if !utf8.FullRune(buf[i:total]) {
+						r.carryLen = copy(r.carry[:], buf[i:total])
+						emit = i
+					}
+					break
+				}
+			}
+		}
+		if emit == 0 {
+			if r.eof {
+				return 0, errors.New("UTF-8 数据含无效编码，请核对文件编码")
+			}
+			continue
+		}
+		chunk := buf[:emit]
+		if !utf8.Valid(chunk) {
+			return 0, errors.New("UTF-8 数据含无效编码，请核对文件编码")
+		}
+		remaining := chunk
+		for len(remaining) > 0 {
+			end := bytes.IndexByte(remaining, '\n')
+			if end < 0 {
+				r.line += len(remaining)
+				if r.line > maxTextLine {
+					return 0, fmt.Errorf("文本单行超过 %d MB 安全上限", maxTextLine>>20)
+				}
+				break
+			}
+			r.line += end + 1
+			if r.line > maxTextLine {
+				return 0, fmt.Errorf("文本单行超过 %d MB 安全上限", maxTextLine>>20)
+			}
+			r.line = 0
+			remaining = remaining[end+1:]
+		}
+		if useSmall {
+			n := copy(p, chunk)
+			r.pending = chunk[n:]
+			return n, nil
+		}
+		return emit, nil
+	}
 }
 
 func (r *decodedTextReader) Read(p []byte) (int, error) {
@@ -216,33 +536,6 @@ func (r *decodedTextReader) readUTF16RawLine() ([]byte, error) {
 			return data, nil
 		}
 	}
-}
-
-type boundedTextLines struct {
-	r    io.Reader
-	line int
-}
-
-func (r *boundedTextLines) Read(p []byte) (int, error) {
-	n, err := r.r.Read(p)
-	remaining := p[:n]
-	for len(remaining) > 0 {
-		end := bytes.IndexByte(remaining, '\n')
-		if end < 0 {
-			r.line += len(remaining)
-			remaining = nil
-		} else {
-			r.line += end + 1
-			remaining = remaining[end+1:]
-		}
-		if r.line > maxTextLine {
-			return n, errors.New("文本单行超过 64MB 安全上限")
-		}
-		if end >= 0 {
-			r.line = 0
-		}
-	}
-	return n, err
 }
 
 func detectTextLayout(sample, format string) (rune, *fixedColumns) {

@@ -150,6 +150,7 @@ interface PaintStateCache {
   readonly formulas: boolean;
   readonly font: string;
   readonly scale: number;
+  readonly palette: readonly VisualStyle[];
   readonly key: string;
 }
 
@@ -184,6 +185,7 @@ export class CellPresenter {
   private readonly hashWidths = new Map<string, number>();
   private readonly templates = new Map<string, TemplateEntry>();
   private templatePalette: readonly VisualStyle[] | null = null;
+  private paletteVersion = 0;
   private richPlan: WeakMap<CellData, boolean> | null = null;
   private paintState: PaintStateCache | null = null;
 
@@ -227,14 +229,17 @@ export class CellPresenter {
       p?.styles !== s.showStyles ||
       p.formulas !== s.showFormulas ||
       p.font !== s.fontOverride ||
-      p.scale !== scale
+      p.scale !== scale ||
+      p.palette !== s.styles
     ) {
+      if (p && p.palette !== s.styles) this.paletteVersion++;
       p = {
         styles: s.showStyles,
         formulas: s.showFormulas,
         font: s.fontOverride,
         scale,
-        key: `${s.showStyles}|${s.showFormulas}|${s.fontOverride}|${scale}`,
+        palette: s.styles,
+        key: `${s.showStyles}|${s.showFormulas}|${s.fontOverride}|${scale}|${this.paletteVersion}`,
       };
       this.paintState = p;
     }

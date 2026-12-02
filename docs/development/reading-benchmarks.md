@@ -43,6 +43,25 @@ node tools/bench/release.cjs --out=validation/1.16.0/private/run.json --save-bas
 
 正式候选的完整原始轮次、微基准、资源与像素数据可在[1.19.0 综合基线](../../validation/1.19.0/performance-baseline.json)中查看。
 
+## 1.23.1 热点剖面
+
+同一台 i7-9750H 上，分别对 8 列百万行 CSV 搜索与冷筛选、带布局的 XLSX 宽表索引、四分片六指标透视、10 万行双表 XLSX 编辑保存采集 Go CPU 与分配剖面。将生产调用栈与逐行源码核对，区分夹具生成、并发工作线程与实际交互等待。百万行冷筛选的单次分配样本由 41.31 MB 降到 18.34 MB。八列稀疏搜索的独立 CPU 采样耗时波动，端到端数据另外保留。六组服务 A/B 和 25 场景的统计口径见[审计收据](../../validation/1.23.1/workflow-verification.json)。
+
+例如，在已有的本机验证目录执行下列命令，查看采样热点和分配来源。使用相同工具链、样本、工作线程数与测试时间，避免在采集性能时运行其他构建。
+
+```powershell
+$dir = 'validation/1.23.1/private/profiles'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+go test -c -o "$dir/workbook.test.exe" ./internal/workbook
+& "$dir/workbook.test.exe" '-test.run=^$' '-test.bench=^BenchmarkScaleCSV1M$/^filter-sort2-cold$' '-test.benchtime=4s' '-test.benchmem' "-test.cpuprofile=$dir/filter.cpu" "-test.memprofile=$dir/filter.heap"
+go tool pprof -top "$dir/workbook.test.exe" "$dir/filter.cpu"
+go tool pprof -top -alloc_space "$dir/workbook.test.exe" "$dir/filter.heap"
+```
+
+## 与 Office Excel、WPS 表格同机性能对照
+
+2026-12-02 在同一 Windows 10 x64（Intel Core i7-9750H / 64 GB / Go 1.27.4）机器上，使用 `tools/bench/compare_office_wps.py` 对 ExcelLens 1.23.0（含优化前基线与两轮系统优化及边界审计加固后工作树）、Microsoft Excel 16.0.20326.20318（64 位）与 WPS 表格 12.1.0.28043（32 位）完成 9 个类别、25 个场景（启动空载、10 万至 500 万行 CSV、10 万至 100 万行 XLSX 与宽表、BIFF12 XLSB、可见界面端到端打开、查询/透视/筛选排序、16 位以上大精度与前导零、20 万公式、20 万条件格式、10 万行编辑保存保真及 4 份匿名化真实企业样本）的隔离进程实测。两轮优化后的 ExcelLens 在多项同机测量中耗时下降（例如 100 万行 XLSX 首次全量索引由 3.25 秒降至 483.4 ms、500 万行 CSV 索引由 9.35 秒降至 982.0 ms、50 万行 XLSX 末行搜索由 1,494 ms 降至 39.1 ms、筛选与双列排序由 2,071 ms 降至 77.5 ms、100 万行 CSV 5 指标精确透视由 3.15 秒降至 138.7 ms、20 万行条件格式总计由 1,585 ms 降至 208.4 ms、10 万行 XLSX 编辑保存与全包核验由 7.26 秒 / 250.8 MB 降至 457.9 ms / 52.6 MB）。完整优化前后矩阵、双口径内存记录与适用边界见 [Office Excel 与 WPS 表格性能对比矩阵](office-wps-performance-matrix.md)，脱敏机器可读收据见 [office-wps-benchmark.json](../../validation/1.23.0/office-wps-benchmark.json)。
+
 ## 1.8.19 历史读取实验
 
 2026-11-17，ExcelLens 1.8.19。测试使用项目自带的`tools/largeprobe`，通过实际工作簿读取接口计时。

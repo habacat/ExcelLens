@@ -400,9 +400,27 @@ export function chartExportDescriptions(payload: ChartExportPayload): readonly s
   if (d.resultTruncated) flags.push(localize('ui.chartExportSurface.resultsHaveTruncatedFirstN'));
   if (d.firstTreeLevel) flags.push(localize('ui.chartExportSurface.hierarchicalPerspectiveFirstLevelNo'));
   if (d.positiveOnly) {
-    flags.push(
-      localize('ui.chartExportSurface.onlyFirstValuesFromPrevious', { consideredRows: d.consideredRows, count: d.rowIndices.length }),
-    );
+    if (
+      (d.mode === 'pareto' || d.mode === 'treemap') &&
+      d.positiveRows !== undefined &&
+      d.plottedPositiveShare !== undefined
+    ) {
+      flags.push(
+        localize('ui.chartExportSurface.rankedPositiveFromAll', {
+          totalRows: d.totalRows,
+          positiveRows: d.positiveRows,
+          count: d.rowIndices.length,
+          coverage: (d.plottedPositiveShare * 100).toFixed(1),
+        }),
+      );
+    } else {
+      flags.push(
+        localize('ui.chartExportSurface.onlyFirstValuesFromPrevious', {
+          consideredRows: d.consideredRows,
+          count: d.rowIndices.length,
+        }),
+      );
+    }
   }
   if (d.missingCells) flags.push(localize('ui.chartExportSurface.valuesMissingNoFilled', { missingCells: d.missingCells }));
   const display = c.numberSettings;

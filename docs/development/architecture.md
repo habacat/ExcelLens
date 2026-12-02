@@ -59,8 +59,9 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | sourceview | formats |
 | checkpoint | formats、filelock |
 | editdoc | checkpoint、formats |
-| editfile | workbook、editdoc、formats、separated、calculator、opc |
+| editfile | zipread、workbook、editdoc、formats、separated、calculator、opc |
 | opc | Go 标准库 |
+| zipread | 标准库 archive/zip 及已固定的 klauspost/compress/flate，负责独立 ZIP reader 的有界缓冲解压 |
 | separated | 不依赖其他项目包 |
 | analysis | valueconv、sourceview、formats（统一文本映射容量） |
 | conditional | formats、excelformula |
@@ -68,7 +69,7 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | rowindex | formats、sourceview、excelformula |
 | styles | formats、excelformula |
 | taskmanager | Go 标准库（无内部依赖） |
-| workbook | conditional、excelformula、rowindex、styles、fileidentity、formats、localstore（快照暂存租约）、searchdsl、sourceview、searchresults |
+| workbook | zipread、conditional、excelformula、rowindex、styles、fileidentity、formats、localstore（快照暂存租约）、searchdsl、sourceview、searchresults |
 | onlinedb | formats、i18n |
 | savedconfig | Go 标准库 |
 | transferjobs | localstore、savedconfig、i18n |

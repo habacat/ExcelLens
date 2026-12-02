@@ -1,6 +1,7 @@
 package editfile
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -28,20 +29,155 @@ func ordinaryFormulaAttributes(el xml.StartElement) bool {
 	return true
 }
 
-func readFormulaCache(kind, raw string, stored bool, shared []string) (*editdoc.Value, error) {
+func validateFormulaCacheBytes(kind string, raw []byte, stored bool, shared []string) (bool, error) {
+	switch kind {
+	case "", "n", "b", "e", "s", "str":
+	default:
+		return false, fmt.Errorf("%w：公式缓存类型 %s", ErrXLSX, kind)
+	}
+	if !stored || kind != "str" && len(bytes.TrimSpace(raw)) == 0 {
+		return false, nil
+	}
+	if kind == "str" {
+		return true, nil
+	}
+	if !validateCellValueBytes(kind, raw, true, false, shared) {
+		return false, fmt.Errorf("%w：单元格原值或类型无法确认", ErrXLSX)
+	}
+	return true, nil
+}
+
+func readFormulaCacheBytes(kind string, raw []byte, stored bool, shared []string) (*editdoc.Value, error) {
 	switch kind {
 	case "", "n", "b", "e", "s", "str":
 	default:
 		return nil, fmt.Errorf("%w：公式缓存类型 %s", ErrXLSX, kind)
 	}
-	if !stored || kind != "str" && strings.TrimSpace(raw) == "" {
+	if !stored || kind != "str" && len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
 	if kind == "str" {
-		return &editdoc.Value{Kind: "text", Raw: raw}, nil
+		return &editdoc.Value{Kind: "text", Raw: string(raw)}, nil
 	}
-	value, err := xlsxOriginalValue(kind, raw, true, false, shared)
+	value, err := xlsxOriginalValueBytes(kind, raw, true, false, shared)
 	return &value, err
+}
+
+func validDecimalBytes(s []byte) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+	}
+	intDigits := 0
+	for i < n && s[i] >= '0' && s[i] <= '9' {
+		i++
+		intDigits++
+	}
+	fracDigits := 0
+	if i < n && s[i] == '.' {
+		i++
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			fracDigits++
+		}
+	}
+	if intDigits == 0 && fracDigits == 0 {
+		return false
+	}
+	if i < n && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			expDigits++
+		}
+		if expDigits == 0 {
+			return false
+		}
+	}
+	return i == n
+}
+
+func validateCellValueBytes(kind string, raw []byte, stored, inline bool, shared []string) bool {
+	if !stored && !inline && (kind == "" || kind == "n" || kind == "str" || kind == "inlineStr") {
+		return true
+	}
+	switch kind {
+	case "", "n":
+		return len(raw) == 0 || (len(raw) <= 128 && validDecimalBytes(raw))
+	case "d":
+		if !stored {
+			return false
+		}
+		_, err := editdoc.ISODateTime(string(raw))
+		return err == nil
+	case "inlineStr":
+		return inline && !stored
+	case "str":
+		return stored && !inline
+	case "s":
+		_, ok := parseCanonicalNonNegIntBytes(raw, len(shared)-1)
+		return ok
+	case "b":
+		return len(raw) == 1 && (raw[0] == '0' || raw[0] == '1')
+	case "e":
+		return len(raw) > 0 && raw[0] == '#'
+	}
+	return false
+}
+
+func xlsxOriginalValueBytes(kind string, raw []byte, stored, inline bool, shared []string) (editdoc.Value, error) {
+	if !stored && !inline && (kind == "" || kind == "n" || kind == "str" || kind == "inlineStr") {
+		return editdoc.Value{Kind: "blank"}, nil
+	}
+	switch kind {
+	case "", "n":
+		if len(raw) == 0 {
+			return editdoc.Value{Kind: "blank"}, nil
+		}
+		if len(raw) <= 128 && validDecimalBytes(raw) {
+			return editdoc.Value{Kind: "number", Raw: string(raw)}, nil
+		}
+	case "d":
+		if stored {
+			s := string(raw)
+			if v := (editdoc.Value{Kind: "date", Raw: s}); v.Valid() {
+				return v, nil
+			}
+		}
+	case "inlineStr":
+		if inline && !stored {
+			return editdoc.Value{Kind: "text", Raw: string(raw)}, nil
+		}
+	case "str":
+		if stored && !inline {
+			return editdoc.Value{Kind: "text", Raw: string(raw)}, nil
+		}
+	case "s":
+		if i, ok := parseCanonicalNonNegIntBytes(raw, len(shared)-1); ok {
+			return editdoc.Value{Kind: "text", Raw: shared[i]}, nil
+		}
+	case "b":
+		if len(raw) == 1 && (raw[0] == '0' || raw[0] == '1') {
+			v := "FALSE"
+			if raw[0] == '1' {
+				v = "TRUE"
+			}
+			return editdoc.Value{Kind: "boolean", Raw: v}, nil
+		}
+	case "e":
+		if len(raw) > 0 && raw[0] == '#' {
+			return editdoc.Value{Kind: "error", Raw: string(raw)}, nil
+		}
+	}
+	return editdoc.Value{}, fmt.Errorf("%w：单元格原值或类型无法确认", ErrXLSX)
 }
 
 // FormulaForFill parses the source notation before shifting. The batch then
@@ -63,53 +199,6 @@ func (l XLSXLayout) validateFormula(ctx context.Context, raw string) error {
 	}
 	_, err := calculator.ParseEditableFormula(ctx, raw, l.HasSheet)
 	return err
-}
-
-func xlsxOriginalValue(kind, raw string, stored, inline bool, shared []string) (editdoc.Value, error) {
-	if !stored && !inline && (kind == "" || kind == "n" || kind == "str" || kind == "inlineStr") {
-		return editdoc.Value{Kind: "blank"}, nil
-	}
-	switch kind {
-	case "", "n":
-		if raw == "" {
-			return editdoc.Value{Kind: "blank"}, nil
-		}
-		if v := (editdoc.Value{Kind: "number", Raw: raw}); v.Valid() {
-			return v, nil
-		}
-	case "d":
-		if v := (editdoc.Value{Kind: "date", Raw: raw}); stored && v.Valid() {
-			return v, nil
-		}
-	case "inlineStr":
-		if inline && !stored {
-			return editdoc.Value{Kind: "text", Raw: raw}, nil
-		}
-	case "str":
-		// Some generators use CT_Cell/v with an explicit string type for
-		// literal text. Keep its text identity, including an empty value.
-		if stored && !inline {
-			return editdoc.Value{Kind: "text", Raw: raw}, nil
-		}
-	case "s":
-		i, err := strconv.Atoi(raw)
-		if err == nil && i >= 0 && i < len(shared) && strconv.Itoa(i) == raw {
-			return editdoc.Value{Kind: "text", Raw: shared[i]}, nil
-		}
-	case "b":
-		if raw == "1" || raw == "0" {
-			v := "FALSE"
-			if raw == "1" {
-				v = "TRUE"
-			}
-			return editdoc.Value{Kind: "boolean", Raw: v}, nil
-		}
-	case "e":
-		if strings.HasPrefix(raw, "#") {
-			return editdoc.Value{Kind: "error", Raw: raw}, nil
-		}
-	}
-	return editdoc.Value{}, fmt.Errorf("%w：单元格原值或类型无法确认", ErrXLSX)
 }
 
 func (l XLSXLayout) validateValue(ctx context.Context, a editdoc.Address, value editdoc.Value, source SourceCell) error {

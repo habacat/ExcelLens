@@ -182,7 +182,7 @@ func (p *parser) predicate() (node, error) {
 		if field.kind == "field" {
 			return nil, fmt.Errorf("语法位置 %d: 列名后需要 :、=、IN、BETWEEN 或 IS EMPTY", p.cur().pos+1)
 		}
-		return pred{op: "term", args: []string{value}}, nil
+		return makePred("", "term", []string{value}), nil
 	}
 	if op == "regex" {
 		if len(value) > 256 {

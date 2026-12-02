@@ -12,7 +12,6 @@ import (
 	"io"
 	"iter"
 	"maps"
-	"regexp"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -34,7 +33,6 @@ var (
 	ErrNoChange = errors.New("没有可提交的修改")
 	ErrHistory  = errors.New("当前修订内容超过编辑容量，请缩小变更范围")
 	version     = json.RawMessage(`{"version":1}`)
-	decimal     = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$`)
 )
 
 type Address struct {
@@ -67,14 +65,11 @@ func (v Value) Valid() bool {
 			return false
 		}
 	}
-	for _, id := range []string{v.Style, v.NumberStyle} {
-		if id == "" {
-			continue
-		}
-		i, err := strconv.Atoi(id)
-		if err != nil || i < 0 || strconv.Itoa(i) != id {
-			return false
-		}
+	if v.Style != "" && !validNonNegInt(v.Style) {
+		return false
+	}
+	if v.NumberStyle != "" && !validNonNegInt(v.NumberStyle) {
+		return false
 	}
 	switch v.Kind {
 	case "":
@@ -87,7 +82,7 @@ func (v Value) Valid() bool {
 	case "text":
 		return len(v.Raw) <= formats.EditCellBytes && utf8.ValidString(v.Raw)
 	case "number":
-		return len(v.Raw) <= 128 && decimal.MatchString(v.Raw)
+		return len(v.Raw) <= 128 && validDecimal(v.Raw)
 	case "boolean":
 		return v.Raw == "TRUE" || v.Raw == "FALSE"
 	case "error":
@@ -111,6 +106,62 @@ func ISODateTime(raw string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, ErrInvalid
+}
+
+// validDecimal matches ^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$ without allocation.
+func validDecimal(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+	}
+	intDigits := 0
+	for i < n && s[i] >= '0' && s[i] <= '9' {
+		i++
+		intDigits++
+	}
+	fracDigits := 0
+	if i < n && s[i] == '.' {
+		i++
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			fracDigits++
+		}
+	}
+	if intDigits == 0 && fracDigits == 0 {
+		return false
+	}
+	if i < n && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			expDigits++
+		}
+		if expDigits == 0 {
+			return false
+		}
+	}
+	return i == n
+}
+
+func validNonNegInt(s string) bool {
+	if len(s) == 0 || (len(s) > 1 && s[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 0
 }
 
 // Apply overlays just the supplied fields, including an explicit style 0.

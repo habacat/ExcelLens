@@ -1,6 +1,9 @@
 package conditional
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
 	"math"
 	"math/big"
 	"strconv"
@@ -25,11 +28,13 @@ type Decimal = excelformula.Decimal
 // EvalValue is a typed runtime value produced by conditional formula evaluation.
 type EvalValue struct {
 	CalculatedFloat bool
+	Boolean         bool
+	hasFloat        bool
 	Kind            string
 	Text, Folded    string
 	Number          Decimal
 	Rat             *big.Rat
-	Boolean         bool
+	floatVal        float64
 }
 
 // Area represents a 1-based inclusive worksheet rectangle.
@@ -38,9 +43,357 @@ type Area struct {
 	EndRow, EndCol int
 }
 
+var pow10Float64 = [...]float64{
+	1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,
+	1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+}
+
+type excelNumStatus uint8
+
+const (
+	excelNumInvalid  excelNumStatus = iota // syntax rejected by ParseDecimal
+	excelNumOverflow                       // valid syntax, rejected by DecimalToRat or overflows binary64
+	excelNumOK                             // exact IEEE 754 float64 matching ParseDecimal+DecimalToRat.Float64
+)
+
+// parseExcelFloat64 parses raw according to Excel's exact decimal grammar
+// without constructing *big.Rat, matching ParseDecimal + DecimalToRat -> Float64.
+func parseExcelFloat64(raw string) (float64, bool) {
+	f, st := parseExcelFloat64Status(raw)
+	return f, st == excelNumOK
+}
+
+func parseExcelFloat64Status(raw string) (float64, excelNumStatus) {
+	n := len(raw)
+	if n == 0 {
+		return 0, excelNumInvalid
+	}
+	i := 0
+	neg := false
+	switch raw[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= n {
+		return 0, excelNumInvalid
+	}
+	var (
+		mantissa      uint64
+		totalDigits   int
+		sigDigits     int
+		fracDigits    int
+		trailingZeros int
+		seenDot       bool
+		seenNonZero   bool
+		expIdx        = -1
+	)
+	for ; i < n; i++ {
+		c := raw[i]
+		if c >= '0' && c <= '9' {
+			totalDigits++
+			if seenDot {
+				fracDigits++
+			}
+			if c != '0' {
+				if !seenNonZero {
+					seenNonZero = true
+					sigDigits = 1
+					mantissa = uint64(c - '0')
+				} else {
+					sigDigits += trailingZeros + 1
+					if sigDigits <= 18 {
+						for k := 0; k < trailingZeros; k++ {
+							mantissa *= 10
+						}
+						mantissa = mantissa*10 + uint64(c-'0')
+					}
+				}
+				trailingZeros = 0
+			} else if seenNonZero {
+				trailingZeros++
+			}
+			continue
+		}
+		if c == '.' && !seenDot {
+			seenDot = true
+			continue
+		}
+		if c == 'e' || c == 'E' {
+			expIdx = i
+			break
+		}
+		return 0, excelNumInvalid
+	}
+	if totalDigits == 0 {
+		return 0, excelNumInvalid
+	}
+	var parsedExp int64
+	if expIdx >= 0 {
+		var err error
+		parsedExp, err = strconv.ParseInt(raw[expIdx+1:], 10, 32)
+		if err != nil {
+			return 0, excelNumInvalid
+		}
+	}
+	if !seenNonZero {
+		return 0, excelNumOK
+	}
+	canonicalExp := parsedExp - int64(fracDigits) + int64(trailingZeros)
+	if sigDigits > 128 || canonicalExp > formats.ConditionalArithExponent || canonicalExp < -formats.ConditionalArithExponent {
+		return 0, excelNumOverflow
+	}
+	// Exact IEEE 754 fast path (Clinger 1990): mantissa < 2^53 and |exp| <= 22
+	// guarantees both operands are exact in binary64, yielding exact nearest-even rounding.
+	if sigDigits <= 18 && mantissa < (1<<53) && canonicalExp >= -22 && canonicalExp <= 22 {
+		f := float64(mantissa)
+		if canonicalExp > 0 {
+			f *= pow10Float64[canonicalExp]
+		} else if canonicalExp < 0 {
+			f /= pow10Float64[-canonicalExp]
+		}
+		if neg {
+			f = -f
+		}
+		return f, excelNumOK
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+		return 0, excelNumOverflow
+	}
+	return f, excelNumOK
+}
+
+// parseExcelFloat64StatusBytes matches parseExcelFloat64Status identically on
+// borrowed byte slices without allocating strings on the common path.
+func parseExcelFloat64StatusBytes(raw []byte) (float64, excelNumStatus) {
+	n := len(raw)
+	if n == 0 {
+		return 0, excelNumInvalid
+	}
+	i := 0
+	neg := false
+	switch raw[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= n {
+		return 0, excelNumInvalid
+	}
+	var (
+		mantissa      uint64
+		totalDigits   int
+		sigDigits     int
+		fracDigits    int
+		trailingZeros int
+		seenDot       bool
+		seenNonZero   bool
+		expIdx        = -1
+	)
+	for ; i < n; i++ {
+		c := raw[i]
+		if c >= '0' && c <= '9' {
+			totalDigits++
+			if seenDot {
+				fracDigits++
+			}
+			if c != '0' {
+				if !seenNonZero {
+					seenNonZero = true
+					sigDigits = 1
+					mantissa = uint64(c - '0')
+				} else {
+					sigDigits += trailingZeros + 1
+					if sigDigits <= 18 {
+						for k := 0; k < trailingZeros; k++ {
+							mantissa *= 10
+						}
+						mantissa = mantissa*10 + uint64(c-'0')
+					}
+				}
+				trailingZeros = 0
+			} else if seenNonZero {
+				trailingZeros++
+			}
+			continue
+		}
+		if c == '.' && !seenDot {
+			seenDot = true
+			continue
+		}
+		if c == 'e' || c == 'E' {
+			expIdx = i
+			break
+		}
+		return 0, excelNumInvalid
+	}
+	if totalDigits == 0 {
+		return 0, excelNumInvalid
+	}
+	var parsedExp int64
+	if expIdx >= 0 {
+		j := expIdx + 1
+		if j >= n {
+			return 0, excelNumInvalid
+		}
+		expNeg := false
+		switch raw[j] {
+		case '-':
+			expNeg = true
+			j++
+		case '+':
+			j++
+		}
+		if j >= n {
+			return 0, excelNumInvalid
+		}
+		const maxInt32 = 1<<31 - 1
+		const minInt32Abs = 1 << 31
+		var u uint64
+		for ; j < n; j++ {
+			c := raw[j]
+			if c < '0' || c > '9' {
+				return 0, excelNumInvalid
+			}
+			u = u*10 + uint64(c-'0')
+			if expNeg {
+				if u > minInt32Abs {
+					return 0, excelNumInvalid
+				}
+			} else if u > maxInt32 {
+				return 0, excelNumInvalid
+			}
+		}
+		if expNeg {
+			parsedExp = -int64(u)
+		} else {
+			parsedExp = int64(u)
+		}
+	}
+	if !seenNonZero {
+		return 0, excelNumOK
+	}
+	canonicalExp := parsedExp - int64(fracDigits) + int64(trailingZeros)
+	if sigDigits > 128 || canonicalExp > formats.ConditionalArithExponent || canonicalExp < -formats.ConditionalArithExponent {
+		return 0, excelNumOverflow
+	}
+	if sigDigits <= 18 && mantissa < (1<<53) && canonicalExp >= -22 && canonicalExp <= 22 {
+		f := float64(mantissa)
+		if canonicalExp > 0 {
+			f *= pow10Float64[canonicalExp]
+		} else if canonicalExp < 0 {
+			f /= pow10Float64[-canonicalExp]
+		}
+		if neg {
+			f = -f
+		}
+		return f, excelNumOK
+	}
+	f, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+		return 0, excelNumOverflow
+	}
+	return f, excelNumOK
+}
+
+func parseDecimalFast(raw string) (Decimal, bool) {
+	n := len(raw)
+	if n == 0 {
+		return Decimal{}, false
+	}
+	if n == 1 {
+		c := raw[0]
+		if c >= '0' && c <= '9' {
+			return Decimal{Digits: raw}, true
+		}
+		return Decimal{}, false
+	}
+	start := 0
+	neg := false
+	switch raw[0] {
+	case '-':
+		neg = true
+		start = 1
+	case '+':
+		start = 1
+	}
+	if start >= n {
+		return Decimal{}, false
+	}
+	if raw[start] >= '1' && raw[start] <= '9' {
+		allDigits := true
+		for i := start + 1; i < n; i++ {
+			c := raw[i]
+			if c < '0' || c > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			end := n
+			for end > start && raw[end-1] == '0' {
+				end--
+			}
+			return Decimal{Digits: raw[start:end], Exponent: int64(n - end), Negative: neg}, true
+		}
+	}
+	return excelformula.ParseDecimal(raw)
+}
+
+func foldStringFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return excelformula.FoldString(s)
+		}
+		if c >= 'a' && c <= 'z' {
+			var b strings.Builder
+			b.Grow(len(s))
+			b.WriteString(s[:i])
+			b.WriteByte(c - ('a' - 'A'))
+			for j := i + 1; j < len(s); j++ {
+				ch := s[j]
+				if ch >= 0x80 {
+					return excelformula.FoldString(s)
+				}
+				if ch >= 'a' && ch <= 'z' {
+					ch -= 'a' - 'A'
+				}
+				b.WriteByte(ch)
+			}
+			return b.String()
+		}
+	}
+	return s
+}
+
+func maybeNumericText(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	c := s[0]
+	if c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.' {
+		return true
+	}
+	if c > ' ' && c < 0x80 {
+		return false
+	}
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) == 0 {
+		return false
+	}
+	c = trimmed[0]
+	return c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'
+}
+
 // ParseDecimal parses an exact decimal or scientific literal without floating-point loss.
 func ParseDecimal(raw string) (Decimal, bool) {
-	return excelformula.ParseDecimal(raw)
+	return parseDecimalFast(raw)
 }
 
 // CompareDecimal compares two canonical decimals without constructing large powers of ten.
@@ -49,7 +402,7 @@ func CompareDecimal(a, b Decimal) int {
 }
 
 func TextValue(value string) EvalValue {
-	return EvalValue{Kind: "text", Text: value, Folded: excelformula.FoldString(value)}
+	return EvalValue{Kind: "text", Text: value, Folded: foldStringFast(value)}
 }
 
 func NumberValue(d Decimal) EvalValue {
@@ -57,7 +410,10 @@ func NumberValue(d Decimal) EvalValue {
 }
 
 func IntValue(n int64) EvalValue {
-	d, _ := ParseDecimal(strconv.FormatInt(n, 10))
+	if n == 0 {
+		return EvalValue{Kind: "number", Number: Decimal{Digits: "0"}}
+	}
+	d, _ := parseDecimalFast(strconv.FormatInt(n, 10))
 	return EvalValue{Kind: "number", Number: d}
 }
 
@@ -132,25 +488,105 @@ func ValueToRat(v EvalValue) (*big.Rat, bool) {
 	if v.Rat != nil {
 		return new(big.Rat).Set(v.Rat), true
 	}
+	if v.hasFloat {
+		return new(big.Rat).SetFloat64(v.floatVal), true
+	}
 	return DecimalToRat(v.Number)
 }
 
-// FloatResult converts a binary calculation result keeping both the full
-// intermediate rational and Excel's 15-significant-digit comparison value.
+// decimalToFloat64 matches r, ok := DecimalToRat(d); f, _ := r.Float64()
+// without constructing *big.Rat on the common path.
+func decimalToFloat64(d Decimal) (float64, bool) {
+	if d.Digits == "" || d.Digits == "0" {
+		return 0, true
+	}
+	if len(d.Digits) > 128 || d.Exponent > formats.ConditionalArithExponent || d.Exponent < -formats.ConditionalArithExponent {
+		return 0, false
+	}
+	if len(d.Digits) <= 15 && d.Exponent >= -22 && d.Exponent <= 22 {
+		var m uint64
+		for i := 0; i < len(d.Digits); i++ {
+			c := d.Digits[i]
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			m = m*10 + uint64(c-'0')
+		}
+		f := float64(m)
+		if d.Exponent > 0 {
+			f *= pow10Float64[d.Exponent]
+		} else if d.Exponent < 0 {
+			f /= pow10Float64[-d.Exponent]
+		}
+		if d.Negative {
+			f = -f
+		}
+		return f, true
+	}
+	var buf [160]byte
+	b := buf[:0]
+	if d.Negative {
+		b = append(b, '-')
+	}
+	b = append(b, d.Digits...)
+	if d.Exponent != 0 {
+		b = append(b, 'e')
+		b = strconv.AppendInt(b, d.Exponent, 10)
+	}
+	f, err := strconv.ParseFloat(string(b), 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && math.IsInf(f, 0) {
+			return f, true
+		}
+		return 0, false
+	}
+	return f, true
+}
+
+func evalValueFloat64(v EvalValue) (float64, bool) {
+	if v.hasFloat {
+		return v.floatVal, true
+	}
+	if v.Rat != nil {
+		if v.Rat.IsInt() && v.Rat.Num().IsInt64() {
+			return float64(v.Rat.Num().Int64()), true
+		}
+		f, _ := v.Rat.Float64()
+		return f, true
+	}
+	return decimalToFloat64(v.Number)
+}
+
+func evalValueDecimal(v EvalValue) Decimal {
+	if v.Number.Digits != "" {
+		return v.Number
+	}
+	if v.hasFloat {
+		d, _ := parseDecimalFast(strconv.FormatFloat(v.floatVal, 'g', 15, 64))
+		return d
+	}
+	return v.Number
+}
+
+// FloatResult converts a binary calculation result keeping both the exact binary64
+// value (for intermediate arithmetic/ValueToRat) and Excel's 15-significant-digit
+// comparison semantics without eager *big.Rat or formatting allocations.
 func FloatResult(f float64) EvalValue {
 	if math.IsInf(f, 0) || math.IsNaN(f) {
 		return ErrorValue("#NUM!")
 	}
-	d, ok := ParseDecimal(strconv.FormatFloat(f, 'g', 15, 64))
-	if !ok {
-		return ErrorValue("#NUM!")
+	if f == 0 {
+		f = 0
 	}
-	return EvalValue{Kind: "number", Number: d, Rat: new(big.Rat).SetFloat64(f), CalculatedFloat: true}
+	return EvalValue{Kind: "number", CalculatedFloat: true, floatVal: f, hasFloat: true}
 }
 
 func SumResult(r *big.Rat) EvalValue {
 	if r == nil {
 		return FloatResult(0)
+	}
+	if r.IsInt() && r.Num().IsInt64() {
+		return FloatResult(float64(r.Num().Int64()))
 	}
 	f, _ := r.Float64()
 	return FloatResult(f)
@@ -221,14 +657,65 @@ func compareNumbersExact(a, b EvalValue) int {
 	if aok && bok {
 		return ar.Cmp(br)
 	}
-	return CompareDecimal(a.Number, b.Number)
+	return CompareDecimal(evalValueDecimal(a), evalValueDecimal(b))
 }
 
 func IsNonZero(v EvalValue) bool {
 	if v.Rat != nil {
 		return v.Rat.Sign() != 0
 	}
+	if v.hasFloat {
+		return v.floatVal != 0
+	}
 	return v.Number.Digits != "0"
+}
+
+func compareFloat15(af, bf float64) (int, bool) {
+	if math.IsInf(af, 0) || math.IsInf(bf, 0) || math.IsNaN(af) || math.IsNaN(bf) {
+		return 0, false
+	}
+	if af == 0 {
+		af = 0
+	}
+	if bf == 0 {
+		bf = 0
+	}
+	if af == bf {
+		return 0, true
+	}
+	if af <= 0 && bf > 0 || af < 0 && bf >= 0 {
+		return -1, true
+	}
+	if af >= 0 && bf < 0 || af > 0 && bf <= 0 {
+		return 1, true
+	}
+	// Same sign and non-zero. 15-significant-digit rounding shifts a value by at
+	// most 5e-15 relative, so a gap > 1e-13 * hi cannot round to the same decimal.
+	lo, hi := af, bf
+	if lo < 0 {
+		lo, hi = -bf, -af
+	}
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	if hi > 1e-290 && hi-lo > hi*1e-13 {
+		if af < bf {
+			return -1, true
+		}
+		return 1, true
+	}
+	var bufA, bufB [32]byte
+	sa := strconv.AppendFloat(bufA[:0], af, 'g', 15, 64)
+	sb := strconv.AppendFloat(bufB[:0], bf, 'g', 15, 64)
+	if bytes.Equal(sa, sb) {
+		return 0, true
+	}
+	da, oka := parseDecimalFast(string(sa))
+	db, okb := parseDecimalFast(string(sb))
+	if !oka || !okb {
+		return 0, false
+	}
+	return CompareDecimal(da, db), true
 }
 
 func CompareValues(a, b EvalValue) (int, bool) {
@@ -258,19 +745,15 @@ func CompareValues(a, b EvalValue) (int, bool) {
 	switch a.Kind {
 	case "number":
 		if a.CalculatedFloat || b.CalculatedFloat {
-			ar, ok1 := ValueToRat(a)
-			br, ok2 := ValueToRat(b)
+			af, ok1 := evalValueFloat64(a)
+			bf, ok2 := evalValueFloat64(b)
 			if ok1 && ok2 {
-				af, _ := ar.Float64()
-				bf, _ := br.Float64()
-				da, oka := ParseDecimal(strconv.FormatFloat(af, 'g', 15, 64))
-				db, okb := ParseDecimal(strconv.FormatFloat(bf, 'g', 15, 64))
-				if oka && okb {
-					return CompareDecimal(da, db), true
+				if cmp, ok := compareFloat15(af, bf); ok {
+					return cmp, true
 				}
 			}
 		}
-		if a.Rat != nil || b.Rat != nil {
+		if a.Rat != nil || b.Rat != nil || a.hasFloat || b.hasFloat {
 			return compareNumbersExact(a, b), true
 		}
 		return CompareDecimal(a.Number, b.Number), true
@@ -360,12 +843,56 @@ func AsBool(v EvalValue) (bool, *EvalValue) {
 	return false, &e
 }
 
+func asFloat64(v EvalValue) (float64, *EvalValue) {
+	switch v.Kind {
+	case "error":
+		return 0, &v
+	case "blank":
+		return 0, nil
+	case "boolean":
+		if v.Boolean {
+			return 1, nil
+		}
+		return 0, nil
+	case "number":
+		f, ok := evalValueFloat64(v)
+		if !ok {
+			e := ErrorValue("#NUM!")
+			return 0, &e
+		}
+		return f, nil
+	case "text":
+		r, errVal := AsRat(v)
+		if errVal != nil {
+			return 0, errVal
+		}
+		f, _ := r.Float64()
+		return f, nil
+	}
+	e := ErrorValue("#VALUE!")
+	return 0, &e
+}
+
 func FormatDecimalText(v EvalValue) string {
 	if v.Rat != nil {
 		if s, ok := ExactRatDecimalString(v.Rat, 15); ok {
 			return trimTrailingDecimalZeros(s)
 		}
 		f, _ := v.Rat.Float64()
+		return strconv.FormatFloat(f, 'G', 15, 64)
+	}
+	if v.hasFloat {
+		f := v.floatVal
+		if f == 0 {
+			return "0"
+		}
+		if math.Abs(f) <= 1<<53 && math.Trunc(f) == f {
+			return strconv.FormatInt(int64(f), 10)
+		}
+		r := new(big.Rat).SetFloat64(f)
+		if s, ok := ExactRatDecimalString(r, 15); ok {
+			return trimTrailingDecimalZeros(s)
+		}
 		return strconv.FormatFloat(f, 'G', 15, 64)
 	}
 	d := v.Number
@@ -456,7 +983,7 @@ floatPow:
 func typedKey(v EvalValue) string {
 	switch v.Kind {
 	case "number":
-		d := v.Number
+		d := evalValueDecimal(v)
 		return "n" + strconv.FormatBool(d.Negative) + d.Digits + "e" + strconv.FormatInt(d.Exponent, 10)
 	case "text":
 		return "t" + v.Folded
@@ -472,13 +999,157 @@ func typedKey(v EvalValue) string {
 	}
 }
 
+func appendTypedKeyPart(dst []byte, v EvalValue) []byte {
+	switch v.Kind {
+	case "number":
+		d := evalValueDecimal(v)
+		var expBuf [24]byte
+		exp := strconv.AppendInt(expBuf[:0], d.Exponent, 10)
+		boolStr := "false"
+		if d.Negative {
+			boolStr = "true"
+		}
+		n := 1 + len(boolStr) + len(d.Digits) + 1 + len(exp)
+		if n < 128 {
+			dst = append(dst, byte(n))
+		} else {
+			dst = binary.AppendUvarint(dst, uint64(n))
+		}
+		dst = append(dst, 'n')
+		dst = append(dst, boolStr...)
+		dst = append(dst, d.Digits...)
+		dst = append(dst, 'e')
+		return append(dst, exp...)
+	case "text":
+		n := 1 + len(v.Folded)
+		if n < 128 {
+			dst = append(dst, byte(n))
+		} else {
+			dst = binary.AppendUvarint(dst, uint64(n))
+		}
+		dst = append(dst, 't')
+		return append(dst, v.Folded...)
+	case "boolean":
+		if v.Boolean {
+			return append(dst, 2, 'b', '1')
+		}
+		return append(dst, 2, 'b', '0')
+	case "error":
+		n := 1 + len(v.Text)
+		if n < 128 {
+			dst = append(dst, byte(n))
+		} else {
+			dst = binary.AppendUvarint(dst, uint64(n))
+		}
+		dst = append(dst, 'e')
+		return append(dst, v.Text...)
+	default:
+		return append(dst, 1, 'z')
+	}
+}
+
+func maybeNumericTextBytes(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	c := b[0]
+	if c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.' {
+		return true
+	}
+	if c > ' ' && c < 0x80 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 {
+		return false
+	}
+	c = trimmed[0]
+	return c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'
+}
+
+func appendASCIIFoldedTextKeyPart(dst, raw []byte) ([]byte, bool) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 0x80 {
+			return dst, false
+		}
+	}
+	n := 1 + len(raw)
+	if n < 128 {
+		dst = append(dst, byte(n))
+	} else {
+		dst = binary.AppendUvarint(dst, uint64(n))
+	}
+	dst = append(dst, 't')
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst, true
+}
+
+func appendSimpleIntKeyPart(dst, raw []byte) ([]byte, bool) {
+	n := len(raw)
+	if n == 0 {
+		return dst, false
+	}
+	if n == 1 {
+		c := raw[0]
+		if c < '0' || c > '9' {
+			return dst, false
+		}
+		return append(dst, 9, 'n', 'f', 'a', 'l', 's', 'e', c, 'e', '0'), true
+	}
+	start := 0
+	neg := false
+	if raw[0] == '-' {
+		neg = true
+		start = 1
+	}
+	if start >= n || raw[start] < '1' || raw[start] > '9' {
+		return dst, false
+	}
+	for i := start + 1; i < n; i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return dst, false
+		}
+	}
+	end := n
+	for end > start && raw[end-1] == '0' {
+		end--
+	}
+	digits := raw[start:end]
+	exp := int64(n - end)
+	var expBuf [24]byte
+	expBytes := strconv.AppendInt(expBuf[:0], exp, 10)
+	boolStr := "false"
+	if neg {
+		boolStr = "true"
+	}
+	total := 1 + len(boolStr) + len(digits) + 1 + len(expBytes)
+	if total < 128 {
+		dst = append(dst, byte(total))
+	} else {
+		dst = binary.AppendUvarint(dst, uint64(total))
+	}
+	dst = append(dst, 'n')
+	dst = append(dst, boolStr...)
+	dst = append(dst, digits...)
+	dst = append(dst, 'e')
+	return append(dst, expBytes...), true
+}
+
 func groupKey(v EvalValue) string {
 	if v.Kind == "text" {
 		if v.Text == "" {
 			return "z"
 		}
-		if d, ok := ParseDecimal(strings.TrimSpace(v.Text)); ok {
-			return typedKey(NumberValue(d))
+		if maybeNumericText(v.Text) {
+			if d, ok := parseDecimalFast(strings.TrimSpace(v.Text)); ok {
+				return typedKey(NumberValue(d))
+			}
 		}
 	}
 	return typedKey(v)
@@ -507,14 +1178,16 @@ func LookupKey(v EvalValue, match bool) (string, bool) {
 		if strings.HasPrefix(text, "<") || strings.HasPrefix(text, ">") {
 			return "", false
 		}
-		text = strings.TrimPrefix(text, "=")
-		if strings.ContainsAny(text, "*?~") || strings.HasPrefix(text, "#") {
+		trimmed := strings.TrimPrefix(text, "=")
+		if strings.ContainsAny(trimmed, "*?~") || strings.HasPrefix(trimmed, "#") {
 			return "", false
 		}
-		if strings.EqualFold(text, "TRUE") || strings.EqualFold(text, "FALSE") {
-			return typedKey(BoolValue(strings.EqualFold(text, "TRUE"))), true
+		if strings.EqualFold(trimmed, "TRUE") || strings.EqualFold(trimmed, "FALSE") {
+			return typedKey(BoolValue(strings.EqualFold(trimmed, "TRUE"))), true
 		}
-		v = TextValue(text)
+		if len(trimmed) != len(text) {
+			v = TextValue(trimmed)
+		}
 	}
 	return groupKey(v), true
 }

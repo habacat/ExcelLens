@@ -26,7 +26,7 @@ var allowedInternalImports = map[string][]string{
 	"clustering":    {"workbook", "formats"},
 	"composition":   {"workbook", "sourceview", "formats"},
 	"editdoc":       {"checkpoint", "formats"},
-	"editfile":      {"opc", "workbook", "editdoc", "formats", "separated", "calculator"},
+	"editfile":      {"zipread", "opc", "workbook", "editdoc", "formats", "separated", "calculator"},
 	"export":        {"workbook", "formats", "separated"},
 	"formats":       {},
 	"i18n":          {},
@@ -55,7 +55,8 @@ var allowedInternalImports = map[string][]string{
 	"tray":          {"branding", "formats", "workbook", "buildinfo", "i18n"},
 	"ui":            {"formats", "buildinfo", "i18n"},
 	"valueconv":     {},
-	"workbook":      {"conditional", "excelformula", "rowindex", "styles", "searchresults", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
+	"zipread":       {},
+	"workbook":      {"zipread", "conditional", "excelformula", "rowindex", "styles", "searchresults", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
 }
 
 var allowedCommandImports = map[string][]string{

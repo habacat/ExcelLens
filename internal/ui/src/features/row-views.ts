@@ -62,7 +62,13 @@ export interface RowViewChangeOptions {
 /** @httpResponse RowViewStartResponse */
 export interface RowViewStartResponse {
   readonly jobId?: string;
+  readonly status?: string;
+  readonly viewId?: string;
+  readonly view?: RowViewState | null;
+  readonly error?: string;
 }
+
+const ROW_VIEW_POLL_BACKOFF_MS: readonly number[] = [10, 20, 40, 60];
 
 function interrupted(): DOMException {
   return new DOMException(localize('ui.rowViews.disabledRowVisibilityUpdate'), 'AbortError');
@@ -285,6 +291,7 @@ export class RowViews {
     const abort = new AbortController();
     this.abort = abort;
     let owned = '';
+    let cleanupViewId = '';
     let accepted = false;
     const activity = beginActivity(localize('ui.rowViews.visibleRowsBeingUpdated'), { signal: abort.signal });
     const current = (): boolean =>
@@ -331,36 +338,71 @@ export class RowViews {
         owned = '';
         throw new Error(localize('ui.rowViews.visibleRowTaskIdentifierInvalid'));
       }
+      let viewId = started.viewId || owned;
+      cleanupViewId = viewId;
       if (!current()) throw new DOMException(localize('ui.common.canceled'), 'AbortError');
       this.job = owned;
-      for (;;) {
-        const state = await this.api(
-          `/api/row-view/status?id=${encodeURIComponent(owned)}`,
-          { signal: abort.signal },
-          decodeRowViewStatusResponse,
-        );
-        if (!current()) throw new DOMException(localize('ui.common.canceled'), 'AbortError');
-        activity?.job({ scanned: state.scanned, total: state.total });
-        if (state.status === 'done') break;
-        if (state.status === 'error' || state.status === 'cancelled') {
-          throw new Error(state.error || localize('ui.rowViews.visibleRowTasksHaveCanceled'));
-        }
-        if (state.status !== 'queued' && state.status !== 'running') {
-          throw new Error(localize('ui.rowViews.visibleRowTaskStatusInvalid'));
-        }
-        if (this.busy) {
-          this.status(
-            localize('ui.rowViews.visibleRowsBeingUpdated89d9aa8', { detail: state.total ? ` · ${(state.scanned || 0).toLocaleString(interfaceLocale())} / ${state.total.toLocaleString(interfaceLocale())}` : '' }),
+      let inlineView: RowViewState | null = null;
+      if (started.status === 'done') {
+        inlineView = started.view ?? null;
+      } else if (started.status === 'error' || started.status === 'cancelled') {
+        throw new Error(started.error || localize('ui.rowViews.visibleRowTasksHaveCanceled'));
+      } else {
+        let attempt = 0;
+        for (;;) {
+          const state = await this.api(
+            `/api/row-view/status?id=${encodeURIComponent(owned)}`,
+            { signal: abort.signal },
+            decodeRowViewStatusResponse,
           );
+          if (!current()) throw new DOMException(localize('ui.common.canceled'), 'AbortError');
+          activity?.job({ scanned: state.scanned, total: state.total });
+          if (state.status === 'done') {
+            if (state.viewId) {
+              viewId = state.viewId;
+              cleanupViewId = viewId;
+            }
+            break;
+          }
+          if (state.status === 'error' || state.status === 'cancelled') {
+            throw new Error(state.error || localize('ui.rowViews.visibleRowTasksHaveCanceled'));
+          }
+          if (state.status !== 'queued' && state.status !== 'running') {
+            throw new Error(localize('ui.rowViews.visibleRowTaskStatusInvalid'));
+          }
+          if (this.busy) {
+            this.status(
+              localize('ui.rowViews.visibleRowsBeingUpdated89d9aa8', { detail: state.total ? ` · ${(state.scanned || 0).toLocaleString(interfaceLocale())} / ${state.total.toLocaleString(interfaceLocale())}` : '' }),
+            );
+          }
+          const delayMs =
+            ROW_VIEW_POLL_BACKOFF_MS[Math.min(attempt, ROW_VIEW_POLL_BACKOFF_MS.length - 1)] ?? 60;
+          attempt++;
+          await new Promise<void>((resolve) => {
+            if (abort.signal.aborted) {
+              resolve();
+              return;
+            }
+            const finish = (): void => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              abort.signal.removeEventListener('abort', finish);
+              resolve();
+            }, delayMs);
+            abort.signal.addEventListener('abort', finish, { once: true });
+          });
         }
-        await new Promise<void>((resolve) => setTimeout(resolve, 60));
       }
-      const data = await this.api(`/api/row-view?id=${encodeURIComponent(owned)}`, {
-        signal: abort.signal,
-      }, decodeRowViewState);
+      const data =
+        inlineView ??
+        (await this.api(`/api/row-view?id=${encodeURIComponent(viewId)}`, {
+          signal: abort.signal,
+        }, decodeRowViewState));
       if (!current()) throw interrupted();
       this.validate(data, sheet, filterId);
-      if (data.id !== owned) throw new Error(localize('ui.rowViews.resultsVisibleRowTasksInconsistent'));
+      if (data.id !== viewId) throw new Error(localize('ui.rowViews.resultsVisibleRowTasksInconsistent'));
       accepted = true;
       return data;
     } catch (error: unknown) {
@@ -374,6 +416,7 @@ export class RowViews {
           // Best-effort cancellation.
         });
         this.cleanup(owned);
+        if (cleanupViewId && cleanupViewId !== owned) this.cleanup(cleanupViewId);
       }
       if (ticket === this.serial) {
         this.job = '';

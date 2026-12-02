@@ -224,7 +224,18 @@ func (a *App) editCommit(ctx context.Context, doc *editdoc.Document, layout edit
 		if err != nil || layout.XLSX == nil || len(plan.Changes) == 0 {
 			return plan, err
 		}
-		entry, err := a.edits.calculationRevision(ctx, doc, layout, f, slices.ContainsFunc(plan.Changes, func(c editdoc.Change) bool { return c.Value.Kind == "formula" }))
+		hasFormula := slices.ContainsFunc(plan.Changes, func(c editdoc.Change) bool { return c.Value.Kind == "formula" })
+		hasArrays := !layout.XLSX.ArraysReady ||
+			layout.XLSX.Native ||
+			slices.ContainsFunc(layout.XLSX.Sheets, func(s editfile.XLSXSheet) bool { return s.Arrays > 0 }) ||
+			slices.ContainsFunc(layout.XLSX.Generated, func(g editfile.GeneratedArea) bool { return !g.Pivot })
+		if !hasFormula && !hasArrays {
+			if err := f.Check(); err != nil {
+				return plan, err
+			}
+			return plan, nil
+		}
+		entry, err := a.edits.calculationRevision(ctx, doc, layout, f, hasFormula)
 		if err != nil {
 			return plan, err
 		}

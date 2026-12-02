@@ -1,6 +1,7 @@
 import type { AnalysisCell, AnalysisMetric, AnalysisResult, AnalysisResultRow, ComparedValue } from '../contracts/analysis.ts';
 import { t as localize } from '../core/i18n.ts';
 import { isChartMode, type ChartDescription, type ChartMode, type ChartPieSliceDatum, type ChartPlan, type ChartResultLike } from './chart-types.ts';
+import { compareExactRationals, parseExactCellValue } from './numbers.ts';
 
 const EMPTY_CELL: AnalysisCell = Object.freeze({
   display: '',
@@ -203,7 +204,8 @@ export function prepareChart(
             : mode === 'funnel' || mode === 'radar'
               ? 12
               : 60;
-  const points = allRows.slice(0, limit);
+  const isFullRankPositive = mode === 'pareto' || mode === 'treemap';
+  const points = isFullRankPositive ? allRows : allRows.slice(0, limit);
   const series = allSeries.slice(0, single ? 1 : 12);
   const percent = points.some((row) =>
     row.values.some((cell) => cell.comparison?.percent === true),
@@ -212,20 +214,56 @@ export function prepareChart(
   const values: (number | null)[][] = points.map((row) =>
     series.map((_, j) => chartCoordinate(row.values[j])),
   );
-  const positive: ChartPieSliceDatum[] = [];
+  const positiveRaw: ChartPieSliceDatum[] = [];
   for (let i = 0; i < points.length; i++) {
     const v = values[i]?.[0];
-    if (v !== null && v !== undefined && v > 0) {
-      positive.push({ v, i });
+    if (v !== null && v !== undefined && Number.isFinite(v) && v > 0) {
+      positiveRaw.push({ v, i });
     }
   }
-  const rankedPositive =
-    mode === 'pareto' || mode === 'treemap'
-      ? [...positive].sort((a, b) => b.v - a.v || a.i - b.i)
-      : positive;
+  const positive = isFullRankPositive
+    ? (() => {
+        const entries = positiveRaw.map((item) => {
+          const cell = points[item.i]?.values[0];
+          return {
+            item,
+            exact: parseExactCellValue(cell),
+            isPercent: cell?.comparison?.percent === true,
+          };
+        });
+        entries.sort((a, b) => {
+          if (a.exact && b.exact && a.isPercent === b.isPercent) {
+            const cmp = compareExactRationals(b.exact, a.exact);
+            if (cmp !== 0) return cmp;
+          }
+          return b.item.v - a.item.v || a.item.i - b.item.i;
+        });
+        return entries.map((entry) => entry.item);
+      })()
+    : positiveRaw;
   const pieLimit =
     mode === 'funnel' ? 12 : mode === 'pareto' ? 24 : mode === 'treemap' ? 36 : 16;
-  const pie = rankedPositive.slice(0, pieLimit);
+  const pie = positive.slice(0, pieLimit);
+  if (isFullRankPositive && positive.length > 0) {
+    const positiveUnit = positive[0]?.v ?? 1;
+    const positiveTotalWeight = positive.reduce((sum, item) => sum + item.v / positiveUnit, 0);
+    const plottedPositiveWeight = pie.reduce((sum, item) => sum + item.v / positiveUnit, 0);
+    return {
+      allRows,
+      allSeries,
+      points,
+      series,
+      values,
+      percent,
+      compared,
+      positive,
+      pie,
+      mode,
+      positiveUnit,
+      positiveTotalWeight,
+      plottedPositiveWeight,
+    };
+  }
   return { allRows, allSeries, points, series, values, percent, compared, positive, pie, mode };
 }
 
@@ -350,11 +388,24 @@ export function describeChart(
     (n, i) => n + (p.values[i]?.filter((v) => v === null).length ?? 0),
     0,
   );
+  const isFullRankPositive = p.mode === 'pareto' || p.mode === 'treemap';
+  const plottedPositiveShare =
+    isFullRankPositive &&
+    p.positiveTotalWeight !== undefined &&
+    p.positiveTotalWeight > 0 &&
+    p.plottedPositiveWeight !== undefined
+      ? Math.min(1, p.plottedPositiveWeight / p.positiveTotalWeight)
+      : undefined;
   return {
     mode: p.mode,
     totalRows: p.allRows.length,
     totalSeries: p.allSeries.length,
     consideredRows: p.points.length,
+    ...(isPositiveOnly ? { positiveRows: p.positive.length } : {}),
+    ...(plottedPositiveShare !== undefined ? { plottedPositiveShare } : {}),
+    ...(isFullRankPositive
+      ? { denominatorScope: result?.truncated ? 'truncated_result_positive' : 'all_positive_in_result' }
+      : {}),
     rowIndices,
     seriesIndices,
     drawableCells,

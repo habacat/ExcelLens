@@ -23,6 +23,7 @@ type XLSXSheet struct {
 	Rows         int    `json:"rows"`
 	Cols         int    `json:"cols"`
 	Formulas     int    `json:"formulas,omitempty"`
+	Arrays       int    `json:"arrays,omitempty"`
 	Cached       int    `json:"cached,omitempty"`
 	SharedCached int    `json:"sharedCached,omitempty"`
 	Rules        int    `json:"rules,omitempty"`
@@ -36,14 +37,29 @@ type GeneratedArea struct {
 	Pivot bool   `json:"pivot,omitempty"`
 }
 
+// sheetTailSnapshot caches verified post-</sheetData> metadata captured during
+// InspectXLSX or UpgradeGridLayout while the layout remains sealed in memory
+// against its source SHA-256. Never serialized to JSON.
+type sheetTailSnapshot struct {
+	protected    bool
+	merges       []cellRect
+	filter       cellRect
+	filtered     bool
+	hasRules     bool
+	unknownScope bool
+	validTail    bool
+}
+
 type XLSXLayout struct {
 	checkedSource      string
 	checkedLayout      [sha256.Size]byte
+	checkedTails       map[string]sheetTailSnapshot
 	ChartSheets        []string            `json:"chartSheets,omitempty"`
 	Pivots             []PivotInfo         `json:"pivots,omitempty"`
 	PivotMeasuresReady bool                `json:"pivotMeasuresReady,omitempty"`
 	PivotDatesReady    bool                `json:"pivotDatesReady,omitempty"`
 	PivotAxesReady     bool                `json:"pivotAxesReady,omitempty"`
+	ArraysReady        bool                `json:"arraysReady,omitempty"`
 	Tables             []xlsxTable         `json:"tables,omitempty"`
 	Inputs             map[string][]string `json:"inputs,omitempty"`
 	Generated          []GeneratedArea     `json:"generated,omitempty"`
@@ -57,6 +73,13 @@ type XLSXLayout struct {
 	RecalcOnOpen       bool                `json:"recalcOnOpen,omitempty"`
 }
 
+func sameSheetShape(actual, expected XLSXSheet, arraysReady bool) bool {
+	if !arraysReady {
+		expected.Arrays = actual.Arrays
+	}
+	return actual == expected
+}
+
 func (l XLSXLayout) Valid() bool {
 	if !l.validTables() || l.Size <= 0 || l.Size > formats.EditOutputBytes || len(l.Sheets) == 0 || len(l.Sheets) > formats.EditOfficeParts || len(l.Rules) > formats.EditValidationRules || l.Native && !l.Structured {
 		return false
@@ -65,7 +88,7 @@ func (l XLSXLayout) Valid() bool {
 	for _, s := range l.Sheets {
 		name := strings.ToLower(s.Name)
 		if name == "" || len(name) > 512 || names[name] || parts[s.Part] || !sheetPart.MatchString(s.Part) || s.Rows < 0 || s.Rows > formats.ExcelRows || s.Cols < 0 || s.Cols > formats.ExcelColumns || s.FirstRow < 0 || s.FirstRow > s.Rows || s.FirstCol < 0 || s.FirstCol > s.Cols ||
-			s.Formulas < 0 || s.Formulas > formats.EditXLSXPartBytes || s.Cached < 0 || s.Cached > s.Formulas || s.SharedCached < 0 || s.SharedCached > s.Cached || s.Rules < 0 || s.Rules > formats.EditValidationRules {
+			s.Formulas < 0 || s.Formulas > formats.EditXLSXPartBytes || s.Arrays < 0 || s.Arrays > s.Formulas || s.Cached < 0 || s.Cached > s.Formulas || s.SharedCached < 0 || s.SharedCached > s.Cached || s.Rules < 0 || s.Rules > formats.EditValidationRules {
 			return false
 		}
 		if s.ReadOnly != "" && (!l.Structured || !wholeSheetLock(s.ReadOnly)) {
@@ -185,6 +208,7 @@ func (p *xlsxPackage) inspectGrid(ctx context.Context) error {
 	if err := p.inspectGridCoordinates(ctx); err != nil {
 		return err
 	}
+	p.layout.ArraysReady = true
 	for _, sheet := range p.layout.Sheets {
 		if len(p.chartPartsFor(sheet.Name)) > 0 {
 			p.layout.ChartSheets = append(p.layout.ChartSheets, sheet.Name)
@@ -202,11 +226,7 @@ func (p *xlsxPackage) inspectGridCoordinates(ctx context.Context) error {
 		p.layout.RecalcOnOpen = p.staleFormulaCaches
 		return p.checkNativeTableBindings(ctx)
 	}
-	err := p.inspectWorksheets(ctx)
-	if !p.layout.Structured && errors.Is(err, errStructuredXLSX) {
-		p.layout.Structured = true
-		err = p.inspectWorksheets(ctx)
-	}
+	err := p.inspectWorksheets(ctx, true)
 	if errors.Is(err, errOfficeWorksheet) {
 		p.layout.Native, p.layout.Structured, p.layout.RecalcOnOpen = true, true, p.staleFormulaCaches
 		if err = p.inspectOfficeParts(ctx); err != nil {
@@ -222,6 +242,10 @@ func (p *xlsxPackage) inspectGridCoordinates(ctx context.Context) error {
 func UpgradeGridLayout(ctx context.Context, f *workbook.EditSourceFile, old XLSXLayout) (XLSXLayout, error) {
 	if f.Size() != old.Size {
 		return XLSXLayout{}, ErrBinding
+	}
+	proof, err := f.SHA256(ctx)
+	if err != nil {
+		return XLSXLayout{}, err
 	}
 	p, err := openXLSXPackage(f, f.Size())
 	if err == nil {
@@ -239,9 +263,13 @@ func UpgradeGridLayout(ctx context.Context, f *workbook.EditSourceFile, old XLSX
 	for i, prior := range old.Sheets {
 		actual := p.layout.Sheets[i]
 		prior.ReadOnly = actual.ReadOnly
-		if prior != actual {
+		if !sameSheetShape(actual, prior, old.ArraysReady) {
 			return XLSXLayout{}, ErrBinding
 		}
 	}
-	return p.layout, f.Check()
+	if err = VerifySource(ctx, f, proof); err != nil {
+		return XLSXLayout{}, err
+	}
+	p.layout.checkedSource, p.layout.checkedLayout = proof, p.layout.signature()
+	return p.layout, nil
 }

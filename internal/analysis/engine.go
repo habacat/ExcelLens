@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"excellens/internal/formats"
@@ -25,17 +26,106 @@ const queryMemoryLimit = 256 << 20
 
 var errQueryMemory = errors.New("分析结果和聚合状态超过 256 MB 内存预算，请缩小分析范围")
 
+type sharedBudget struct {
+	used    atomic.Int64
+	samples atomic.Int64
+	shards  int64
+}
+
 type queryMemory struct {
-	used    int64
-	samples int
+	used         int64
+	samples      int
+	shared       *sharedBudget
+	byteCredit   int64
+	sampleCredit int64
 }
 
 func (m *queryMemory) reserve(size int64) error {
-	if size < 0 || size > queryMemoryLimit-m.used {
+	if size < 0 {
+		return errQueryMemory
+	}
+	if size == 0 {
+		return nil
+	}
+	if m.shared != nil {
+		if size <= m.byteCredit {
+			m.byteCredit -= size
+			m.used += size
+			return nil
+		}
+		need := size - m.byteCredit
+		for {
+			cur := m.shared.used.Load()
+			avail := queryMemoryLimit - cur
+			if need > avail {
+				return errQueryMemory
+			}
+			want := need
+			if batch := min(int64(64<<10), avail/max(int64(1), m.shared.shards*4)); batch > want {
+				want = batch
+			}
+			if want > avail {
+				want = avail
+			}
+			if m.shared.used.CompareAndSwap(cur, cur+want) {
+				m.byteCredit += want - size
+				m.used += size
+				return nil
+			}
+		}
+	}
+	if size > queryMemoryLimit-m.used {
 		return errQueryMemory
 	}
 	m.used += size
 	return nil
+}
+
+func (m *queryMemory) admitSample(size int64) error {
+	if m.shared != nil {
+		if m.sampleCredit == 0 {
+			for {
+				cur := m.shared.samples.Load()
+				avail := int64(MaxQuantileSamples) - cur
+				if avail <= 0 {
+					return errQuantileLimit
+				}
+				take := min(int64(256), max(int64(1), avail/max(int64(1), m.shared.shards*4)))
+				if m.shared.samples.CompareAndSwap(cur, cur+take) {
+					m.sampleCredit = take
+					break
+				}
+			}
+		}
+		if err := m.reserve(size); err != nil {
+			return err
+		}
+		m.sampleCredit--
+		m.samples++
+		return nil
+	}
+	if m.samples >= MaxQuantileSamples {
+		return errQuantileLimit
+	}
+	if err := m.reserve(size); err != nil {
+		return err
+	}
+	m.samples++
+	return nil
+}
+
+func (m *queryMemory) releaseCredits() {
+	if m.shared == nil {
+		return
+	}
+	if m.byteCredit > 0 {
+		m.shared.used.Add(-m.byteCredit)
+		m.byteCredit = 0
+	}
+	if m.sampleCredit > 0 {
+		m.shared.samples.Add(-m.sampleCredit)
+		m.sampleCredit = 0
+	}
 }
 
 func groupKey(fields []string) string {
@@ -113,11 +203,229 @@ func withCompiledTransforms(ctx context.Context, rec Record, steps []compiledTra
 // metricGroup holds one accumulator per measure and per cross-tab column.
 // Querying many measures never rescans the original (possibly multi-GB) sheet.
 type metricGroup struct {
-	keys    []string
-	count   int64
-	buckets map[string][]accumulator
-	columns []string // first-seen order for reproducible bounded subtotal arithmetic
-	total   []accumulator
+	keys         []string
+	count        int64
+	singleBucket []accumulator            // fast path when len(q.Columns) == 0 (column == "")
+	buckets      map[string][]accumulator // used when len(q.Columns) > 0
+	columns      []string                 // first-seen order for reproducible bounded subtotal arithmetic
+	total        []accumulator
+	dropped      bool // true if excluded by HAVING
+}
+
+func newMetricGroup(keys []string, stateCount int, hasCol, allocTotal bool) *metricGroup {
+	g := &metricGroup{keys: keys}
+	if hasCol {
+		g.buckets = make(map[string][]accumulator)
+	}
+	if allocTotal {
+		g.total = make([]accumulator, stateCount)
+	}
+	return g
+}
+
+func (g *metricGroup) bucketFor(col string) ([]accumulator, bool) {
+	if g.buckets != nil {
+		a, ok := g.buckets[col]
+		return a, ok
+	}
+	if col == "" && g.singleBucket != nil {
+		return g.singleBucket, true
+	}
+	return nil, false
+}
+
+// groupTable indexes metricGroup instances without allocating []string slices
+// or strings.Builder keys on the hot per-row lookup path (WithinLimits caps
+// row dimensions to 3).
+type groupTable struct {
+	rowFieldCount int
+	singleGroup   *metricGroup
+	byKey1        map[string]*metricGroup
+	byKey3        map[[3]string]*metricGroup
+	byKeyN        map[string]*metricGroup
+	order         []*metricGroup
+	count         int
+}
+
+func newGroupTable(rowFieldCount int) *groupTable {
+	gt := &groupTable{rowFieldCount: rowFieldCount}
+	switch rowFieldCount {
+	case 0:
+	case 1:
+		gt.byKey1 = make(map[string]*metricGroup)
+	case 2, 3:
+		gt.byKey3 = make(map[[3]string]*metricGroup)
+	default:
+		gt.byKeyN = make(map[string]*metricGroup)
+	}
+	return gt
+}
+
+func (gt *groupTable) len() int { return gt.count }
+
+func (gt *groupTable) getOrCreate0(stateCount int, hasCol, allocTotal bool, memory *queryMemory) (*metricGroup, error) {
+	if gt.singleGroup != nil {
+		return gt.singleGroup, nil
+	}
+	if err := memory.reserve(256 + int64(stateCount)*192); err != nil {
+		return nil, err
+	}
+	if gt.count >= MaxGroupKeys {
+		return nil, fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+	}
+	g := newMetricGroup([]string{}, stateCount, hasCol, allocTotal)
+	gt.singleGroup = g
+	gt.order = append(gt.order, g)
+	gt.count = 1
+	return g, nil
+}
+
+func (gt *groupTable) getOrCreate1(k0 string, stateCount int, hasCol, allocTotal bool, memory *queryMemory) (*metricGroup, error) {
+	if g := gt.byKey1[k0]; g != nil {
+		return g, nil
+	}
+	if err := memory.reserve(int64(len(k0))*2 + 256 + int64(stateCount)*192); err != nil {
+		return nil, err
+	}
+	if gt.count >= MaxGroupKeys {
+		return nil, fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+	}
+	g := newMetricGroup([]string{k0}, stateCount, hasCol, allocTotal)
+	gt.byKey1[k0] = g
+	gt.order = append(gt.order, g)
+	gt.count++
+	return g, nil
+}
+
+func (gt *groupTable) getOrCreate2(k0, k1 string, stateCount int, hasCol, allocTotal bool, memory *queryMemory) (*metricGroup, error) {
+	k := [3]string{k0, k1}
+	if g := gt.byKey3[k]; g != nil {
+		return g, nil
+	}
+	if err := memory.reserve(int64(len(k0)+len(k1))*2 + 256 + int64(stateCount)*192); err != nil {
+		return nil, err
+	}
+	if gt.count >= MaxGroupKeys {
+		return nil, fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+	}
+	g := newMetricGroup([]string{k0, k1}, stateCount, hasCol, allocTotal)
+	gt.byKey3[k] = g
+	gt.order = append(gt.order, g)
+	gt.count++
+	return g, nil
+}
+
+func (gt *groupTable) getOrCreate3(k0, k1, k2 string, stateCount int, hasCol, allocTotal bool, memory *queryMemory) (*metricGroup, error) {
+	k := [3]string{k0, k1, k2}
+	if g := gt.byKey3[k]; g != nil {
+		return g, nil
+	}
+	if err := memory.reserve(int64(len(k0)+len(k1)+len(k2))*2 + 256 + int64(stateCount)*192); err != nil {
+		return nil, err
+	}
+	if gt.count >= MaxGroupKeys {
+		return nil, fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+	}
+	g := newMetricGroup([]string{k0, k1, k2}, stateCount, hasCol, allocTotal)
+	gt.byKey3[k] = g
+	gt.order = append(gt.order, g)
+	gt.count++
+	return g, nil
+}
+
+func (gt *groupTable) getOrCreateKeys(keys []string, stateCount int, hasCol, allocTotal bool, memory *queryMemory) (*metricGroup, error) {
+	switch gt.rowFieldCount {
+	case 0:
+		return gt.getOrCreate0(stateCount, hasCol, allocTotal, memory)
+	case 1:
+		return gt.getOrCreate1(keys[0], stateCount, hasCol, allocTotal, memory)
+	case 2:
+		return gt.getOrCreate2(keys[0], keys[1], stateCount, hasCol, allocTotal, memory)
+	case 3:
+		return gt.getOrCreate3(keys[0], keys[1], keys[2], stateCount, hasCol, allocTotal, memory)
+	default:
+		key := groupKey(keys)
+		if g := gt.byKeyN[key]; g != nil {
+			return g, nil
+		}
+		if err := memory.reserve(int64(len(key))*2 + 256 + int64(stateCount)*192); err != nil {
+			return nil, err
+		}
+		if gt.count >= MaxGroupKeys {
+			return nil, fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+		}
+		cp := append([]string(nil), keys...)
+		g := newMetricGroup(cp, stateCount, hasCol, allocTotal)
+		gt.byKeyN[key] = g
+		gt.order = append(gt.order, g)
+		gt.count++
+		return g, nil
+	}
+}
+
+func (gt *groupTable) insertExisting(g *metricGroup) error {
+	if gt.count >= MaxGroupKeys {
+		return fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+	}
+	switch gt.rowFieldCount {
+	case 0:
+		gt.singleGroup = g
+	case 1:
+		gt.byKey1[g.keys[0]] = g
+	case 2:
+		gt.byKey3[[3]string{g.keys[0], g.keys[1]}] = g
+	case 3:
+		gt.byKey3[[3]string{g.keys[0], g.keys[1], g.keys[2]}] = g
+	default:
+		gt.byKeyN[groupKey(g.keys)] = g
+	}
+	gt.order = append(gt.order, g)
+	gt.count++
+	return nil
+}
+
+func (gt *groupTable) lookup(keys []string) *metricGroup {
+	switch gt.rowFieldCount {
+	case 0:
+		return gt.singleGroup
+	case 1:
+		if len(keys) < 1 {
+			return nil
+		}
+		return gt.byKey1[keys[0]]
+	case 2:
+		if len(keys) < 2 {
+			return nil
+		}
+		return gt.byKey3[[3]string{keys[0], keys[1]}]
+	case 3:
+		if len(keys) < 3 {
+			return nil
+		}
+		return gt.byKey3[[3]string{keys[0], keys[1], keys[2]}]
+	default:
+		return gt.byKeyN[groupKey(keys)]
+	}
+}
+
+func (gt *groupTable) drop(g *metricGroup) {
+	if g == nil || g.dropped {
+		return
+	}
+	g.dropped = true
+	gt.count--
+	switch gt.rowFieldCount {
+	case 0:
+		gt.singleGroup = nil
+	case 1:
+		delete(gt.byKey1, g.keys[0])
+	case 2:
+		delete(gt.byKey3, [3]string{g.keys[0], g.keys[1]})
+	case 3:
+		delete(gt.byKey3, [3]string{g.keys[0], g.keys[1], g.keys[2]})
+	default:
+		delete(gt.byKeyN, groupKey(g.keys))
+	}
 }
 
 func Run(ctx context.Context, q Query, fields []Field, scan Scan, progress func(int64)) (Result, error) {
@@ -143,8 +451,11 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	inputs := make([]metricInput, stateCount)
 	result.Aggregation = metrics[0].Aggregate
 	result.RowFields = append([]string(nil), rowFields...)
-	if len(q.Columns) > 0 {
-		result.ColumnField = q.Columns[0]
+	hasCol := len(q.Columns) > 0
+	colField := ""
+	if hasCol {
+		colField = q.Columns[0]
+		result.ColumnField = colField
 	}
 	if len(q.Metrics) > 0 {
 		result.Metrics = append([]Metric(nil), metrics...)
@@ -158,10 +469,10 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		return result, err
 	}
 	compiledSteps := compileTransforms(q.Transforms)
-	groups := make(map[string]*metricGroup)
-	var groupOrder []string
+	groups := newGroupTable(len(rowFields))
 	grand := make([]accumulator, stateCount)
 	colTotals := make(map[string][]accumulator)
+	var singleColTotal []accumulator
 	var distinctUsed int
 	memory := &queryMemory{}
 	lastReport := time.Now()
@@ -169,6 +480,17 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	readQuery := q
 	readQuery.Rows = rowFields
 	need := required(readQuery)
+	rowFieldCount := len(rowFields)
+	var rf0, rf1, rf2 string
+	if rowFieldCount >= 1 {
+		rf0 = rowFields[0]
+	}
+	if rowFieldCount >= 2 {
+		rf1 = rowFields[1]
+	}
+	if rowFieldCount >= 3 {
+		rf2 = rowFields[2]
+	}
 	err = scan(ctx, need, func(rec Record) error {
 		scanned++
 		if progress != nil && scanned%256 == 0 && time.Since(lastReport) >= 250*time.Millisecond {
@@ -201,50 +523,85 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			return nil
 		}
 		result.Included++
-		rowKeys := make([]string, len(rowFields))
-		for i, id := range rowFields {
-			rowKeys[i] = values[id].Text
+
+		var colTotal []accumulator
+		var column string
+		colCount := 1
+		if !hasCol {
+			if singleColTotal == nil {
+				if err := memory.reserve(128); err != nil {
+					return err
+				}
+				singleColTotal = make([]accumulator, stateCount)
+			}
+			colTotal = singleColTotal
+		} else {
+			column = values[colField].Text
+			colTotal = colTotals[column]
+			if colTotal == nil {
+				if err := memory.reserve(int64(len(column)) + 128); err != nil {
+					return err
+				}
+				if len(colTotals) >= MaxColumns {
+					return fmt.Errorf("列维度的分类超过 %d 个，请增加筛选条件", MaxColumns)
+				}
+				colTotal = make([]accumulator, stateCount)
+				colTotals[column] = colTotal
+			}
+			colCount = len(colTotals)
 		}
-		column := ""
-		if len(q.Columns) > 0 {
-			column = values[q.Columns[0]].Text
+
+		var g *metricGroup
+		switch rowFieldCount {
+		case 0:
+			g, err = groups.getOrCreate0(stateCount, hasCol, true, memory)
+		case 1:
+			g, err = groups.getOrCreate1(values[rf0].Text, stateCount, hasCol, true, memory)
+		case 2:
+			g, err = groups.getOrCreate2(values[rf0].Text, values[rf1].Text, stateCount, hasCol, true, memory)
+		case 3:
+			g, err = groups.getOrCreate3(values[rf0].Text, values[rf1].Text, values[rf2].Text, stateCount, hasCol, true, memory)
+		default:
+			rowKeys := make([]string, rowFieldCount)
+			for i, id := range rowFields {
+				rowKeys[i] = values[id].Text
+			}
+			g, err = groups.getOrCreateKeys(rowKeys, stateCount, hasCol, true, memory)
 		}
-		colTotal := colTotals[column]
-		if colTotal == nil {
-			if err := memory.reserve(int64(len(column)) + 128); err != nil {
-				return err
-			}
-			if len(colTotals) >= MaxColumns {
-				return fmt.Errorf("列维度的分类超过 %d 个，请增加筛选条件", MaxColumns)
-			}
-			colTotal = make([]accumulator, stateCount)
-			colTotals[column] = colTotal
+		if err != nil {
+			return err
 		}
-		key := groupKey(rowKeys)
-		g := groups[key]
-		if g == nil {
-			if err := memory.reserve(int64(len(key))*2 + 256 + int64(stateCount)*128); err != nil {
-				return err
+
+		var bucket []accumulator
+		if !hasCol {
+			bucket = g.singleBucket
+			if bucket == nil {
+				if err := memory.reserve(int64(stateCount)*192 + 64); err != nil {
+					return err
+				}
+				if groups.len()*colCount*count > MaxCells {
+					return errors.New("透视表维度组合过大，请先筛选数据")
+				}
+				bucket = make([]accumulator, stateCount)
+				g.singleBucket = bucket
+				g.columns = []string{""}
 			}
-			if len(groups) >= MaxGroupKeys {
-				return fmt.Errorf("行维度分类超过 %d 个，请先筛选或选用低基数字段", MaxGroupKeys)
+		} else {
+			var exists bool
+			bucket, exists = g.buckets[column]
+			if !exists {
+				if err := memory.reserve(int64(stateCount)*192 + 64); err != nil {
+					return err
+				}
+				if groups.len()*colCount*count > MaxCells {
+					return errors.New("透视表维度组合过大，请先筛选数据")
+				}
+				bucket = make([]accumulator, stateCount)
+				g.buckets[column] = bucket
+				g.columns = append(g.columns, column)
 			}
-			g = &metricGroup{keys: rowKeys, buckets: make(map[string][]accumulator), total: make([]accumulator, stateCount)}
-			groups[key] = g
-			groupOrder = append(groupOrder, key)
 		}
-		bucket, exists := g.buckets[column]
-		if !exists {
-			if err := memory.reserve(int64(stateCount)*128 + 64); err != nil {
-				return err
-			}
-			if len(groups)*len(colTotals)*count > MaxCells {
-				return errors.New("透视表维度组合过大，请先筛选数据")
-			}
-			bucket = make([]accumulator, stateCount)
-			g.buckets[column] = bucket
-			g.columns = append(g.columns, column)
-		}
+
 		for i, field := range plan.fields {
 			input := inputs[i]
 			if err := bucket[i].add(input, field.needs, &distinctUsed, memory); err != nil {
@@ -253,10 +610,14 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			// Enforce the global set and byte limits on the source row that
 			// incurs them, including memberships in all three totals.
 			if field.needs.distinct && input.value.Text != "" && !input.value.MissingCache {
-				for _, total := range []*accumulator{&g.total[i], &grand[i], &colTotal[i]} {
-					if err := total.addDistinct(input.value.Text, &distinctUsed, memory); err != nil {
-						return err
-					}
+				if err := g.total[i].addDistinct(input.value.Text, &distinctUsed, memory); err != nil {
+					return err
+				}
+				if err := grand[i].addDistinct(input.value.Text, &distinctUsed, memory); err != nil {
+					return err
+				}
+				if err := colTotal[i].addDistinct(input.value.Text, &distinctUsed, memory); err != nil {
+					return err
 				}
 			}
 		}
@@ -270,13 +631,41 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		return result, err
 	}
 	result.Scanned = scanned
+	if !hasCol && singleColTotal != nil {
+		colTotals[""] = singleColTotal
+	}
+	return finalizePivot(ctx, q, rowFields, metrics, plan, having, result, groups, colTotals, grand, distinctUsed, true, memory, progress)
+}
+
+func finalizePivot(
+	ctx context.Context,
+	q Query,
+	rowFields []string,
+	metrics []Metric,
+	plan metricPlan,
+	having []preparedHaving,
+	result Result,
+	groups *groupTable,
+	colTotals map[string][]accumulator,
+	grand []accumulator,
+	distinctUsed int,
+	distinctAlreadyInTotals bool,
+	memory *queryMemory,
+	progress func(int64),
+) (Result, error) {
+	count := len(metrics)
+	stateCount := len(plan.fields)
 	// Combine counts and exact numeric states before rendering or applying Top.
-	// Distinct sets have already been admitted during the source scan.
+	// When distinctAlreadyInTotals is true (serial scan), distinct sets were
+	// already admitted during the scan; in sharded mode, totals accumulate them
+	// here during deterministic encounter-order rollup.
 	needs := make([]metricNeeds, stateCount)
 	fullNeeds := make([]metricNeeds, stateCount)
 	for i, field := range plan.fields {
 		needs[i] = field.needs
-		needs[i].distinct = false
+		if distinctAlreadyInTotals {
+			needs[i].distinct = false
+		}
 		fullNeeds[i] = field.needs
 	}
 	// Merge in encounter order. Intermediate reduced fractions near the bit
@@ -286,10 +675,14 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		colTotals = make(map[string][]accumulator)
 		grand = make([]accumulator, stateCount)
 	}
-	for _, key := range groupOrder {
-		g := groups[key]
+	var err error
+	for _, g := range groups.order {
+		if g.total == nil {
+			g.total = make([]accumulator, stateCount)
+		}
 		for _, column := range g.columns {
-			if err := mergeMetrics(ctx, g.total, g.buckets[column], needs, &distinctUsed, memory); err != nil {
+			bkt, _ := g.bucketFor(column)
+			if err := mergeMetrics(ctx, g.total, bkt, needs, &distinctUsed, memory); err != nil {
 				return Result{}, err
 			}
 		}
@@ -303,7 +696,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 				}
 			}
 			if !matchHaving(totals, having) {
-				delete(groups, key)
+				groups.drop(g)
 				continue
 			}
 			totalNeeds, used = fullNeeds, &recountDistinct
@@ -314,7 +707,8 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 				ct = make([]accumulator, stateCount)
 				colTotals[column] = ct
 			}
-			if err := mergeMetrics(ctx, ct, g.buckets[column], totalNeeds, used, memory); err != nil {
+			bkt, _ := g.bucketFor(column)
+			if err := mergeMetrics(ctx, ct, bkt, totalNeeds, used, memory); err != nil {
 				return Result{}, err
 			}
 		}
@@ -362,8 +756,11 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	default:
 		sort.Strings(result.ColumnKeys)
 	}
-	result.Rows = make([]ResultRow, 0, len(groups))
-	for _, g := range groups {
+	result.Rows = make([]ResultRow, 0, groups.len())
+	for _, g := range groups.order {
+		if g.dropped {
+			continue
+		}
 		rr := ResultRow{Keys: g.keys, Count: g.count, Values: make([]Cell, len(result.ColumnKeys)),
 			MetricValues: make([][]Cell, len(result.ColumnKeys)), MetricTotals: make([]Cell, count)}
 		for i, m := range metrics {
@@ -378,7 +775,11 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		rr.Total = rr.MetricTotals[0]
 		for j, col := range result.ColumnKeys {
 			rr.MetricValues[j] = make([]Cell, count)
-			if a, ok := g.buckets[col]; ok {
+			// A sole populated column has the same exact aggregate as its
+			// row total. Give comparisons their own independently writable cells.
+			if len(g.columns) == 1 && g.columns[0] == col {
+				copy(rr.MetricValues[j], rr.MetricTotals)
+			} else if a, ok := g.bucketFor(col); ok {
 				for i, m := range metrics {
 					rr.MetricValues[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
 					if err != nil {
@@ -424,18 +825,18 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	// Compare precomputed exact numeric totals. Never sort by the rounded
 	// display string or float64 (audit amounts can exceed 2^53).
 	labelSort := q.Sort == "label_asc" || q.Sort == "label_desc"
-	// A total cell stays at the same address while its row moves. This avoids
-	// re-encoding dimension keys for every comparison of potentially long rows.
-	var order map[*Cell]*big.Rat
+	// Equal canonical totals share one parsed number, even across many groups.
+	var order map[string]*big.Rat
 	if !labelSort {
-		order = make(map[*Cell]*big.Rat, len(result.Rows))
+		order = make(map[string]*big.Rat)
 		for _, row := range result.Rows {
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
-			cell := &row.MetricTotals[sortMetricIdx]
-			value, _ := new(big.Rat).SetString(cell.Exact)
-			order[cell] = value
+			exact := row.MetricTotals[sortMetricIdx].Exact
+			if _, seen := order[exact]; !seen {
+				order[exact], _ = new(big.Rat).SetString(exact)
+			}
 		}
 	}
 	sort.SliceStable(result.Rows, func(i, j int) bool {
@@ -450,11 +851,11 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			}
 			return cmp < 0
 		}
-		x, y := order[&a.MetricTotals[sortMetricIdx]], order[&b.MetricTotals[sortMetricIdx]]
+		x, y := order[a.MetricTotals[sortMetricIdx].Exact], order[b.MetricTotals[sortMetricIdx].Exact]
 		if (x == nil) != (y == nil) {
 			return x != nil // Missing aggregates sort last in either direction.
 		}
-		if x != nil && y != nil {
+		if x != y && x != nil && y != nil {
 			if cmp := x.Cmp(y); cmp != 0 {
 				if q.Sort == "value_asc" {
 					return cmp < 0
@@ -464,98 +865,105 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		}
 		return slices.Compare(a.Keys, b.Keys) < 0
 	})
-	var otherGroup *metricGroup
-	if q.Top > 0 && q.TopOther && len(result.Rows) > q.Top {
-		tail := result.Rows[q.Top:]
-		otherGroup = &metricGroup{
-			buckets: make(map[string][]accumulator),
-			total:   make([]accumulator, stateCount),
-		}
-		otherDistinct := 0
-		for _, tailRow := range tail {
-			if err := ctx.Err(); err != nil {
-				return Result{}, err
+	// Apply all comparisons on the complete, untruncated original groups before
+	// Top-N truncation or TopOther rollup so parent subtotals, rankings, and
+	// year-over-year lookups for kept categories never depend on Top/TopOther.
+	if err := applyComparisons(ctx, q, &result, groups, colTotals, grand, plan, &distinctUsed, memory); err != nil {
+		return Result{}, err
+	}
+	if q.Top > 0 && len(result.Rows) > q.Top {
+		if q.TopOther {
+			tail := result.Rows[q.Top:]
+			otherGroup := &metricGroup{
+				buckets: make(map[string][]accumulator),
+				total:   make([]accumulator, stateCount),
 			}
-			g := groups[groupKey(tailRow.Keys)]
-			if g == nil {
-				continue
-			}
-			otherGroup.count += g.count
-			if err := mergeMetrics(ctx, otherGroup.total, g.total, fullNeeds, &otherDistinct, memory); err != nil {
-				return Result{}, err
-			}
-			for _, col := range g.columns {
-				bucket := otherGroup.buckets[col]
-				if bucket == nil {
-					if err := memory.reserve(int64(stateCount)*128 + 64); err != nil {
+			otherDistinct := 0
+			for _, tailRow := range tail {
+				if err := ctx.Err(); err != nil {
+					return Result{}, err
+				}
+				g := groups.lookup(tailRow.Keys)
+				if g == nil {
+					continue
+				}
+				otherGroup.count += g.count
+				if err := mergeMetrics(ctx, otherGroup.total, g.total, fullNeeds, &otherDistinct, memory); err != nil {
+					return Result{}, err
+				}
+				for _, col := range g.columns {
+					bucket := otherGroup.buckets[col]
+					if bucket == nil {
+						if err := memory.reserve(int64(stateCount)*192 + 64); err != nil {
+							return Result{}, err
+						}
+						bucket = make([]accumulator, stateCount)
+						otherGroup.buckets[col] = bucket
+						otherGroup.columns = append(otherGroup.columns, col)
+					}
+					bkt, _ := g.bucketFor(col)
+					if err := mergeMetrics(ctx, bucket, bkt, fullNeeds, &otherDistinct, memory); err != nil {
 						return Result{}, err
 					}
-					bucket = make([]accumulator, stateCount)
-					otherGroup.buckets[col] = bucket
-					otherGroup.columns = append(otherGroup.columns, col)
 				}
-				if err := mergeMetrics(ctx, bucket, g.buckets[col], fullNeeds, &otherDistinct, memory); err != nil {
+			}
+			otherKeys := make([]string, len(rowFields))
+			if len(otherKeys) > 0 {
+				otherKeys[0] = "其他"
+			}
+			otherRow := ResultRow{
+				Keys:         otherKeys,
+				Count:        otherGroup.count,
+				IsOther:      true,
+				OtherCount:   len(tail),
+				Values:       make([]Cell, len(result.ColumnKeys)),
+				MetricValues: make([][]Cell, len(result.ColumnKeys)),
+				MetricTotals: make([]Cell, count),
+			}
+			for i, m := range metrics {
+				otherRow.MetricTotals[i], err = plan.evalMetric(ctx, i, m, otherGroup.total, q.Precision)
+				if err != nil {
 					return Result{}, err
 				}
 			}
-		}
-		otherKeys := make([]string, len(rowFields))
-		if len(otherKeys) > 0 {
-			otherKeys[0] = "其他"
-		}
-		otherRow := ResultRow{
-			Keys:         otherKeys,
-			Count:        otherGroup.count,
-			IsOther:      true,
-			OtherCount:   len(tail),
-			Values:       make([]Cell, len(result.ColumnKeys)),
-			MetricValues: make([][]Cell, len(result.ColumnKeys)),
-			MetricTotals: make([]Cell, count),
-		}
-		for i, m := range metrics {
-			otherRow.MetricTotals[i], err = plan.evalMetric(ctx, i, m, otherGroup.total, q.Precision)
-			if err != nil {
+			if err := memory.reserve(cellTextBytes(otherRow.MetricTotals)); err != nil {
 				return Result{}, err
 			}
-		}
-		if err := memory.reserve(cellTextBytes(otherRow.MetricTotals)); err != nil {
-			return Result{}, err
-		}
-		otherRow.Total = otherRow.MetricTotals[0]
-		for j, col := range result.ColumnKeys {
-			otherRow.MetricValues[j] = make([]Cell, count)
-			if a, ok := otherGroup.buckets[col]; ok {
-				for i, m := range metrics {
-					otherRow.MetricValues[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
-					if err != nil {
-						return Result{}, err
+			otherRow.Total = otherRow.MetricTotals[0]
+			for j, col := range result.ColumnKeys {
+				otherRow.MetricValues[j] = make([]Cell, count)
+				if a, ok := otherGroup.bucketFor(col); ok {
+					for i, m := range metrics {
+						otherRow.MetricValues[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
+						if err != nil {
+							return Result{}, err
+						}
 					}
 				}
+				if err := memory.reserve(cellTextBytes(otherRow.MetricValues[j])); err != nil {
+					return Result{}, err
+				}
+				otherRow.Values[j] = otherRow.MetricValues[j][0]
 			}
-			if err := memory.reserve(cellTextBytes(otherRow.MetricValues[j])); err != nil {
+			if err := applyOtherRowComparisons(ctx, q, &result, &otherRow, otherGroup, plan, &distinctUsed, memory); err != nil {
 				return Result{}, err
 			}
-			otherRow.Values[j] = otherRow.MetricValues[j][0]
+			rolled := make([]ResultRow, q.Top+1)
+			copy(rolled, result.Rows[:q.Top])
+			rolled[q.Top] = otherRow
+			clear(result.Rows[q.Top:])
+			result.Rows = rolled
+		} else {
+			clear(result.Rows[q.Top:])
+			result.Rows = result.Rows[:q.Top:q.Top]
+			result.Truncated = true
 		}
-		rolled := make([]ResultRow, q.Top+1)
-		copy(rolled, result.Rows[:q.Top])
-		rolled[q.Top] = otherRow
-		clear(result.Rows[q.Top:])
-		result.Rows = rolled
-	}
-	if err := applyComparisons(ctx, q, &result, groups, otherGroup, colTotals, grand, plan, &distinctUsed, memory); err != nil {
-		return Result{}, err
-	}
-	if q.Top > 0 && !q.TopOther && len(result.Rows) > q.Top {
-		clear(result.Rows[q.Top:])
-		result.Rows = result.Rows[:q.Top:q.Top]
-		result.Truncated = true
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	if progress != nil {
-		progress(scanned)
+		progress(result.Scanned)
 	}
 	return result, nil
 }

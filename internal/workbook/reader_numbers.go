@@ -80,14 +80,21 @@ func (w *Workbook) visitSourceReferences(ctx context.Context, idx *SheetIndex, r
 	}
 	var selected map[int]struct{}
 	if len(options.Columns) > 0 {
-		selected = make(map[int]struct{}, len(options.Columns))
 		previous := 0
 		for _, c := range options.Columns {
 			if c <= previous || c < first || c > last {
 				return errors.New("稀疏源列必须按升序且不重复")
 			}
-			selected[c] = struct{}{}
 			previous = c
+		}
+		var cf columnFilter
+		cf.initFromSlice(options.Columns)
+		options.colFilter = &cf
+		if options.ConditionalFormats || (w.source != nil && w.source.ods != nil) {
+			selected = make(map[int]struct{}, len(options.Columns))
+			for _, c := range options.Columns {
+				selected[c] = struct{}{}
+			}
 		}
 	}
 	f, err := os.Open(idx.XMLPath)
@@ -104,6 +111,7 @@ func (w *Workbook) visitSourceReferences(ctx context.Context, idx *SheetIndex, r
 		options = prepareRichRead(options)
 	}
 	stream := indexedStream{f: f, idx: idx}
+	defer stream.release()
 
 	for ref := range refs {
 		if err := ctx.Err(); err != nil {

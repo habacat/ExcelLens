@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"html"
 	"io/fs"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,9 +120,21 @@ var indexFormatConfig = sync.OnceValues(func() (string, error) {
 	return string(config), err
 })
 
+const cssBundleName = "app-bundle.css"
+
+var indexStylesheetLinkRe = regexp.MustCompile(`<link rel="stylesheet" href="/assets/([^"/\\]+\.css)">`)
+
+type embeddedAssetCatalog struct {
+	tags        map[string]string
+	urls        *strings.Replacer
+	bundleCSS   []byte
+	bundleETag  string
+	bundleBlock string
+}
+
 // The index names the exact bytes it uses. Unversioned URLs (including CSS
 // image references and local clients) revalidate on each use.
-var assetCatalog = sync.OnceValues(func() (map[string]string, *strings.Replacer) {
+var assetCatalog = sync.OnceValue(func() embeddedAssetCatalog {
 	tags := make(map[string]string)
 	var urls []string
 	register := func(dir string, allowed ...string) {
@@ -154,7 +168,55 @@ var assetCatalog = sync.OnceValues(func() (map[string]string, *strings.Replacer)
 	}
 	register("web", ".css", ".svg")
 	register("web/dist", ".js")
-	return tags, strings.NewReplacer(urls...)
+
+	var bundleCSS []byte
+	var bundleETag string
+	var bundleBlock string
+	if indexRaw, err := Files.ReadFile("web/index.html"); err == nil {
+		if head, _, found := strings.Cut(string(indexRaw), "</head>"); found {
+			matches := indexStylesheetLinkRe.FindAllStringSubmatchIndex(head, -1)
+			contiguous := len(matches) > 0
+			for i := 1; i < len(matches); i++ {
+				if strings.TrimSpace(head[matches[i-1][1]:matches[i][0]]) != "" {
+					contiguous = false
+					break
+				}
+			}
+			if contiguous {
+				var buf bytes.Buffer
+				ok := true
+				for _, m := range matches {
+					data, readErr := Files.ReadFile("web/" + head[m[2]:m[3]])
+					if readErr != nil {
+						ok = false
+						break
+					}
+					if buf.Len() > 0 && buf.Bytes()[buf.Len()-1] != '\n' {
+						buf.WriteByte('\n')
+					}
+					buf.Write(data)
+				}
+				if ok && buf.Len() > 0 {
+					bundleCSS = buf.Bytes()
+					digest := sha256.Sum256(bundleCSS)
+					hash := hex.EncodeToString(digest[:])
+					bundleETag = `"` + hash + `"`
+					tags[cssBundleName] = bundleETag
+					url := "/assets/" + cssBundleName
+					urls = append(urls, url+`"`, url+"?v="+hash+`"`)
+					bundleBlock = head[matches[0][0]:matches[len(matches)-1][1]]
+				}
+			}
+		}
+	}
+
+	return embeddedAssetCatalog{
+		tags:        tags,
+		urls:        strings.NewReplacer(urls...),
+		bundleCSS:   bundleCSS,
+		bundleETag:  bundleETag,
+		bundleBlock: bundleBlock,
+	}
 })
 
 // Asset names come from embedded production files rather than a second manual
@@ -169,6 +231,13 @@ func ReadAsset(name string) ([]byte, string, error) {
 func ReadAssetWithETag(name string) ([]byte, string, string, error) {
 	if name == "" || strings.ContainsAny(name, "/\\") {
 		return nil, "", "", fs.ErrNotExist
+	}
+	if name == cssBundleName {
+		cat := assetCatalog()
+		if len(cat.bundleCSS) == 0 {
+			return nil, "", "", fs.ErrNotExist
+		}
+		return bytes.Clone(cat.bundleCSS), "text/css; charset=utf-8", cat.bundleETag, nil
 	}
 	var contentType string
 	var filePath string
@@ -189,6 +258,6 @@ func ReadAssetWithETag(name string) ([]byte, string, string, error) {
 	if err != nil {
 		return nil, "", "", err
 	}
-	tags, _ := assetCatalog()
-	return data, contentType, tags[name], nil
+	cat := assetCatalog()
+	return data, contentType, cat.tags[name], nil
 }

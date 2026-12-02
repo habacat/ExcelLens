@@ -244,3 +244,391 @@ func cacheCell(v *cachedColumn, row int) (CellData, bool) {
 	}
 	return cell, true
 }
+
+// writeColumnCacheBytes records a cell directly from borrowed record bytes
+// (such as ELNROW03 dense text rows or general-format XLSX cells) without
+// allocating a string when the value is already present in the column dictionary.
+func writeColumnCacheBytes(cache *cachedColumn, row int, raw []byte, kind byte) *cachedColumn {
+	if cache == nil {
+		return nil
+	}
+	if len(raw) == 0 {
+		if cache.codes != nil {
+			cache.codes[row] = 0
+		} else {
+			cache.values[row] = ""
+		}
+		cache.kind[row] = kind
+		return cache
+	}
+	if cache.codes != nil {
+		code, ok := cache.lookup[string(raw)]
+		if !ok {
+			if cache.bytes+int64(len(raw))+80 > columnCachePerColumnLimit {
+				return nil
+			}
+			value := string(raw)
+			code = uint32(len(cache.dictionary))
+			cache.lookup[value] = code
+			cache.dictionary = append(cache.dictionary, value)
+			cache.bytes += int64(len(value)) + 80
+			cache.lookupBytes += 64
+		}
+		cache.codes[row] = code
+		if len(cache.dictionary) > 4096 {
+			flatBytes := int64(len(cache.kind))*17 + cache.rawBytes
+			for _, text := range cache.dictionary {
+				flatBytes += int64(len(text))
+			}
+			if flatBytes > columnCachePerColumnLimit {
+				return nil
+			}
+			cache.values = make([]string, len(cache.kind))
+			cache.bytes = flatBytes
+			for i := 0; i <= row; i++ {
+				cache.values[i] = cache.dictionary[cache.codes[i]]
+			}
+			cache.codes = nil
+			cache.dictionary = nil
+			cache.lookup = nil
+			cache.lookupBytes = 0
+		}
+	} else {
+		if cache.bytes+int64(len(raw)) > columnCachePerColumnLimit {
+			return nil
+		}
+		cache.bytes += int64(len(raw))
+		cache.values[row] = string(raw)
+	}
+	cache.kind[row] = kind
+	if cache.bytes > columnCachePerColumnLimit {
+		return nil
+	}
+	return cache
+}
+
+// chunkColumnDict accumulates a bounded low-cardinality dictionary for one
+// contiguous row range during a parallel filter scan. High-cardinality columns
+// (> 4096 distinct keys) abort locally without allocating flat string slices.
+type chunkColumnDict struct {
+	start      int
+	codes      []uint32
+	kind       []byte
+	dictionary []string
+	lookup     map[string]uint32
+	raw        map[int]string
+	rawBytes   int64
+	dictBytes  int64
+	aborted    bool
+	// Optional worker-local fast tables (cleared before publishing).
+	sstCache  []uint32             // sstID -> localCode+1 for O(1) SST caching
+	textRules []compiledFilterRule // rules targeting this column (text-mode eval)
+	codePass  []uint8              // per-local-code combined pass (1) / fail (0) for text cells
+	fastCache [64]uint32           // direct-mapped hash(raw) -> localCode (0 = empty slot)
+}
+
+func newChunkColumnDict(start, end int, textRules []compiledFilterRule, target *cachedColumn) *chunkColumnDict {
+	d := &chunkColumnDict{
+		start:      start,
+		codes:      target.codes[start:end:end],
+		kind:       target.kind[start:end:end],
+		dictionary: []string{""},
+		lookup:     map[string]uint32{"": 0},
+	}
+	if len(textRules) > 0 {
+		d.textRules = textRules
+		pass0 := uint8(1)
+		for _, rule := range textRules {
+			if !matchCompiledFilterBytes(nil, true, false, rule) {
+				pass0 = 0
+				break
+			}
+		}
+		d.codePass = []uint8{pass0}
+	}
+	return d
+}
+
+func (d *chunkColumnDict) finishWorkerScratch() {
+	if d == nil {
+		return
+	}
+	d.lookup = nil
+	d.sstCache = nil
+	d.textRules = nil
+	d.codePass = nil
+}
+
+func (d *chunkColumnDict) abort() {
+	d.aborted = true
+	d.codes = nil
+	d.kind = nil
+	d.dictionary = nil
+	d.lookup = nil
+	d.raw = nil
+	d.sstCache = nil
+	d.textRules = nil
+	d.codePass = nil
+	d.fastCache = [64]uint32{}
+}
+
+func (d *chunkColumnDict) evalTextRulesBytes(raw []byte) uint8 {
+	for _, rule := range d.textRules {
+		if !matchCompiledFilterBytes(raw, true, true, rule) {
+			return 0
+		}
+	}
+	return 1
+}
+
+func (d *chunkColumnDict) evalTextRulesStr(val string) uint8 {
+	cell := CellData{Display: val, Raw: val, Type: "s"}
+	for _, rule := range d.textRules {
+		if !matchCompiledFilter(cell, true, rule) {
+			return 0
+		}
+	}
+	return 1
+}
+
+func (d *chunkColumnDict) writeRawBytes(pos int, raw []byte, kind byte) {
+	if d == nil || d.aborted {
+		return
+	}
+	rel := pos - d.start
+	if len(raw) == 0 {
+		d.codes[rel] = 0
+		d.kind[rel] = kind
+		return
+	}
+	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 63
+	code := d.fastCache[h]
+	if code == 0 || int(code) >= len(d.dictionary) || len(d.dictionary[code]) != len(raw) || d.dictionary[code] != string(raw) {
+		var ok bool
+		code, ok = d.lookup[string(raw)]
+		if !ok {
+			if len(d.dictionary) >= 4096 || d.dictBytes+int64(len(raw))+80 > columnCachePerColumnLimit/4 {
+				d.abort()
+				return
+			}
+			val := string(raw)
+			code = uint32(len(d.dictionary))
+			d.lookup[val] = code
+			d.dictionary = append(d.dictionary, val)
+			d.dictBytes += int64(len(val)) + 80
+			if len(d.textRules) > 0 {
+				d.codePass = append(d.codePass, d.evalTextRulesBytes(raw))
+			}
+		}
+		d.fastCache[h] = code
+	}
+	d.codes[rel] = code
+	d.kind[rel] = kind
+}
+
+// writeTextBytesAndMatch records a text cell into the chunk dictionary and
+// returns the cached combined pass/fail for all text rules on this column.
+// Each unique string is evaluated at most once per chunk.
+// Kept small so the direct-mapped cache-hit fast path inlines into hot scans.
+func (d *chunkColumnDict) writeTextBytesAndMatch(pos int, raw []byte, exists bool) (matched, decided bool) {
+	if d == nil || d.aborted {
+		return false, false
+	}
+	if !exists || len(raw) == 0 {
+		if exists {
+			rel := pos - d.start
+			d.codes[rel] = 0
+			d.kind[rel] = 2
+		}
+		if len(d.codePass) > 0 {
+			return d.codePass[0] != 0, true
+		}
+		return false, false
+	}
+	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 63
+	code := d.fastCache[h]
+	if code != 0 && int(code) < len(d.dictionary) && d.dictionary[code] == string(raw) {
+		rel := pos - d.start
+		d.codes[rel] = code
+		d.kind[rel] = 2
+		if len(d.codePass) > 0 {
+			return d.codePass[code] != 0, true
+		}
+		return false, false
+	}
+	return d.writeTextBytesAndMatchSlow(pos, raw, h)
+}
+
+func (d *chunkColumnDict) writeTextBytesAndMatchSlow(pos int, raw []byte, h uint32) (matched, decided bool) {
+	code, ok := d.lookup[string(raw)]
+	if !ok {
+		if len(d.dictionary) >= 4096 || d.dictBytes+int64(len(raw))+80 > columnCachePerColumnLimit/4 {
+			d.abort()
+			return false, false
+		}
+		val := string(raw)
+		code = uint32(len(d.dictionary))
+		d.lookup[val] = code
+		d.dictionary = append(d.dictionary, val)
+		d.dictBytes += int64(len(val)) + 80
+		if len(d.textRules) > 0 {
+			d.codePass = append(d.codePass, d.evalTextRulesBytes(raw))
+		}
+	}
+	d.fastCache[h] = code
+	rel := pos - d.start
+	d.codes[rel] = code
+	d.kind[rel] = 2
+	if len(d.codePass) > 0 {
+		return d.codePass[code] != 0, true
+	}
+	return false, false
+}
+
+// writeSSTCell records an XLSX shared-string cell using an O(1) local SST-ID
+// table when sstID < 4096, avoiding per-row string map hashing.
+func (d *chunkColumnDict) writeSSTCell(pos, sstID int, value string) {
+	if d == nil || d.aborted {
+		return
+	}
+	rel := pos - d.start
+	if sstID >= 0 && sstID < 4096 {
+		if sstID < len(d.sstCache) {
+			if c := d.sstCache[sstID]; c != 0 {
+				d.codes[rel] = c - 1
+				d.kind[rel] = 2
+				return
+			}
+		} else {
+			newLen := max(64, sstID+1)
+			if newLen < len(d.sstCache)*2 {
+				newLen = min(4096, len(d.sstCache)*2)
+			}
+			grown := make([]uint32, newLen)
+			copy(grown, d.sstCache)
+			d.sstCache = grown
+		}
+	}
+	code, ok := d.lookup[value]
+	if !ok {
+		if len(d.dictionary) >= 4096 || d.dictBytes+int64(len(value))+80 > columnCachePerColumnLimit/4 {
+			d.abort()
+			return
+		}
+		code = uint32(len(d.dictionary))
+		d.lookup[value] = code
+		d.dictionary = append(d.dictionary, value)
+		d.dictBytes += int64(len(value)) + 80
+		if len(d.textRules) > 0 {
+			d.codePass = append(d.codePass, d.evalTextRulesStr(value))
+		}
+	}
+	if sstID >= 0 && sstID < len(d.sstCache) {
+		d.sstCache[sstID] = code + 1
+	}
+	d.codes[rel] = code
+	d.kind[rel] = 2
+}
+
+func (d *chunkColumnDict) writeCell(pos int, cell CellData, exists bool) {
+	if d == nil || d.aborted || !exists {
+		return
+	}
+	value := filterValue(cell)
+	code, ok := d.lookup[value]
+	if !ok {
+		if len(d.dictionary) >= 4096 || d.dictBytes+int64(len(value))+80 > columnCachePerColumnLimit/4 {
+			d.abort()
+			return
+		}
+		code = uint32(len(d.dictionary))
+		d.lookup[value] = code
+		d.dictionary = append(d.dictionary, value)
+		d.dictBytes += int64(len(value)) + 80
+		if len(d.textRules) > 0 {
+			d.codePass = append(d.codePass, d.evalTextRulesStr(value))
+		}
+	}
+	rel := pos - d.start
+	d.codes[rel] = code
+	if isTextCell(cell) {
+		d.kind[rel] = 2
+	} else if cell.Type == "" || cell.Type == "n" {
+		d.kind[rel] = 3
+		if cell.Raw != "" && cell.Raw != value {
+			if len(d.raw) >= 4096 || d.rawBytes+int64(len(cell.Raw))+64 > columnCachePerColumnLimit/4 {
+				d.abort()
+				return
+			}
+			if d.raw == nil {
+				d.raw = make(map[int]string)
+			}
+			d.raw[pos] = cell.Raw
+			d.rawBytes += int64(len(cell.Raw)) + 64
+		}
+	} else {
+		d.kind[rel] = 1
+	}
+}
+
+func mergeChunkColumnDicts(out *cachedColumn, chunks []*chunkColumnDict) *cachedColumn {
+	for _, ch := range chunks {
+		if ch == nil || ch.aborted {
+			return nil
+		}
+	}
+	lookup := map[string]uint32{"": 0}
+	var remap []uint32
+	for _, ch := range chunks {
+		if cap(remap) < len(ch.dictionary) {
+			remap = make([]uint32, len(ch.dictionary))
+		} else {
+			remap = remap[:len(ch.dictionary)]
+		}
+		remap[0] = 0
+		identity := true
+		for localCode := 1; localCode < len(ch.dictionary); localCode++ {
+			val := ch.dictionary[localCode]
+			globalCode, ok := lookup[val]
+			if !ok {
+				if len(out.dictionary) >= 4096 || out.bytes+int64(len(val))+16 > columnCachePerColumnLimit {
+					return nil
+				}
+				globalCode = uint32(len(out.dictionary))
+				lookup[val] = globalCode
+				out.dictionary = append(out.dictionary, val)
+				out.bytes += int64(len(val)) + 16
+			}
+			remap[localCode] = globalCode
+			if uint32(localCode) != globalCode {
+				identity = false
+			}
+		}
+		if !identity {
+			for i, code := range ch.codes {
+				ch.codes[i] = remap[code]
+			}
+		}
+		for pos, raw := range ch.raw {
+			additional := int64(len(raw)) + 64
+			if out.raw == nil {
+				additional += 64
+			}
+			if out.bytes+additional > columnCachePerColumnLimit {
+				return nil
+			}
+			if out.raw == nil {
+				out.raw = make(map[int]string, len(ch.raw))
+				out.bytes += 64
+				out.rawBytes += 64
+			}
+			out.raw[pos] = raw
+			out.bytes += int64(len(raw)) + 64
+			out.rawBytes += int64(len(raw)) + 64
+		}
+	}
+	if out.bytes > columnCachePerColumnLimit {
+		return nil
+	}
+	return out
+}

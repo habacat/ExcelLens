@@ -305,28 +305,44 @@ func (w *Workbook) resolveHyperlink(raw rawHyperlink, relationships map[string]r
 }
 
 func (w *Workbook) SheetHyperlinks(meta SheetMeta) (*SheetHyperlinkIndex, error) {
-	w.linkMu.Lock()
-	defer w.linkMu.Unlock()
+	w.linkMu.RLock()
 	if item, ok := w.linkCache[meta.Path]; ok {
+		w.linkMu.RUnlock()
 		return item, nil
 	}
+	w.linkMu.RUnlock()
+
+	publish := func(result *SheetHyperlinkIndex) *SheetHyperlinkIndex {
+		w.linkMu.Lock()
+		if existing, ok := w.linkCache[meta.Path]; ok {
+			w.linkMu.Unlock()
+			return existing
+		}
+		w.storeHyperlinks(meta.Path, result)
+		w.linkMu.Unlock()
+		return result
+	}
+
 	if w.Format == "xlsb" {
 		result, err := w.xlsbHyperlinks(context.Background(), meta)
-		if err == nil {
-			w.storeHyperlinks(meta.Path, result)
+		if err != nil {
+			return nil, err
 		}
-		return result, err
+		return publish(result), nil
 	}
 	idx := w.GetCachedIndex(meta.Path)
 	if idx == nil {
 		return nil, errors.New("sheet index is not available")
+	}
+	offset := idx.HyperlinkStart
+	if offset == -1 {
+		return publish(&SheetHyperlinkIndex{}), nil
 	}
 	f, err := os.Open(idx.XMLPath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	offset := idx.HyperlinkStart
 	if offset == 0 || offset == -2 {
 		// Backward compatibility with previously built XLIDX007 indexes.
 		offset, err = findHyperlinkElement(f)
@@ -336,8 +352,7 @@ func (w *Workbook) SheetHyperlinks(meta SheetMeta) (*SheetHyperlinkIndex, error)
 	}
 	result := &SheetHyperlinkIndex{single: make(map[int]map[int]CellHyperlink)}
 	if offset < 0 {
-		w.storeHyperlinks(meta.Path, result)
-		return result, nil
+		return publish(result), nil
 	}
 	items, err := parseHyperlinkElement(f, offset)
 	if err != nil {
@@ -380,8 +395,7 @@ func (w *Workbook) SheetHyperlinks(meta SheetMeta) (*SheetHyperlinkIndex, error)
 		} // Untrusted/unsupported targets must never execute.
 		result.add(r1, r2, c1, c2, link)
 	}
-	w.storeHyperlinks(meta.Path, result)
-	return result, nil
+	return publish(result), nil
 }
 
 func (index *SheetHyperlinkIndex) add(r1, r2, c1, c2 int, link CellHyperlink) {
@@ -470,6 +484,19 @@ func (w *Workbook) DecorateHyperlinks(meta SheetMeta, rows []RowData, columns []
 		return err
 	}
 	if index == nil || len(rows) == 0 {
+		return nil
+	}
+	if len(index.single) == 0 && len(index.ranges) == 0 {
+		for ri := range rows {
+			cells := rows[ri].Cells
+			for ci := range cells {
+				if cells[ci].HasFormula {
+					if link, ok := w.linkFromCellFormula(cells[ci], meta.Name); ok {
+						cells[ci].Hyperlink = &link
+					}
+				}
+			}
+		}
 		return nil
 	}
 	if len(columns) == 0 {

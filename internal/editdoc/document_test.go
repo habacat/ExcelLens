@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"excellens/internal/checkpoint"
@@ -207,5 +208,35 @@ func TestCalculatedColumnRestoresTemplateEvenWhenEveryMemberIsAnException(t *tes
 		if (d.ColumnFormula(anchor, "=A2") == "") != (action == "redo") {
 			t.Fatal(action, d.ColumnFormulas())
 		}
+	}
+}
+
+func TestValidDecimalMatchesGrammarAndZeroAlloc(t *testing.T) {
+	re := regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$`)
+	cases := []string{
+		"", "+", "-", ".", "+.", "-.", "e", "E", "e1", "1e", "1E+", "1e-", ".e1", "+.e1",
+		"0", "+0", "-0", "00", "123", "+123", "-123", "123.", "0.", ".0", ".5", "+.5", "-.5",
+		"123.456", "+123.456", "-123.456", "1e0", "1E0", "1e+0", "1E-0", "1.e5", ".5e-10",
+		"9007199254740993.25", "1.23E+45", "-0.0001e-99",
+		"1..2", "1.2.3", "1e2e3", "1e2.3", "++1", "--1", "+-1", " 1", "1 ", "1\n", "\n1", "1\r",
+		"NaN", "Inf", "+Inf", "0x10", "1_000", "1,000", "１23", "123a", "a123", "1e+1a",
+	}
+	for _, s := range cases {
+		want := re.MatchString(s)
+		if got := validDecimal(s); got != want {
+			t.Fatalf("validDecimal(%q) = %v, want %v", s, got, want)
+		}
+		v := Value{Kind: "number", Raw: s, Style: "12"}
+		if got := v.Valid(); got != want {
+			t.Fatalf("Value{number, %q}.Valid() = %v, want %v", s, got, want)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		v := Value{Kind: "number", Raw: "-12345.6789E+12", Style: "42"}
+		if !v.Valid() {
+			t.Fatal("expected valid")
+		}
+	}); allocs != 0 {
+		t.Fatalf("Value.Valid() allocated %.1f times, want 0", allocs)
 	}
 }
