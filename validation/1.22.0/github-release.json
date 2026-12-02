@@ -1,0 +1,110 @@
+{
+  "version": "1.22.0",
+  "result": "PASS",
+  "tag": "v1.22.0",
+  "sourceCommit": "2d12ba3e915a60aaecf7eaa944a88d81e327b8fc",
+  "releaseId": 465640864,
+  "releaseURL": "https://github.com/habacat/ExcelLens/releases/tag/v1.22.0",
+  "publishedAtUTC": "2026-12-02T00:33:28Z",
+  "publicDownloadVerification": {
+    "anonymous": true,
+    "assetMetadataMatches": true,
+    "checksumsMatch": true,
+    "assets": [
+      {
+        "name": "ExcelLens_1.22.0_Performance.json",
+        "bytes": 63339,
+        "sha256": "cf78b579f0656110ddb654a6940f8363ae93e79f61e2497bb4055294b7a7830d"
+      },
+      {
+        "name": "ExcelLens_1.22.0_SHA256SUMS.txt",
+        "bytes": 303,
+        "sha256": "650b65c48c55212f6f0574dcd2098029f4e8b8168d5a5f25511d3fcdeea66f35"
+      },
+      {
+        "name": "ExcelLens_1.22.0_Source_Full.zip",
+        "bytes": 16343943,
+        "sha256": "bf95e51e6427d308a027d8381b17c63c4024a1aae72f150e3fb83ca2e172f873"
+      },
+      {
+        "name": "ExcelLens_1.22.0_Windows_x64_Full.zip",
+        "bytes": 12463200,
+        "sha256": "3304cec9fe69549e2a7a7bb6ccec23bc5e5deacd5c66e4593e1a151154f187ba"
+      }
+    ]
+  },
+  "windows": {
+    "version": "1.22.0",
+    "result": "PASS",
+    "packagedFilesVerified": 122,
+    "exeBytes": 12043264,
+    "exeSHA256": "a1613c6b4b8a7731a98d0a9deffb3c433ed723bb529bf48978378825c575f5c4",
+    "zipSHA256": "3304cec9fe69549e2a7a7bb6ccec23bc5e5deacd5c66e4593e1a151154f187ba",
+    "checks": [
+      "ZIP CRC",
+      "every file equals the release directory",
+      "EXE SHA-256 and PE header",
+      "version"
+    ]
+  },
+  "source": {
+    "version": "1.22.0",
+    "result": "PASS",
+    "commit": "2d12ba3e915a60aaecf7eaa944a88d81e327b8fc",
+    "filesVerified": 3810,
+    "zipSHA256": "bf95e51e6427d308a027d8381b17c63c4024a1aae72f150e3fb83ca2e172f873",
+    "checks": [
+      "ZIP CRC",
+      "exact Git file set",
+      "every Git blob",
+      "private fixtures excluded"
+    ]
+  },
+  "independentOfflineRebuild": {
+    "result": "PASS",
+    "input": "ExcelLens_1.22.0_Source_Full.zip",
+    "freshGoBuildCache": true,
+    "emptyModuleCache": true,
+    "CGO_ENABLED": 0,
+    "GOPROXY": "off",
+    "frontendDependenciesInstalled": false,
+    "upxTest": "PASS",
+    "manifest": "PASS",
+    "bytes": 12043264,
+    "sha256": "a1613c6b4b8a7731a98d0a9deffb3c433ed723bb529bf48978378825c575f5c4",
+    "matchesDeliveredExecutable": true
+  },
+  "releaseMatrix": {
+    "result": "PASS",
+    "sixReadingCases": true,
+    "sourceDigestsVerified": true,
+    "checkoutHead": "2d12ba3e915a60aaecf7eaa944a88d81e327b8fc",
+    "modifiedBuildInputs": false
+  },
+  "codeCI": [
+    {
+      "id": 46778037913,
+      "ref": "main",
+      "commit": "2d12ba3e915a60aaecf7eaa944a88d81e327b8fc",
+      "conclusion": "success",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/46778037913",
+      "jobs": [
+        "check (ubuntu-latest)",
+        "check (windows-latest)"
+      ]
+    },
+    {
+      "id": 46778038064,
+      "ref": "v1.22.0",
+      "commit": "2d12ba3e915a60aaecf7eaa944a88d81e327b8fc",
+      "conclusion": "success",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/46778038064",
+      "jobs": [
+        "check (windows-latest)",
+        "check (ubuntu-latest)"
+      ]
+    }
+  ],
+  "manualDesktop": "not run",
+  "nativeOfficeWPS": "not run"
+}
