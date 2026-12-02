@@ -206,6 +206,9 @@ func mergeMetrics(ctx context.Context, target, source []accumulator, needs []met
 		if need.max && b.max != nil && (a.max == nil || b.max.Cmp(a.max) > 0) {
 			a.max = new(big.Rat).Set(b.max)
 		}
+		if err := a.checkStorage(memory); err != nil {
+			return err
+		}
 		if need.samples && len(b.samples) > 0 {
 			if memory != nil {
 				if err := memory.reserve(int64(len(b.samples)) * 8); err != nil {
@@ -275,6 +278,9 @@ func comparedCell(base Cell, numerator Cell, denominator *Cell, metric Metric, p
 			}
 		}
 		if value.Status == "" {
+			if err := checkRational(n); err != nil {
+				return Cell{}, err
+			}
 			value.Exact = decimalExact(n)
 			if value.Percent {
 				value.Display = decimalDisplay(new(big.Rat).Mul(n, big.NewRat(100, 1)), precision) + "%"
@@ -422,7 +428,10 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 					denominator = &result.MetricColumnTotals[j][m]
 				case "percent_parent":
 					if len(result.RowFields) >= 2 && parentColAcc[pKey] != nil {
-						pCell := plan.evalMetric(m, metric, parentColAcc[pKey][key], q.Precision)
+						pCell, err := plan.evalMetric(ctx, m, metric, parentColAcc[pKey][key], q.Precision)
+						if err != nil {
+							return err
+						}
 						denominator = &pCell
 					} else {
 						denominator = &result.MetricColumnTotals[j][m]
@@ -433,7 +442,11 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 					if metric.ComparisonAxis == "columns" {
 						accs, denominator = across, &row.MetricTotals[m]
 					}
-					numerator = plan.evalMetric(m, metric, accs, q.Precision)
+					var err error
+					numerator, err = plan.evalMetric(ctx, m, metric, accs, q.Precision)
+					if err != nil {
+						return err
+					}
 					if metric.Comparison == "running_total" {
 						denominator = nil
 					}
@@ -455,11 +468,18 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			if metric.Comparison == "percent_row" || running(metric) && metric.ComparisonAxis == "columns" {
 				denominator = &row.MetricTotals[m]
 			} else if metric.Comparison == "percent_parent" && len(result.RowFields) >= 2 && parentTotalAcc[pKey] != nil {
-				pCell := plan.evalMetric(m, metric, parentTotalAcc[pKey], q.Precision)
+				pCell, err := plan.evalMetric(ctx, m, metric, parentTotalAcc[pKey], q.Precision)
+				if err != nil {
+					return err
+				}
 				denominator = &pCell
 			}
 			if running(metric) && metric.ComparisonAxis != "columns" {
-				numerator = plan.evalMetric(m, metric, prefix, q.Precision)
+				var err error
+				numerator, err = plan.evalMetric(ctx, m, metric, prefix, q.Precision)
+				if err != nil {
+					return err
+				}
 			}
 			if metric.Comparison == "running_total" {
 				denominator = nil
@@ -487,7 +507,11 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				denominator = &result.MetricColumnTotals[j][m]
 			}
 			if running(metric) && metric.ComparisonAxis == "columns" {
-				numerator = plan.evalMetric(m, metric, across, q.Precision)
+				var err error
+				numerator, err = plan.evalMetric(ctx, m, metric, across, q.Precision)
+				if err != nil {
+					return err
+				}
 			}
 			if metric.Comparison == "running_total" {
 				denominator = nil
@@ -504,7 +528,10 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 		if metric.Comparison == "" || isSeriesComparison(metric.Comparison) {
 			continue
 		}
-		numerator := plan.evalMetric(m, metric, grand, q.Precision)
+		numerator, err := plan.evalMetric(ctx, m, metric, grand, q.Precision)
+		if err != nil {
+			return err
+		}
 		denominator := &result.MetricGrand[m]
 		if metric.Comparison == "running_total" {
 			denominator = nil
@@ -537,7 +564,7 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				for j := range result.ColumnKeys {
 					series[j] = &result.Rows[r].MetricValues[j][m]
 				}
-				if err := applySeriesComparison(series, colKeySlices, metric, q.Precision, memory); err != nil {
+				if err := applySeriesComparison(ctx, series, colKeySlices, metric, q.Precision, memory); err != nil {
 					return err
 				}
 				cell, err := notApplicableCell(result.Rows[r].MetricTotals[m], metric, memory)
@@ -550,7 +577,7 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			for j := range result.ColumnKeys {
 				colSeries[j] = &result.MetricColumnTotals[j][m]
 			}
-			if err := applySeriesComparison(colSeries, colKeySlices, metric, q.Precision, memory); err != nil {
+			if err := applySeriesComparison(ctx, colSeries, colKeySlices, metric, q.Precision, memory); err != nil {
 				return err
 			}
 		} else {
@@ -559,7 +586,7 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 				for r := range result.Rows {
 					series[r] = &result.Rows[r].MetricValues[j][m]
 				}
-				if err := applySeriesComparison(series, rowKeySlices, metric, q.Precision, memory); err != nil {
+				if err := applySeriesComparison(ctx, series, rowKeySlices, metric, q.Precision, memory); err != nil {
 					return err
 				}
 				cell, err := notApplicableCell(result.MetricColumnTotals[j][m], metric, memory)
@@ -572,7 +599,7 @@ func applyComparisons(ctx context.Context, q Query, result *Result, groups map[s
 			for r := range result.Rows {
 				totSeries[r] = &result.Rows[r].MetricTotals[m]
 			}
-			if err := applySeriesComparison(totSeries, rowKeySlices, metric, q.Precision, memory); err != nil {
+			if err := applySeriesComparison(ctx, totSeries, rowKeySlices, metric, q.Precision, memory); err != nil {
 				return err
 			}
 		}

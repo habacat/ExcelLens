@@ -11,15 +11,8 @@ import type {
   QuickSegment,
 } from '../contracts/analysis.ts';
 import type { ChartExportLimits } from '../contracts/formats.ts';
-import {
-  describeChart,
-  type ChartDescription,
-  type ChartMode,
-  type ChartResultLike,
-  type ChartRenderOptions,
-  type ChartTheme,
-} from './charts.ts';
-import { projectChartResult } from './results.ts';
+import type { ChartDescription, ChartMode, ChartResultLike, ChartRenderOptions, ChartTheme } from './chart-types.ts';
+import { describeChart, projectChartResult } from './chart-data.ts';
 
 export type ChartExportType = 'png' | 'svg';
 export type ChartExportBackground = 'captured' | 'white';

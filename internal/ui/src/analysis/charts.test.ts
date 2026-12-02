@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { paintChart } from './chart-paint.ts';
+import { chartHitAt } from './chart-interaction.ts';
+import { describeChart } from './chart-data.ts';
 import assert from 'node:assert/strict';
 import type { AnalysisCell } from '../contracts/analysis.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
@@ -629,6 +632,56 @@ test('empty groups, literal labels and totals stay distinct; exact tooltips repa
     assert.equal(JSON.stringify(result), before);
     h.canvas.onclick?.(ev);
     assert.deepEqual(picked[1], { keys: [''], column: '' });
+  } finally {
+    h.restore();
+  }
+});
+
+test('scatter axes and trend stay finite across opposite extreme values', () => {
+  const h = setup();
+  try {
+    const rows = ['-1e308', '0', '1e308'].map(value => ({
+      keys: [value], values: [makeCell(value), makeCell(value)],
+    }));
+    drawChart(h.canvas, { rows, columnKeys: ['x', 'y'] }, 'xy_scatter');
+    assert.equal(h.arcs.length, 3);
+    assert.ok(h.arcs.every(arc => arc.every(Number.isFinite)));
+    assert.ok(h.text.some(t => t.value.includes('1.000')));
+  } finally {
+    h.restore();
+  }
+});
+
+test('percent coordinates that overflow remain unrepresentable in the drawing description', () => {
+  const cell: AnalysisCell = {
+    ...makeCell('1'), comparison: { mode: 'percent_grand', exact: '1e308', display: '', status: '', percent: true },
+  };
+  const chart = { rows: [{ keys: [], values: [cell] }], columnKeys: ['value'] };
+  assert.equal(describeChart(chart, 'bar').unrepresentable, true);
+  assert.equal(describeChart({ ...chart, xy: { xLabel: 'x', yLabel: 'y', points: [{ x: cell, y: cell }] } }, 'xy_scatter').unrepresentable, true);
+});
+
+test('donut holes exclude the wedge and later legend boxes take pointer precedence', () => {
+  const wedge = { pie: true, cx: 0, cy: 0, r: 10, inner: 3, from: Math.PI, to: Math.PI * 1.5, row: 0, col: 0 } as const;
+  const legend = { legend: true, x: -6, y: -6, w: 2, h: 2, seriesIndex: 1 } as const;
+  assert.equal(chartHitAt([wedge], -1, -1), null);
+  assert.equal(chartHitAt([wedge], -5, -5), wedge);
+  assert.equal(chartHitAt([wedge, legend], -5, -5), legend);
+});
+
+test('all combo series can be hidden and restored through their legends', () => {
+  const h = setup();
+  try {
+    const ctx = h.canvas.getContext('2d');
+    assert.ok(ctx);
+    const data = { columnKeys: ['bars', 'line'], rows: [{ keys: ['one'], values: [makeCell('1'), makeCell('2')] }] };
+    for (const mode of ['bar', 'combo']) {
+      const hidden = paintChart(ctx, 480, 300, data, mode, {}, undefined, { hiddenSeries: new Set([0, 1]) });
+      assert.deepEqual(hidden.hit.flatMap(b => b.legend ? [b.seriesIndex] : []), [0, 1]);
+      assert.ok(hidden.hit.every(b => b.legend));
+      const visible = paintChart(ctx, 480, 300, data, mode, {}, undefined, { hiddenSeries: new Set([0]) });
+      assert.deepEqual(visible.hit.filter(b => !b.legend).map(b => b.col), [1]);
+    }
   } finally {
     h.restore();
   }

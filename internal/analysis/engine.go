@@ -21,14 +21,18 @@ const (
 	MaxDistinct  = 300000
 )
 
+const queryMemoryLimit = 256 << 20
+
+var errQueryMemory = errors.New("分析结果和聚合状态超过 256 MB 内存预算，请缩小分析范围")
+
 type queryMemory struct {
 	used    int64
 	samples int
 }
 
 func (m *queryMemory) reserve(size int64) error {
-	if size < 0 || size > (256<<20)-m.used {
-		return errors.New("分析分类或去重文本超过256 MiB内存预算，请缩小范围或选用更短的分类字段")
+	if size < 0 || size > queryMemoryLimit-m.used {
+		return errQueryMemory
 	}
 	m.used += size
 	return nil
@@ -88,7 +92,10 @@ func required(q Query) []string {
 // filter and aggregation pipeline. Derived IDs are deliberately not source IDs.
 func RequiredFields(q Query) []string { return required(q) }
 
-func withCompiledTransforms(rec Record, steps []compiledTransform) map[string]Value {
+func withCompiledTransforms(ctx context.Context, rec Record, steps []compiledTransform) (map[string]Value, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	v := rec.Values
 	if len(steps) > 0 {
 		copied := make(map[string]Value, len(v)+len(steps))
@@ -96,9 +103,11 @@ func withCompiledTransforms(rec Record, steps []compiledTransform) map[string]Va
 			copied[k] = val
 		}
 		v = copied
-		applyCompiledTransforms(v, steps)
+		if err := applyCompiledTransforms(ctx, v, steps); err != nil {
+			return nil, err
+		}
 	}
-	return v
+	return v, nil
 }
 
 // metricGroup holds one accumulator per measure and per cross-tab column.
@@ -107,6 +116,7 @@ type metricGroup struct {
 	keys    []string
 	count   int64
 	buckets map[string][]accumulator
+	columns []string // first-seen order for reproducible bounded subtotal arithmetic
 	total   []accumulator
 }
 
@@ -149,6 +159,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	}
 	compiledSteps := compileTransforms(q.Transforms)
 	groups := make(map[string]*metricGroup)
+	var groupOrder []string
 	grand := make([]accumulator, stateCount)
 	colTotals := make(map[string][]accumulator)
 	var distinctUsed int
@@ -160,16 +171,14 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	need := required(readQuery)
 	err = scan(ctx, need, func(rec Record) error {
 		scanned++
-		if scanned%256 == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if progress != nil && time.Since(lastReport) >= 250*time.Millisecond {
-				progress(scanned)
-				lastReport = time.Now()
-			}
+		if progress != nil && scanned%256 == 0 && time.Since(lastReport) >= 250*time.Millisecond {
+			progress(scanned)
+			lastReport = time.Now()
 		}
-		values := withCompiledTransforms(rec, compiledSteps)
+		values, err := withCompiledTransforms(ctx, rec, compiledSteps)
+		if err != nil {
+			return err
+		}
 		if !matchTreePath(values, q.Rows, path) {
 			return nil
 		}
@@ -222,6 +231,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			}
 			g = &metricGroup{keys: rowKeys, buckets: make(map[string][]accumulator), total: make([]accumulator, stateCount)}
 			groups[key] = g
+			groupOrder = append(groupOrder, key)
 		}
 		bucket, exists := g.buckets[column]
 		if !exists {
@@ -233,6 +243,7 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			}
 			bucket = make([]accumulator, stateCount)
 			g.buckets[column] = bucket
+			g.columns = append(g.columns, column)
 		}
 		for i, field := range plan.fields {
 			input := inputs[i]
@@ -268,53 +279,47 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		needs[i].distinct = false
 		fullNeeds[i] = field.needs
 	}
+	// Merge in encounter order. Intermediate reduced fractions near the bit
+	// ceiling must not depend on the iteration order of Go maps.
+	recountDistinct := 0
 	if len(having) > 0 {
-		for key, g := range groups {
-			for _, bucket := range g.buckets {
-				if err := mergeMetrics(ctx, g.total, bucket, needs, &distinctUsed, memory); err != nil {
-					return result, err
-				}
+		colTotals = make(map[string][]accumulator)
+		grand = make([]accumulator, stateCount)
+	}
+	for _, key := range groupOrder {
+		g := groups[key]
+		for _, column := range g.columns {
+			if err := mergeMetrics(ctx, g.total, g.buckets[column], needs, &distinctUsed, memory); err != nil {
+				return Result{}, err
 			}
+		}
+		totalNeeds, used := needs, &distinctUsed
+		if len(having) > 0 {
 			totals := make([]Cell, count)
 			for i, m := range metrics {
-				totals[i] = plan.evalMetric(i, m, g.total, q.Precision)
+				totals[i], err = plan.evalMetric(ctx, i, m, g.total, q.Precision)
+				if err != nil {
+					return Result{}, err
+				}
 			}
 			if !matchHaving(totals, having) {
 				delete(groups, key)
+				continue
+			}
+			totalNeeds, used = fullNeeds, &recountDistinct
+		}
+		for _, column := range g.columns {
+			ct := colTotals[column]
+			if ct == nil {
+				ct = make([]accumulator, stateCount)
+				colTotals[column] = ct
+			}
+			if err := mergeMetrics(ctx, ct, g.buckets[column], totalNeeds, used, memory); err != nil {
+				return Result{}, err
 			}
 		}
-		// Recompute column totals and grand total strictly over surviving groups.
-		colTotals = make(map[string][]accumulator)
-		grand = make([]accumulator, stateCount)
-		recountDistinct := 0
-		for _, g := range groups {
-			for column, bucket := range g.buckets {
-				ct := colTotals[column]
-				if ct == nil {
-					ct = make([]accumulator, stateCount)
-					colTotals[column] = ct
-				}
-				if err := mergeMetrics(ctx, ct, bucket, fullNeeds, &recountDistinct, memory); err != nil {
-					return result, err
-				}
-			}
-			if err := mergeMetrics(ctx, grand, g.total, fullNeeds, &recountDistinct, memory); err != nil {
-				return result, err
-			}
-		}
-	} else {
-		for _, g := range groups {
-			for column, bucket := range g.buckets {
-				if err := mergeMetrics(ctx, g.total, bucket, needs, &distinctUsed, memory); err != nil {
-					return result, err
-				}
-				if err := mergeMetrics(ctx, colTotals[column], bucket, needs, &distinctUsed, memory); err != nil {
-					return result, err
-				}
-			}
-			if err := mergeMetrics(ctx, grand, g.total, needs, &distinctUsed, memory); err != nil {
-				return result, err
-			}
+		if err := mergeMetrics(ctx, grand, g.total, totalNeeds, used, memory); err != nil {
+			return Result{}, err
 		}
 	}
 	result.ColumnKeys = make([]string, 0, len(colTotals))
@@ -331,7 +336,10 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	case "value_desc", "value_asc":
 		colOrder := make(map[string]*big.Rat, len(result.ColumnKeys))
 		for _, col := range result.ColumnKeys {
-			cell := plan.evalMetric(sortMetricIdx, metrics[sortMetricIdx], colTotals[col], q.Precision)
+			cell, err := plan.evalMetric(ctx, sortMetricIdx, metrics[sortMetricIdx], colTotals[col], q.Precision)
+			if err != nil {
+				return Result{}, err
+			}
 			v, _ := new(big.Rat).SetString(cell.Exact)
 			colOrder[col] = v
 		}
@@ -341,11 +349,13 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 			if (x == nil) != (y == nil) {
 				return x != nil
 			}
-			if x != nil && y != nil && x.Cmp(y) != 0 {
-				if q.ColumnSort == "value_asc" {
-					return x.Cmp(y) < 0
+			if x != nil && y != nil {
+				if cmp := x.Cmp(y); cmp != 0 {
+					if q.ColumnSort == "value_asc" {
+						return cmp < 0
+					}
+					return cmp > 0
 				}
-				return x.Cmp(y) > 0
 			}
 			return a < b
 		})
@@ -357,15 +367,27 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		rr := ResultRow{Keys: g.keys, Count: g.count, Values: make([]Cell, len(result.ColumnKeys)),
 			MetricValues: make([][]Cell, len(result.ColumnKeys)), MetricTotals: make([]Cell, count)}
 		for i, m := range metrics {
-			rr.MetricTotals[i] = plan.evalMetric(i, m, g.total, q.Precision)
+			rr.MetricTotals[i], err = plan.evalMetric(ctx, i, m, g.total, q.Precision)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		if err := memory.reserve(cellTextBytes(rr.MetricTotals)); err != nil {
+			return Result{}, err
 		}
 		rr.Total = rr.MetricTotals[0]
 		for j, col := range result.ColumnKeys {
 			rr.MetricValues[j] = make([]Cell, count)
 			if a, ok := g.buckets[col]; ok {
 				for i, m := range metrics {
-					rr.MetricValues[j][i] = plan.evalMetric(i, m, a, q.Precision)
+					rr.MetricValues[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
+					if err != nil {
+						return Result{}, err
+					}
 				}
+			}
+			if err := memory.reserve(cellTextBytes(rr.MetricValues[j])); err != nil {
+				return Result{}, err
 			}
 			rr.Values[j] = rr.MetricValues[j][0]
 		}
@@ -373,7 +395,13 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 	}
 	result.MetricGrand = make([]Cell, count)
 	for i, m := range metrics {
-		result.MetricGrand[i] = plan.evalMetric(i, m, grand, q.Precision)
+		result.MetricGrand[i], err = plan.evalMetric(ctx, i, m, grand, q.Precision)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if err := memory.reserve(cellTextBytes(result.MetricGrand)); err != nil {
+		return Result{}, err
 	}
 	result.Grand = result.MetricGrand[0]
 	result.Totals = make([]Cell, len(result.ColumnKeys))
@@ -382,36 +410,57 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		result.MetricColumnTotals[j] = make([]Cell, count)
 		if a, ok := colTotals[col]; ok {
 			for i, m := range metrics {
-				result.MetricColumnTotals[j][i] = plan.evalMetric(i, m, a, q.Precision)
+				result.MetricColumnTotals[j][i], err = plan.evalMetric(ctx, i, m, a, q.Precision)
+				if err != nil {
+					return Result{}, err
+				}
 			}
+		}
+		if err := memory.reserve(cellTextBytes(result.MetricColumnTotals[j])); err != nil {
+			return Result{}, err
 		}
 		result.Totals[j] = result.MetricColumnTotals[j][0]
 	}
 	// Compare precomputed exact numeric totals. Never sort by the rounded
 	// display string or float64 (audit amounts can exceed 2^53).
-	order := make(map[string]*big.Rat, len(result.Rows))
-	for _, row := range result.Rows {
-		v, _ := new(big.Rat).SetString(row.MetricTotals[sortMetricIdx].Exact)
-		order[groupKey(row.Keys)] = v
+	labelSort := q.Sort == "label_asc" || q.Sort == "label_desc"
+	// A total cell stays at the same address while its row moves. This avoids
+	// re-encoding dimension keys for every comparison of potentially long rows.
+	var order map[*Cell]*big.Rat
+	if !labelSort {
+		order = make(map[*Cell]*big.Rat, len(result.Rows))
+		for _, row := range result.Rows {
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+			cell := &row.MetricTotals[sortMetricIdx]
+			value, _ := new(big.Rat).SetString(cell.Exact)
+			order[cell] = value
+		}
 	}
 	sort.SliceStable(result.Rows, func(i, j int) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		a, b := result.Rows[i], result.Rows[j]
-		if q.Sort == "label_asc" || q.Sort == "label_desc" {
+		if labelSort {
 			cmp := slices.Compare(a.Keys, b.Keys)
 			if q.Sort == "label_desc" {
 				return cmp > 0
 			}
 			return cmp < 0
 		}
-		x, y := order[groupKey(a.Keys)], order[groupKey(b.Keys)]
+		x, y := order[&a.MetricTotals[sortMetricIdx]], order[&b.MetricTotals[sortMetricIdx]]
 		if (x == nil) != (y == nil) {
 			return x != nil // Missing aggregates sort last in either direction.
 		}
-		if x != nil && y != nil && x.Cmp(y) != 0 {
-			if q.Sort == "value_asc" {
-				return x.Cmp(y) < 0
+		if x != nil && y != nil {
+			if cmp := x.Cmp(y); cmp != 0 {
+				if q.Sort == "value_asc" {
+					return cmp < 0
+				}
+				return cmp > 0
 			}
-			return x.Cmp(y) > 0
 		}
 		return slices.Compare(a.Keys, b.Keys) < 0
 	})
@@ -422,6 +471,9 @@ func runLevel(ctx context.Context, q Query, fields []Field, rowFields, path []st
 		clear(result.Rows[q.Top:])
 		result.Rows = result.Rows[:q.Top:q.Top]
 		result.Truncated = true
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
 	}
 	if progress != nil {
 		progress(scanned)
@@ -483,10 +535,10 @@ func DrillScope(ctx context.Context, q Query, fields []Field, keys []string, col
 	matched := 0
 	err = scan(ctx, need, func(rec Record) error {
 		res.Scanned++
-		if res.Scanned%256 == 0 && ctx.Err() != nil {
-			return ctx.Err()
+		vals, err := withCompiledTransforms(ctx, rec, compiledSteps)
+		if err != nil {
+			return err
 		}
-		vals := withCompiledTransforms(rec, compiledSteps)
 		if !prepared.matches(vals) {
 			return nil
 		}
@@ -593,7 +645,10 @@ func CollectDetailsScope(ctx context.Context, q Query, fields []Field, keys []st
 	rows := make([][]string, 0, min(limit, 256))
 	truncated := false
 	err = scan(ctx, need, func(rec Record) error {
-		vals := withCompiledTransforms(rec, compiledSteps)
+		vals, err := withCompiledTransforms(ctx, rec, compiledSteps)
+		if err != nil {
+			return err
+		}
 		if !prepared.matches(vals) {
 			return nil
 		}

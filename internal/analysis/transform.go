@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/big"
@@ -154,6 +155,7 @@ func parseSubstrArg(arg string) (int, int, bool, error) {
 type compiledTransform struct {
 	step      Transform
 	expr      *compiledExpr
+	factor    *big.Rat
 	buckets   []bucketRule
 	splitSep  string
 	splitIdx  int
@@ -170,6 +172,8 @@ func compileTransforms(steps []Transform) []compiledTransform {
 	for i, step := range steps {
 		ct := compiledTransform{step: step}
 		switch step.Op {
+		case "multiply", "divide":
+			ct.factor, _ = Decimal(step.Arg)
 		case "expr":
 			ct.expr, _ = CompileRowExpr(step.Arg, nil)
 		case "bucket":
@@ -184,21 +188,25 @@ func compileTransforms(steps []Transform) []compiledTransform {
 	return out
 }
 
-func ApplyTransforms(vals map[string]Value, steps []Transform) {
-	if len(steps) == 0 {
-		return
-	}
-	applyCompiledTransforms(vals, compileTransforms(steps))
+func ApplyTransforms(vals map[string]Value, steps []Transform) error {
+	return applyCompiledTransforms(context.Background(), vals, compileTransforms(steps))
 }
 
-func applyCompiledTransforms(vals map[string]Value, steps []compiledTransform) {
+func applyCompiledTransforms(ctx context.Context, vals map[string]Value, steps []compiledTransform) error {
 	for _, ct := range steps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		step := ct.step
 		if step.Op == "expr" {
 			if ct.expr == nil {
 				vals[step.ID] = Value{ConversionFailed: true}
 			} else {
-				vals[step.ID] = ct.expr.EvalRow(vals)
+				value, err := ct.expr.evalRow(vals)
+				if err != nil {
+					return err
+				}
+				vals[step.ID] = value
 			}
 			continue
 		}
@@ -388,14 +396,13 @@ func applyCompiledTransforms(vals map[string]Value, steps []compiledTransform) {
 			if strings.TrimSpace(s) == "" || src.MissingCache {
 				break
 			}
-			if d, ok := AccountingDecimal(s); ok {
-				out.Text = decimalExact(d)
-				out.Numeric = true
+			if d, ok := src.number(); ok {
+				out.exact, out.Text, out.Numeric = d, decimalExact(d), true
 			} else {
 				failed()
 			}
 		case "abs", "multiply", "divide":
-			d, ok := AccountingDecimal(s)
+			d, ok := src.number()
 			if !ok || (!src.Numeric && step.Op != "abs") {
 				if strings.TrimSpace(s) != "" {
 					failed()
@@ -404,10 +411,10 @@ func applyCompiledTransforms(vals map[string]Value, steps []compiledTransform) {
 				break
 			}
 			if step.Op == "abs" {
-				d.Abs(d)
+				d = new(big.Rat).Abs(d)
 			} else {
-				factor, valid := Decimal(step.Arg)
-				if !valid {
+				factor := ct.factor
+				if factor == nil {
 					failed()
 					break
 				}
@@ -416,18 +423,25 @@ func applyCompiledTransforms(vals map[string]Value, steps []compiledTransform) {
 						failed()
 						break
 					}
-					d.Quo(d, factor)
+					d = new(big.Rat).Quo(d, factor)
 				} else {
-					d.Mul(d, factor)
+					d = new(big.Rat).Mul(d, factor)
 				}
 			}
-			out.Text, out.Numeric = decimalExact(d), true
+			if err := checkRational(d); err != nil {
+				return err
+			}
+			out.exact, out.Text, out.Numeric = d, decimalExact(d), true
 		}
 		if step.Op != "map_text" && !out.MissingCache && !out.ConversionFailed {
 			out.Textual = !out.Numeric
 		}
+		if out.Numeric && out.exact == nil && out.Text == src.Text {
+			out.exact = src.exact
+		}
 		vals[step.ID] = out
 	}
+	return nil
 }
 func parseDate(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
@@ -456,5 +470,5 @@ func numericOrEmpty(v Value) (*big.Rat, bool) {
 	if !v.Numeric || v.MissingCache {
 		return nil, false
 	}
-	return AccountingDecimal(v.Text)
+	return v.number()
 }

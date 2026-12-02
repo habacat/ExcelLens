@@ -119,10 +119,6 @@ func relevantHTMLCSS(raw string) string {
 	return out.String()
 }
 
-func (m *htmlStyleMetadata) styleFor(token htmlTableToken, collect bool) (int, error) {
-	return m.styleForChain([]htmlTableToken{token}, collect)
-}
-
 func (m *htmlStyleMetadata) styleForChain(tokens []htmlTableToken, collect bool) (int, error) {
 	var chain strings.Builder
 	for i, token := range tokens {
@@ -249,12 +245,10 @@ func htmlBorder(value string) string {
 			width = 3
 		default:
 			factor := 1.0
-			numeric := word
+			numeric := strings.TrimSuffix(word, "px")
 			if strings.HasSuffix(word, "pt") {
 				factor = 4.0 / 3
 				numeric = strings.TrimSuffix(word, "pt")
-			} else {
-				numeric = strings.TrimSuffix(word, "px")
 			}
 			if n, e := strconv.ParseFloat(numeric, 64); e == nil && n > 0 && n < 20 {
 				width = n * factor

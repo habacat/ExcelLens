@@ -560,7 +560,7 @@ func (i *Index) Sum(id, from, to int) (Result, error) {
 			cur := p.values.Cursor()
 			k, v := cur.Seek(rowKey(row))
 			if k == nil {
-				k, v = cur.Last()
+				_, v = cur.Last()
 			} else if !bytes.Equal(k, rowKey(row)) {
 				_, v = cur.Prev()
 			}

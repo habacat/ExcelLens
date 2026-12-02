@@ -102,7 +102,7 @@ func filterCompare(v Value, p preparedFilter) (int, bool) {
 	if !v.Numeric && !IsNumericLiteral(v.Text) {
 		return 0, false
 	}
-	a, ok := AccountingDecimal(v.Text)
+	a, ok := v.number()
 	if !ok || p.first == nil {
 		return 0, false
 	}
@@ -154,7 +154,7 @@ func matchSingleFilter(v Value, f preparedFilter) bool {
 				}
 				return false
 			}
-			if n, yes := AccountingDecimal(v.Text); yes {
+			if n, yes := v.number(); yes {
 				return cmp >= 0 && n.Cmp(f.second) <= 0
 			}
 		}
@@ -234,6 +234,9 @@ func compileHaving(having []Filter, metricCount int) ([]preparedHaving, error) {
 		if !ok {
 			return nil, fmt.Errorf("聚合筛选引用的指标无效：%s", f.Field)
 		}
+		if f.Op == "eq" || f.Op == "neq" {
+			f.first, _ = Decimal(f.Value)
+		}
 		out[i] = preparedHaving{metricIndex: idx, filter: f}
 	}
 	return out, nil
@@ -246,17 +249,15 @@ func matchHaving(cells []Cell, filters []preparedHaving) bool {
 		}
 		c := cells[h.metricIndex]
 		v := Value{Text: c.Exact, Numeric: c.Exact != ""}
-		// Exact rational/numeric equality should compare numerically when both sides are numeric
-		if (h.filter.Op == "eq" || h.filter.Op == "neq") && c.Exact != "" {
-			if lv, ok1 := Decimal(c.Exact); ok1 {
-				if rv, ok2 := Decimal(h.filter.Value); ok2 {
-					eq := lv.Cmp(rv) == 0
-					if h.filter.Op == "eq" && !eq || h.filter.Op == "neq" && eq {
-						return false
-					}
-					continue
-				}
+		if v.Numeric {
+			v.exact, _ = new(big.Rat).SetString(c.Exact)
+		}
+		if (h.filter.Op == "eq" || h.filter.Op == "neq") && v.exact != nil && h.filter.first != nil {
+			equal := v.exact.Cmp(h.filter.first) == 0
+			if equal != (h.filter.Op == "eq") {
+				return false
 			}
+			continue
 		}
 		if !matchSingleFilter(v, h.filter) {
 			return false

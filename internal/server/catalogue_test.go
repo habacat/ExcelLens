@@ -444,7 +444,6 @@ func TestCatalogueHTTPRejectsNonCatalogueFormatsAndShortensOnlyListLabels(t *tes
 		t.Fatal("format support inferred outside registry", response.Code)
 	}
 	a, _ = catalogueServerFixture(t, 0)
-	wb = a.currentWorkbook()
 	job := catalogueStart(t, a, "read", "")
 	catalogueWait(t, a, job)
 	long := strings.Repeat("长", formats.CatalogueLabelRunes+1)

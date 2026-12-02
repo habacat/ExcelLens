@@ -3,12 +3,8 @@
  */
 import { joinClauses, t as localize, th as localizeHTML } from '../core/i18n.ts';
 import type { ChartExportLimits } from '../contracts/formats.ts';
-import {
-  paintChart,
-  type ChartDrawContext,
-  type ChartTextMetrics,
-  type ChartTheme,
-} from './charts.ts';
+import type { ChartDrawContext, ChartTextMetrics, ChartTheme } from './chart-types.ts';
+import { paintChart } from './chart-paint.ts';
 import {
   chartExportCapacityError,
   resolveChartExportPlot,

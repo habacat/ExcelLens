@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"strings"
 
 	"excellens/internal/editdoc"
 	"excellens/internal/formats"
@@ -76,21 +75,6 @@ func (p *xlsxPackage) officeSheetElement(e xmlEvent, shape XLSXSheet, s *workshe
 		return false, nil
 	}
 	return true, nil
-}
-
-func (s *worksheetStructure) blockRefs(refs, reason string) error {
-	fields := strings.Fields(refs)
-	if len(fields) == 0 {
-		return ErrXLSX
-	}
-	for _, ref := range fields {
-		area, ok := parseRect(ref)
-		if !ok || len(s.blocks) >= formats.EditXLSXRangeLimit {
-			return ErrXLSX
-		}
-		s.blocks = append(s.blocks, ownedRange{area: area, reason: reason})
-	}
-	return nil
 }
 
 func (p *xlsxPackage) readOfficeCells(ctx context.Context, cells []editdoc.Address) (map[editdoc.Address]SourceCell, error) {

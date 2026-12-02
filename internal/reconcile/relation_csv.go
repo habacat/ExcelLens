@@ -59,7 +59,7 @@ func (w *RelationCSVWriter) Write(row RelationRow) error {
 	if row.Sequence != w.Rows+1 || row.Sequence > formats.RelationOutputRows || row.Left == nil && row.Right == nil {
 		return errors.New("关联CSV记录序号或来源无效")
 	}
-	status := row.Status
+	var status string
 	switch row.Status {
 	case "matched":
 		status = "已匹配"

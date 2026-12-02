@@ -1,0 +1,113 @@
+{
+  "version": "1.22.1",
+  "scope": "Exact arithmetic, analysis workspace and charts",
+  "rationalStress": {
+    "result": "PASS",
+    "coprimeDenominators": 900,
+    "denominatorBits": 9985,
+    "exactBytes": 6013,
+    "calculatedIntegerDigits": 601,
+    "numericCountBefore": 0,
+    "numericCountAfter": 1,
+    "callbacksAfterCancellationBefore": 255,
+    "callbacksAfterCancellationAfter": 1,
+    "allocatedBytesPerQueryBefore": 4481962,
+    "allocatedBytesPerQueryAfter": 4565610,
+    "benchmarkIterations": 3,
+    "limitTests": [
+      "single bucket",
+      "merged buckets",
+      "row expression and transform",
+      "aggregate expression",
+      "sample and subtotal memory budgets"
+    ],
+    "windowsProcessMemory": {
+      "method": "Windows GetProcessMemoryInfo PeakWorkingSetSize; isolated Go test process; five repetitions include fixture and runtime",
+      "peakBytes": {
+        "empty": 6643712,
+        "sum900": 15331328,
+        "cancel513": 15855616,
+        "limit1200": 15220736
+      }
+    },
+    "longNegativeHTTP": [
+      "query",
+      "persisted snapshot",
+      "CSV exact text",
+      "XLSX reopened inline string",
+      "original workbook byte equality"
+    ]
+  },
+  "staticAnalysis": {
+    "tool": "golangci-lint 2.15.0",
+    "linters": [
+      "govet",
+      "staticcheck",
+      "ineffassign",
+      "unused"
+    ],
+    "comparison": "file, linter and diagnostic with multiplicity; tests included; issue caps disabled",
+    "baselineVersion": "1.22.0",
+    "baselineDiagnostics": 139,
+    "diagnostics": 125,
+    "removed": 14,
+    "new": 0
+  },
+  "browser": {
+    "comparisons-ui-browser": {
+      "receipt": "comparisons-ui-browser.json",
+      "result": "PASS"
+    },
+    "adaptive-layout-ui-browser": {
+      "receipt": "adaptive-layout-ui-browser.json",
+      "result": "PASS",
+      "queriesDuringResize": 0
+    },
+    "chart-export-ui-browser": {
+      "receipt": "chart-export-ui-browser.json",
+      "result": "PASS",
+      "modes": 15,
+      "packages": 36,
+      "sourceUnchanged": true
+    },
+    "chart-export-standard-roundtrip": {
+      "receipt": "chart-export-standard-roundtrip.json",
+      "result": "PASS"
+    }
+  },
+  "manualAcceptance": {
+    "desktop": "not run",
+    "nativeOfficeWPS": "not run"
+  },
+  "crossCompilation": [
+    "linux/amd64 CGO_ENABLED=0",
+    "darwin/arm64 CGO_ENABLED=0"
+  ],
+  "privateReadOnlySamples": {
+    "formats": [
+      "BIFF8",
+      "Office HTML XLS",
+      "XLSM"
+    ],
+    "tests": [
+      "TestProvidedBIFFLedger2025Layout",
+      "TestProvidedOfficeHTMLXLS",
+      "TestRealViewportDecoderParity",
+      "TestRealFastSparseColumnParity",
+      "TestRealStylePaletteSmoke"
+    ],
+    "passed": 5,
+    "skipped": 0
+  },
+  "result": "PASS",
+  "qualityGate": {
+    "result": "PASS",
+    "steps": 7,
+    "frontendTests": 646,
+    "httpDecoders": 138,
+    "locales": 6,
+    "race": "PASS",
+    "raceSteps": 8,
+    "productionTSModules": 164
+  }
+}

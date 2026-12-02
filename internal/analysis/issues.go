@@ -174,11 +174,11 @@ func VisitIssues(ctx context.Context, q Query, fields []Field, scan Scan, textLi
 	compiledSteps := compileTransforms(q.Transforms)
 	inputs := make([]metricInput, len(metrics.fields))
 	err = scan(ctx, required(q), func(rec Record) error {
-		if err := ctx.Err(); err != nil {
+		result.Scanned++
+		values, err := withCompiledTransforms(ctx, rec, compiledSteps)
+		if err != nil {
 			return err
 		}
-		result.Scanned++
-		values := withCompiledTransforms(rec, compiledSteps)
 		included := filters.matches(values)
 		if included {
 			result.Included++

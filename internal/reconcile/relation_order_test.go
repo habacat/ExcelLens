@@ -225,9 +225,8 @@ func TestRelationOriginalOrderSpillMergeCancellationAndDiskFailureReleaseRuns(t 
 			defer orders[0].Close()
 			defer orders[1].Close()
 			expectedTotal := p.Counts().InnerRows
-			sortDir := dir
 			if outcome == "disk failure" {
-				sortDir = filepath.Join(t.TempDir(), "file-not-directory")
+				sortDir := filepath.Join(t.TempDir(), "file-not-directory")
 				if err := os.WriteFile(sortDir, []byte("preserve"), 0600); err != nil {
 					t.Fatal(err)
 				}

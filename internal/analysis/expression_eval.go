@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"strings"
@@ -57,6 +58,13 @@ var (
 	errExprEval         = errors.New("eval failed")
 )
 
+func capacityError(err error) error {
+	if errors.Is(err, errExprEval) || errors.Is(err, errExprMissingCache) {
+		return nil
+	}
+	return err
+}
+
 func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 	switch n.kind {
 	case nodeNum:
@@ -77,7 +85,7 @@ func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 			return exprVal{kind: valBlank}, nil
 		}
 		if v.Numeric {
-			if d, ok := AccountingDecimal(v.Text); ok {
+			if d, ok := v.number(); ok {
 				return exprVal{kind: valNum, num: d}, nil
 			}
 			return exprVal{}, errExprEval
@@ -99,29 +107,34 @@ func evalRowNode(n *exprNode, vals map[string]Value) (exprVal, error) {
 }
 
 func (e *compiledExpr) EvalRow(vals map[string]Value) Value {
+	value, _ := e.evalRow(vals)
+	return value
+}
+
+func (e *compiledExpr) evalRow(vals map[string]Value) (Value, error) {
 	v, err := evalRowNode(e.root, vals)
 	if errors.Is(err, errExprMissingCache) {
-		return Value{MissingCache: true}
+		return Value{MissingCache: true}, nil
 	}
 	if err != nil {
-		return Value{ConversionFailed: true}
+		return Value{ConversionFailed: true}, capacityError(err)
 	}
 	switch v.kind {
 	case valBlank:
-		return Value{Text: "", Numeric: false, Textual: true}
+		return Value{Text: "", Numeric: false, Textual: true}, nil
 	case valNum:
-		return Value{Text: decimalExact(v.num), Numeric: true}
+		return calculatedNumber(v.num)
 	case valBool:
-		return Value{Text: v.asText(), Numeric: false, Textual: true}
+		return Value{Text: v.asText(), Numeric: false, Textual: true}, nil
 	default:
 		if len(v.text) > 1<<20 {
-			return Value{ConversionFailed: true}
+			return Value{ConversionFailed: true}, nil
 		}
-		return Value{Text: v.text, Numeric: false, Textual: true}
+		return Value{Text: v.text, Numeric: false, Textual: true}, nil
 	}
 }
 
-func evalAggNode(n *exprNode, accs []accumulator) (exprVal, error) {
+func evalAggNode(ctx context.Context, n *exprNode, accs []accumulator) (exprVal, error) {
 	switch n.kind {
 	case nodeNum:
 		return exprVal{kind: valNum, num: new(big.Rat).Set(n.num)}, nil
@@ -133,29 +146,32 @@ func evalAggNode(n *exprNode, accs []accumulator) (exprVal, error) {
 		if n.slot < 0 || n.slot >= len(accs) {
 			return exprVal{kind: valBlank}, nil
 		}
-		r, _ := accs[n.slot].exactRat(n.agg.agg)
+		r, _, err := accs[n.slot].exactRat(ctx, n.agg.agg)
+		if err != nil {
+			return exprVal{}, err
+		}
 		if r == nil {
 			return exprVal{kind: valBlank}, nil
 		}
-		return exprVal{kind: valNum, num: r}, nil
+		return exprVal{kind: valNum, num: r}, checkRational(r)
 	case nodeUnary:
-		v, err := evalAggNode(n.left, accs)
+		v, err := evalAggNode(ctx, n.left, accs)
 		if err != nil {
 			return exprVal{}, err
 		}
 		return applyUnary(n.op, v)
 	case nodeBinary:
-		return evalBinary(n.op, func() (exprVal, error) { return evalAggNode(n.left, accs) }, func() (exprVal, error) { return evalAggNode(n.right, accs) })
+		return evalBinary(n.op, func() (exprVal, error) { return evalAggNode(ctx, n.left, accs) }, func() (exprVal, error) { return evalAggNode(ctx, n.right, accs) })
 	case nodeFunc:
-		return evalFunc(n.str, n.args, func(arg *exprNode) (exprVal, error) { return evalAggNode(arg, accs) })
+		return evalFunc(n.str, n.args, func(arg *exprNode) (exprVal, error) { return evalAggNode(ctx, arg, accs) })
 	default:
 		return exprVal{}, errExprEval
 	}
 }
 
-func (e *compiledExpr) EvalAggregate(accs []accumulator, precision int) Cell {
+func (e *compiledExpr) EvalAggregate(ctx context.Context, accs []accumulator, precision int) (Cell, error) {
 	if e == nil || e.root == nil || len(accs) == 0 {
-		return Cell{}
+		return Cell{}, nil
 	}
 	var maxCount int64
 	for _, node := range e.aggRefs {
@@ -166,11 +182,11 @@ func (e *compiledExpr) EvalAggregate(accs []accumulator, precision int) Cell {
 		}
 		maxCount = max(maxCount, count)
 	}
-	v, err := evalAggNode(e.root, accs)
+	v, err := evalAggNode(ctx, e.root, accs)
 	if err != nil || v.kind != valNum || v.num == nil {
-		return Cell{Count: maxCount}
+		return Cell{Count: maxCount}, capacityError(err)
 	}
-	return Cell{Display: decimalDisplay(v.num, precision), Exact: decimalExact(v.num), Count: maxCount}
+	return rationalCell(v.num, maxCount, precision)
 }
 
 func applyUnary(op exprTokKind, v exprVal) (exprVal, error) {
@@ -265,7 +281,7 @@ func evalBinary(op exprTokKind, evalLeft, evalRight func() (exprVal, error)) (ex
 			}
 			res.Quo(lv.num, rv.num)
 		}
-		return exprVal{kind: valNum, num: res}, nil
+		return exprVal{kind: valNum, num: res}, checkRational(res)
 	case tokEq, tokNeq, tokLt, tokLte, tokGt, tokGte:
 		cmp, comparable := compareExprVals(lv, rv)
 		if !comparable {
@@ -398,7 +414,8 @@ func evalFunc(name string, args []*exprNode, eval func(*exprNode) (exprVal, erro
 			}
 			digits = int(d64)
 		}
-		return exprVal{kind: valNum, num: roundRatHalfAway(v.num, digits)}, nil
+		rounded := roundRatHalfAway(v.num, digits)
+		return exprVal{kind: valNum, num: rounded}, checkRational(rounded)
 	case "FLOOR", "CEIL":
 		v, err := eval(args[0])
 		if err != nil {

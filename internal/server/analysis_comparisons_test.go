@@ -157,3 +157,53 @@ func TestAnalysisComparisonTinyFiniteRatioReopensAsExactTextInsteadOfNumericZero
 		t.Fatal("tiny comparison was stored as a lossy numeric value", rows, err)
 	}
 }
+
+func TestCalculatedNegativeLongNumberSurvivesQuerySnapshotAndExport(t *testing.T) {
+	app, file := setupProApp(t)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := analysis.Query{
+		Source: "wb:" + app.currentWorkbook().Sheets[0].Name, HeaderRow: 1,
+		Transforms: []analysis.Transform{{ID: "D_large", Name: "计算值", Op: "expr", Arg: "-1e300 * 1e300"}},
+		Metrics:    []analysis.Metric{{Field: "D_large", Aggregate: "min"}},
+	}
+	job := completedRecipeAnalysis(t, app, q)
+	want := "-1" + strings.Repeat("0", 600)
+	if job.Result.Grand.Exact != want || job.Result.Grand.Count == 0 {
+		t.Fatalf("grand count %d, exact length %d", job.Result.Grand.Count, len(job.Result.Grand.Exact))
+	}
+	if rec := reconcilePost(t, app, snapshotRoute, snapshotSaveRequest(app, job, 0)); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if got := snapshotStoreForTest(t).Items[0].Result.Grand.Exact; got != want {
+		t.Fatalf("snapshot changed the exact value: length %d", len(got))
+	}
+	for _, format := range []string{"xlsx", "csv"} {
+		rec := analysisRequest(t, app, "GET", "/api/analysis/export?id="+job.ID+"&format="+format, "")
+		if rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		if format == "csv" {
+			rows, err := csv.NewReader(rec.Body).ReadAll()
+			if err != nil || len(rows) < 2 || len(rows[1]) != 2 || rows[1][1] != want {
+				t.Fatalf("CSV changed the exact negative value, rows=%d err=%v", len(rows), err)
+			}
+			continue
+		}
+		exported := filepath.Join(t.TempDir(), "long.xlsx")
+		if err := os.WriteFile(exported, rec.Body.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		book := openTreeTestApp(t, exported).currentWorkbook()
+		rows, err := book.ReadRowsWithOptionsContext(t.Context(), book.GetCachedIndex(book.Sheets[0].Path), 1, 1, 1, 2, workbook.RowReadOptions{})
+		if err != nil || len(rows) != 1 || len(rows[0].Cells) != 2 || rows[0].Cells[1].Type != "inlineStr" || rows[0].Cells[1].Raw != want {
+			t.Fatalf("XLSX changed the long exact value, rows=%d err=%v", len(rows), err)
+		}
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("input workbook changed", err)
+	}
+}

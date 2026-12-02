@@ -13,6 +13,7 @@ import {
   AnalysisDashboardController,
   type AnalysisDashboardState,
 } from './dashboard.ts';
+import { WorkspaceQueryControls } from './workspace-query-controls.ts';
 import { FormulaBuilderModal } from './formula-builder.ts';
 import { AnalysisPivotView, type EditableAnalysisQuery } from './pivot-view.ts';
 import { QueryEditor } from './query-editor.ts';
@@ -552,6 +553,35 @@ test('AnalysisDashboardController supports multi-widget views without requery, g
     } finally {
       Reflect.set(globalThis, 'IntersectionObserver', prevIO);
     }
+  } finally {
+    dom.restore();
+  }
+});
+
+test('auto-run checks both the owning draft and the checkbox when its timer fires', (t) => {
+  const dom = installDom({ fromIndexHtml: true });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const auto = document.getElementById('analysisAutoRun');
+    assert.ok(auto instanceof HTMLInputElement);
+    auto.checked = true;
+    const state = { query: makeQuery(), opened: true, tab: 'pivot', fields: [], fieldsReady: true, fieldsLoading: false, activeResult: null };
+    const editor = new QueryEditor(state, () => {}, () => Promise.resolve());
+    let runs = 0;
+    const controls = new WorkspaceQueryControls(state, editor, () => {}, () => { runs++; return Promise.resolve(); });
+    controls.changed();
+    state.query = makeQuery();
+    t.mock.timers.tick(400);
+    assert.equal(runs, 0);
+    controls.changed();
+    auto.checked = false;
+    t.mock.timers.tick(400);
+    assert.equal(runs, 0);
+    auto.checked = true;
+    controls.changed();
+    controls.changed();
+    t.mock.timers.tick(400);
+    assert.equal(runs, 1);
   } finally {
     dom.restore();
   }

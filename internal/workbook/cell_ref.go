@@ -7,29 +7,6 @@ import (
 	"excellens/internal/formats"
 )
 
-func parseDimension(ref string) (minRow, maxRow, maxCol int) {
-	parts := strings.Split(ref, ":")
-	if len(parts) == 0 {
-		return
-	}
-	_, r1, c1, err := parseCellRef(parts[0])
-	if err == nil {
-		minRow, maxRow, maxCol = r1, r1, c1
-	}
-	if len(parts) > 1 {
-		_, r2, c2, err := parseCellRef(parts[1])
-		if err == nil {
-			if r2 > maxRow {
-				maxRow = r2
-			}
-			if c2 > maxCol {
-				maxCol = c2
-			}
-		}
-	}
-	return
-}
-
 func ParseCellRef(ref string) (col, row int, err error) {
 	_, row, col, err = parseCellRef(ref)
 	return

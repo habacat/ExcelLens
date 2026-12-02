@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"slices"
@@ -68,7 +69,7 @@ func previousYearPeriodKey(s string) (string, bool) {
 	return "", false
 }
 
-func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, precision int, memory *queryMemory) error {
+func applySeriesComparison(ctx context.Context, cells []*Cell, fullKeys [][]string, metric Metric, precision int, memory *queryMemory) error {
 	n := len(cells)
 	if n == 0 {
 		return nil
@@ -79,6 +80,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 	}
 	rats := make([]*big.Rat, n)
 	for i, c := range cells {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if validComparisonCell(*c, metric) {
 			if r, ok := new(big.Rat).SetString(c.Exact); ok {
 				rats[i] = r
@@ -99,11 +103,17 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 		}
 		asc := metric.Comparison == "rank_asc"
 		slices.SortStableFunc(valid, func(a, b item) int {
+			if ctx.Err() != nil {
+				return 0
+			}
 			if asc {
 				return a.val.Cmp(b.val)
 			}
 			return b.val.Cmp(a.val)
 		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		ranks := make([]int, n)
 		curRank := 0
 		for pos, it := range valid {
@@ -117,6 +127,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 			ranks[it.idx] = curRank
 		}
 		for i, c := range cells {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			v := &ComparedValue{Mode: metric.Comparison, Axis: axis}
 			if ranks[i] == 0 {
 				v.Status, v.Display = "empty", "无有效值"
@@ -140,6 +153,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 			}
 		}
 		for i, c := range cells {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			v := &ComparedValue{Mode: metric.Comparison, Axis: axis, Percent: isPct}
 			prevIdx := i - 1
 			if isYoY {
@@ -174,6 +190,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 				}
 			} else {
 				diff := new(big.Rat).Sub(rats[i], rats[prevIdx])
+				if err := checkRational(diff); err != nil {
+					return err
+				}
 				v.Numerator = decimalExact(diff)
 				v.Denominator = decimalExact(rats[prevIdx])
 				if isPct {
@@ -181,6 +200,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 						v.Status, v.Display = "zero_denominator", "分母为0"
 					} else {
 						ratio := new(big.Rat).Quo(diff, rats[prevIdx])
+						if err := checkRational(ratio); err != nil {
+							return err
+						}
 						v.Exact = decimalExact(ratio)
 						v.Display = decimalDisplay(new(big.Rat).Mul(ratio, big.NewRat(100, 1)), precision) + "%"
 					}
@@ -200,6 +222,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 			win = 3
 		}
 		for i, c := range cells {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			v := &ComparedValue{Mode: metric.Comparison, Axis: axis}
 			start := max(0, i-win+1)
 			sum := new(big.Rat)
@@ -207,6 +232,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 			for k := start; k <= i; k++ {
 				if rats[k] != nil {
 					sum.Add(sum, rats[k])
+					if err := checkRational(sum); err != nil {
+						return err
+					}
 					cnt++
 				}
 			}
@@ -214,6 +242,9 @@ func applySeriesComparison(cells []*Cell, fullKeys [][]string, metric Metric, pr
 				v.Status, v.Display = "empty", "无有效值"
 			} else {
 				avg := new(big.Rat).Quo(sum, new(big.Rat).SetInt64(cnt))
+				if err := checkRational(avg); err != nil {
+					return err
+				}
 				v.Exact = decimalExact(avg)
 				v.Display = decimalDisplay(avg, precision)
 			}

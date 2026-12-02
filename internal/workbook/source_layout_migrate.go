@@ -9,10 +9,6 @@ import (
 	"os"
 )
 
-func readOOXMLSourceLayout(idx *SheetIndex, digits ...float64) (SourceLayout, error) {
-	return readOOXMLSourceLayoutContext(context.Background(), idx, digits...)
-}
-
 // Older metadata is rebuilt once from the cached XML token stream, including
 // layout-only rows omitted from the content index. Cell values are skipped as
 // bounded byte spans, not decoded or retained. Warm reads use the versioned sidecar.

@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"math/big"
 	"slices"
@@ -86,18 +87,21 @@ func compileMetrics(metrics []Metric) metricPlan {
 	return p
 }
 
-func (p metricPlan) evalMetric(index int, metric Metric, accs []accumulator, precision int) Cell {
+func (p metricPlan) evalMetric(ctx context.Context, index int, metric Metric, accs []accumulator, precision int) (Cell, error) {
+	if err := ctx.Err(); err != nil {
+		return Cell{}, err
+	}
 	if metric.Aggregate == "formula" {
 		if index >= 0 && index < len(p.formulas) && p.formulas[index] != nil {
-			return p.formulas[index].EvalAggregate(accs, precision)
+			return p.formulas[index].EvalAggregate(ctx, accs, precision)
 		}
-		return Cell{}
+		return Cell{}, nil
 	}
 	slot := p.slots[index]
 	if slot < 0 || slot >= len(accs) {
-		return Cell{}
+		return Cell{}, nil
 	}
-	return accs[slot].result(metric.Aggregate, precision)
+	return accs[slot].result(ctx, metric.Aggregate, precision)
 }
 
 func (p metricPlan) prepare(values map[string]Value, inputs []metricInput) {
@@ -120,6 +124,7 @@ type accumulator struct {
 	distinct            map[string]struct{}
 	samples             []*big.Rat
 	sorted              bool
+	numericBytes        int64 // maximum charged capacity of the four retained rational states
 }
 
 func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) error {
@@ -145,7 +150,7 @@ func (a *accumulator) addSample(d *big.Rat, memory *queryMemory) error {
 		if memory.samples >= MaxQuantileSamples {
 			return errQuantileLimit
 		}
-		if err := memory.reserve(48); err != nil {
+		if err := memory.reserve(48 + rationalBytes(d)); err != nil {
 			return err
 		}
 		memory.samples++
@@ -199,6 +204,25 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 	if needs.max && (a.max == nil || d.Cmp(a.max) > 0) {
 		a.max = new(big.Rat).Set(d)
 	}
+	return a.checkStorage(memory)
+}
+
+func (a *accumulator) checkStorage(memory *queryMemory) error {
+	if err := checkRational(a.sum); err != nil {
+		return err
+	}
+	if err := checkRational(a.sumSq); err != nil {
+		return err
+	}
+	if memory != nil {
+		size := rationalBytes(a.sum) + rationalBytes(a.sumSq) + rationalBytes(a.min) + rationalBytes(a.max)
+		if size > a.numericBytes {
+			if err := memory.reserve(size - a.numericBytes); err != nil {
+				return err
+			}
+			a.numericBytes = size
+		}
+	}
 	return nil
 }
 
@@ -239,33 +263,33 @@ func sqrtRat(v *big.Rat) *big.Rat {
 	return r
 }
 
-func (a *accumulator) exactRat(agg string) (*big.Rat, int64) {
+func (a *accumulator) exactRat(ctx context.Context, agg string) (*big.Rat, int64, error) {
 	count := a.numericCount
 	switch agg {
 	case "count":
-		return new(big.Rat).SetInt64(a.count), a.count
+		return new(big.Rat).SetInt64(a.count), a.count, nil
 	case "distinct":
-		return new(big.Rat).SetInt64(int64(len(a.distinct))), a.count
+		return new(big.Rat).SetInt64(int64(len(a.distinct))), a.count, nil
 	case "sum":
 		if a.numericCount == 0 || a.sum == nil {
-			return nil, 0
+			return nil, 0, nil
 		}
-		return new(big.Rat).Set(a.sum), count
+		return new(big.Rat).Set(a.sum), count, nil
 	case "average":
 		if count > 0 && a.sum != nil {
-			return new(big.Rat).Quo(a.sum, new(big.Rat).SetInt64(count)), count
+			return new(big.Rat).Quo(a.sum, new(big.Rat).SetInt64(count)), count, nil
 		}
 	case "min":
 		if a.min != nil {
-			return new(big.Rat).Set(a.min), count
+			return new(big.Rat).Set(a.min), count, nil
 		}
 	case "max":
 		if a.max != nil {
-			return new(big.Rat).Set(a.max), count
+			return new(big.Rat).Set(a.max), count, nil
 		}
 	case "stddev":
 		if count < 2 || a.sum == nil || a.sumSq == nil {
-			return nil, count
+			return nil, count, nil
 		}
 		nRat := new(big.Rat).SetInt64(count)
 		sumSqMean := new(big.Rat).Mul(a.sum, a.sum)
@@ -275,42 +299,61 @@ func (a *accumulator) exactRat(agg string) (*big.Rat, int64) {
 			m2 = new(big.Rat)
 		}
 		variance := new(big.Rat).Quo(m2, new(big.Rat).SetInt64(count-1))
-		return sqrtRat(variance), count
+		return sqrtRat(variance), count, nil
 	case "median", "p25", "p75", "p90", "p95":
 		if len(a.samples) == 0 {
-			return nil, 0
+			return nil, 0, nil
 		}
 		if !a.sorted {
-			slices.SortFunc(a.samples, func(x, y *big.Rat) int { return x.Cmp(y) })
+			// Once canceled, skip costly big.Int comparisons, then discard the ordering.
+			slices.SortFunc(a.samples, func(x, y *big.Rat) int {
+				if ctx.Err() != nil {
+					return 0
+				}
+				return x.Cmp(y)
+			})
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
 			a.sorted = true
 		}
 		lo, hi, frac, err := QuantileRanks(int64(len(a.samples)), quantileProb(agg), false)
 		if err != nil {
-			return nil, int64(len(a.samples))
+			return nil, int64(len(a.samples)), nil
 		}
-		return InterpolateQuantile(a.samples[lo], a.samples[hi], frac), int64(len(a.samples))
+		return InterpolateQuantile(a.samples[lo], a.samples[hi], frac), int64(len(a.samples)), nil
 	}
-	return nil, count
+	return nil, count, nil
 }
 
-func (a *accumulator) result(agg string, precision int) Cell {
-	var v *big.Rat
-	var count int64
-	if agg == "sum" {
-		count = a.numericCount
-		v = a.sum
-		if v == nil {
-			v = new(big.Rat)
-		}
-	} else {
-		v, count = a.exactRat(agg)
-	}
+func rationalCell(v *big.Rat, count int64, precision int) (Cell, error) {
 	if v == nil {
-		return Cell{Count: count}
+		return Cell{Count: count}, nil
 	}
-	display := decimalDisplay(v, precision)
+	if err := checkRational(v); err != nil {
+		return Cell{}, err
+	}
+	return Cell{Display: decimalDisplay(v, precision), Exact: decimalExact(v), Count: count}, nil
+}
+
+func (a *accumulator) result(ctx context.Context, agg string, precision int) (Cell, error) {
 	if agg == "count" || agg == "distinct" {
-		display = strconv.FormatInt(v.Num().Int64(), 10)
+		n := a.count
+		if agg == "distinct" {
+			n = int64(len(a.distinct))
+		}
+		value := strconv.FormatInt(n, 10)
+		return Cell{Display: value, Exact: value, Count: a.count}, nil
 	}
-	return Cell{Display: display, Exact: decimalExact(v), Count: count}
+	if agg == "sum" {
+		if a.sum == nil {
+			return rationalCell(new(big.Rat), a.numericCount, precision)
+		}
+		return rationalCell(a.sum, a.numericCount, precision)
+	}
+	v, count, err := a.exactRat(ctx, agg)
+	if err != nil {
+		return Cell{}, err
+	}
+	return rationalCell(v, count, precision)
 }

@@ -175,8 +175,7 @@ func TestCatalogueConfirmationRequiresPreparedIndexAndSourceIdentityAtPublicatio
 	if _, err := wb.ConfirmCatalogue(context.Background(), meta, nil, nil); err == nil || wb.GetCachedIndex(meta.Path) != nil {
 		t.Fatal("confirmation implicitly built an index", err)
 	}
-	idx, err := wb.BuildIndex(meta, nil, nil)
-	if err != nil {
+	if _, err := wb.BuildIndex(meta, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(wb.worksheetCataloguePath(meta)); err != nil {
@@ -186,7 +185,7 @@ func TestCatalogueConfirmationRequiresPreparedIndexAndSourceIdentityAtPublicatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx = reopened.GetCachedIndex(meta.Path)
+	idx := reopened.GetCachedIndex(meta.Path)
 	replacement := catalogueSourceParts()
 	replacement["xl/workbook.xml"] = strings.Replace(replacement["xl/workbook.xml"], "$B$2", "$C$2", 1)
 	replacementFile := writeCatalogueZIPFixture(t, replacement, false)

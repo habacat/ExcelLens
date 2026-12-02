@@ -73,10 +73,6 @@ func (w *externalRowWriter) uvar(v uint64) error {
 	n := binary.PutUvarint(b[:], v)
 	return w.bytes(b[:n])
 }
-func (w *externalRowWriter) begin(count, cols int) (int64, error) {
-	return w.beginStyled(count, cols, 0)
-}
-
 func (w *externalRowWriter) beginStyled(count, cols, style int) (int64, error) {
 	if w.rows >= maxExternalRows {
 		return 0, fmt.Errorf("数据超过 %d 行的索引安全上限，请分批查看", maxExternalRows)

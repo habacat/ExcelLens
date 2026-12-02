@@ -6,6 +6,7 @@ package analysis
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -17,12 +18,13 @@ const MaxSourceColumns = 256
 const MaxSourceFields = 80
 
 type Value struct {
-	Text             string `json:"text"`
-	Display          string `json:"display,omitempty"`
-	Numeric          bool   `json:"numeric,omitempty"`
-	MissingCache     bool   `json:"missingCache,omitempty"`
-	ConversionFailed bool   `json:"conversionFailed,omitempty"`
-	Textual          bool   `json:"textual,omitempty"` // trusted text eligibility; not type inference
+	exact            *big.Rat // immutable calculated number for this row only, never serialized or inferred from text
+	Text             string   `json:"text"`
+	Display          string   `json:"display,omitempty"`
+	Numeric          bool     `json:"numeric,omitempty"`
+	MissingCache     bool     `json:"missingCache,omitempty"`
+	ConversionFailed bool     `json:"conversionFailed,omitempty"`
+	Textual          bool     `json:"textual,omitempty"` // trusted text eligibility; not type inference
 }
 type Record struct {
 	Number   int              `json:"number"`

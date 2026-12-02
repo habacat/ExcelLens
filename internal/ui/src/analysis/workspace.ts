@@ -4,16 +4,13 @@
  * dashboard, editable scratch sheets, recipes, text clustering, issues,
  * multi-table composition, snapshots, and draft recovery.
  */
-import { QueryEditor, parseAggregateKind } from './query-editor.ts';
+import { QueryEditor } from './query-editor.ts';
 import type {
   AnalysisField,
   AnalysisFieldsResponse,
-  AnalysisMetric,
   AnalysisQueryStatusResponse,
   AnalysisReport,
   AnalysisResult,
-  AnalysisSortOrder,
-  AnalysisTransform,
   CompositionDefinition,
   CompositionTaskResult,
   DrillRow,
@@ -57,7 +54,7 @@ import {
   type MutableAnalysisWorkspace,
 } from './dashboard.ts';
 import { AnalysisDrafts, type AnalysisDraftRecord } from './drafts.ts';
-import { FormulaBuilderModal, type FormulaBuilderMode } from './formula-builder.ts';
+import { WorkspaceQueryControls } from './workspace-query-controls.ts';
 import { AnalysisIssues } from './issues.ts';
 import {
   AnalysisPivotView,
@@ -221,10 +218,7 @@ interface AnalysisWorkspaceInternalState {
 
 const VALID_TONES = new Set<string>(['info', 'success', 'warning', 'error']);
 const VALID_TABS = new Set<string>(['pivot', 'dashboard', 'sheets', 'templates']);
-const VALID_ZONES = new Set<string>(['rows', 'columns', 'values']);
 const VALID_SOURCE_MODES = new Set<string>(['full', 'filtered', 'visible', 'selection']);
-const VALID_SORTS = new Set<string>(['', 'value_desc', 'value_asc', 'label_asc', 'label_desc']);
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -253,10 +247,6 @@ function getHttpStatus(error: unknown): number | undefined {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseSortOrder(raw: string): AnalysisSortOrder {
-  return VALID_SORTS.has(raw) ? (raw as AnalysisSortOrder) : 'value_desc';
 }
 
 function parseSourceMode(raw: string): AnalysisSourceMode {
@@ -311,10 +301,9 @@ export class AnalysisWorkspace {
   public readonly composition: CompositionPanel;
   public readonly snapshots: SnapshotsController;
   public readonly recovery: RecoveryJournal<AnalysisDraftRecord>;
-  private readonly formulaBuilder = new FormulaBuilderModal();
+  private readonly queryControls: WorkspaceQueryControls;
 
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
-  private autoRunTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(root: HTMLElement, options: AnalysisWorkspaceOptions) {
     this.root = root;
@@ -398,11 +387,12 @@ export class AnalysisWorkspace {
       (text, tone) => this.toast(text, tone),
       (field) => this.loadFieldProfile(field),
       {
-        onMutate: () => this.onQueryMutated(),
-        onOpenFormula: (mode, opts) => this.openFormulaBuilder(mode, opts),
+        onMutate: () => this.queryControls.changed(),
+        onOpenFormula: (mode, opts) => this.queryControls.openFormula(mode, opts),
         loadFrequentValues: (fieldId) => this.loadFrequentValues(fieldId),
       },
     );
+    this.queryControls = new WorkspaceQueryControls(this.state, this.queryEditor, toastFn, () => this.run());
     this.drafts = new AnalysisDrafts();
     this.compositionTasks = new SourceTasks({
       api: this.api,
@@ -806,94 +796,6 @@ export class AnalysisWorkspace {
     };
   }
 
-  private markQueryDirty(dirty: boolean): void {
-    const badge = byId('analysisDirtyBadge');
-    if (badge) badge.hidden = !dirty || !this.state.activeResult;
-    const runBtn = queryButton('analysisRun');
-    if (runBtn) runBtn.classList.toggle('is-dirty', dirty && Boolean(this.state.activeResult));
-  }
-
-  private onQueryMutated(): void {
-    this.markQueryDirty(true);
-    const auto = byId('analysisAutoRun');
-    if (!(auto instanceof HTMLInputElement) || !auto.checked) return;
-    if (!this.state.opened || !this.state.fieldsReady || this.state.fieldsLoading) return;
-    if (this.autoRunTimer !== undefined) clearTimeout(this.autoRunTimer);
-    this.autoRunTimer = setTimeout(() => {
-      this.autoRunTimer = undefined;
-      if (!this.state.opened || this.state.tab !== 'pivot' || !this.state.query) return;
-      const q = this.state.query;
-      const measures = effectiveMetrics(q);
-      const validMeasures = measures.every(
-        (m) =>
-          m.aggregate === 'count' ||
-          (m.aggregate === 'formula' ? Boolean(m.formula?.trim()) : Boolean(m.field)),
-      );
-      const hasContent =
-        q.rows.length > 0 ||
-        q.columns.length > 0 ||
-        measures.some((m) => m.aggregate !== 'count' || Boolean(m.field));
-      if (validMeasures && hasContent) {
-        void this.run();
-      }
-    }, 360);
-  }
-
-  private openFormulaBuilder(
-    mode: FormulaBuilderMode,
-    options: { readonly editTransform?: AnalysisTransform; readonly editMetric?: AnalysisMetric } = {},
-  ): void {
-    const q = this.state.query;
-    if (!q) return;
-    this.formulaBuilder.open({
-      mode,
-      fields: this.queryEditor.allFields(),
-      editTransform: options.editTransform,
-      editMetric: options.editMetric,
-      onApplyTransform: (transform, isEdit) => {
-        if (isEdit && options.editTransform) {
-          options.editTransform.name = transform.name;
-          options.editTransform.source = transform.source;
-          options.editTransform.op = transform.op;
-          options.editTransform.arg = transform.arg;
-        } else {
-          if (q.transforms.length >= 12) {
-            this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
-            return;
-          }
-          q.transforms.push(transform);
-        }
-        this.queryEditor.renderFields();
-        this.queryEditor.renderBuilder();
-        this.onQueryMutated();
-      },
-      onApplyMetric: (metric, isEdit) => {
-        if (isEdit && options.editMetric) {
-          options.editMetric.name = metric.name;
-          options.editMetric.formula = metric.formula;
-          options.editMetric.aggregate = 'formula';
-          options.editMetric.field = '';
-        } else {
-          if (!q.metrics.length && q.value) {
-            q.metrics.push({ field: q.value, aggregate: q.aggregate, name: '' });
-          }
-          if (q.metrics.length >= 6) {
-            this.toast(localize('ui.queryEditor.upIndicatorsPerAnalysis'), 'warning');
-            return;
-          }
-          q.metrics.push(metric);
-        }
-        const first = q.metrics[0];
-        if (first) {
-          q.value = first.aggregate === 'formula' ? '' : first.field || '';
-          q.aggregate = first.aggregate;
-        }
-        this.queryEditor.renderBuilder();
-        this.onQueryMutated();
-      },
-    });
-  }
-
   private async loadFrequentValues(
     fieldId: string,
   ): Promise<readonly { readonly value: string; readonly count: number }[]> {
@@ -1150,10 +1052,7 @@ export class AnalysisWorkspace {
       clearTimeout(this.toastTimer);
       this.toastTimer = undefined;
     }
-    if (this.autoRunTimer !== undefined) {
-      clearTimeout(this.autoRunTimer);
-      this.autoRunTimer = undefined;
-    }
+    this.queryControls.cancelAutoRun();
     this.root.classList.remove('is-presenting');
     this.dashboardController.resetRuntimeState();
     this.state.dashboardObserver?.disconnect();
@@ -1543,6 +1442,7 @@ export class AnalysisWorkspace {
             value: item.value,
           });
           this.queryEditor.renderRules();
+          this.queryControls.changed();
           this.toast(localize('ui.workspace.filtersAdded', { name: field.name }), 'success');
         };
         const count = document.createElement('span');
@@ -1690,10 +1590,7 @@ export class AnalysisWorkspace {
   }
 
   private async run(): Promise<void> {
-    if (this.autoRunTimer !== undefined) {
-      clearTimeout(this.autoRunTimer);
-      this.autoRunTimer = undefined;
-    }
+    this.queryControls.cancelAutoRun();
     ++this.state.reportOpenSerial;
     if (!this.state.fieldsReady || this.state.fieldsLoading || !this.state.fields.length) {
       this.toast(localize('ui.workspace.successfullyReadFieldsSelectedRange'), 'warning');
@@ -1746,7 +1643,7 @@ export class AnalysisWorkspace {
     }));
     revalidateChartExport();
     this.pivotView.bindTreeResult();
-    this.markQueryDirty(false);
+    this.queryControls.markDirty(false);
     return true;
   }
 
@@ -2207,161 +2104,6 @@ export class AnalysisWorkspace {
     requireButton('analysisLoadFields').addEventListener('click', () => {
       void this.loadFields();
     });
-    requireInput('analysisFieldSearch').addEventListener('input', () => this.queryEditor.renderFields());
-    this.root.querySelectorAll<HTMLElement>('[data-analysis-zone]').forEach((zone) => {
-      zone.addEventListener('dragover', (e: DragEvent) => {
-        e.preventDefault();
-        zone.classList.add('drag-over');
-      });
-      zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
-      zone.addEventListener('drop', (e: DragEvent) => {
-        e.preventDefault();
-        zone.classList.remove('drag-over');
-        const id = e.dataTransfer?.getData('text/plain') ?? '';
-        const targetZone = zone.dataset.analysisZone ?? '';
-        if (id && VALID_ZONES.has(targetZone)) {
-          this.queryEditor.addField(id, targetZone as 'rows' | 'columns' | 'values');
-        }
-      });
-    });
-
-    requireSelect('analysisLayout').addEventListener('change', () => {
-      if (this.state.query) {
-        this.state.query.layout = requireSelect('analysisLayout').value === 'tree' ? 'tree' : '';
-        this.onQueryMutated();
-      }
-    });
-    requireSelect('analysisAggregate').addEventListener('change', () => {
-      const q = this.state.query;
-      if (!q) return;
-      q.aggregate = parseAggregateKind(requireSelect('analysisAggregate').value);
-      const first = q.metrics[0];
-      if (first) first.aggregate = q.aggregate;
-      this.onQueryMutated();
-    });
-    requireSelect('analysisSort').addEventListener('change', () => {
-      if (this.state.query) {
-        this.state.query.sort = parseSortOrder(requireSelect('analysisSort').value);
-        this.onQueryMutated();
-      }
-    });
-    const colSortSelect = byId('analysisColumnSort');
-    if (colSortSelect instanceof HTMLSelectElement) {
-      colSortSelect.addEventListener('change', () => {
-        if (this.state.query) {
-          this.state.query.columnSort = parseSortOrder(colSortSelect.value);
-          this.onQueryMutated();
-        }
-      });
-    }
-    const fltLogicSelect = byId('analysisFilterLogic');
-    if (fltLogicSelect instanceof HTMLSelectElement) {
-      fltLogicSelect.addEventListener('change', () => {
-        if (this.state.query) {
-          this.state.query.filterLogic = fltLogicSelect.value === 'or' ? 'or' : '';
-          this.onQueryMutated();
-        }
-      });
-    }
-    requireInput('analysisTop').addEventListener('change', () => {
-      if (this.state.query) {
-        this.state.query.top = Number(requireInput('analysisTop').value);
-        this.onQueryMutated();
-      }
-    });
-    requireInput('analysisPrecision').addEventListener('change', () => {
-      if (this.state.query) {
-        this.state.query.precision = Number(requireInput('analysisPrecision').value);
-        this.onQueryMutated();
-      }
-    });
-
-    // Studio UI chrome controls
-    const wsMenu = byId('analysisWorkspaceMenu');
-    if (wsMenu instanceof HTMLDetailsElement) {
-      wsMenu.querySelectorAll('button').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          wsMenu.open = false;
-        });
-      });
-    }
-    queryButton('analysisToggleSidebar')?.addEventListener('click', () => {
-      this.root.querySelector('.analysis-layout')?.classList.toggle('is-sidebar-collapsed');
-      setTimeout(() => resizeCharts(), 50);
-    });
-    queryButton('analysisFormulaRowBtn')?.addEventListener('click', () => {
-      this.openFormulaBuilder('expr');
-    });
-    queryButton('analysisFormulaMetricBtn')?.addEventListener('click', () => {
-      this.openFormulaBuilder('metric');
-    });
-    queryButton('analysisAddHaving')?.addEventListener('click', () => {
-      this.queryEditor.addHavingRule();
-    });
-    const viewModeGroup = byId('analysisViewMode');
-    viewModeGroup?.addEventListener('click', (e: MouseEvent) => {
-      const btn =
-        e.target instanceof Element
-          ? e.target.closest<HTMLButtonElement>('button[data-view-mode]')
-          : null;
-      const mode = btn?.dataset.viewMode;
-      if (mode !== 'split' && mode !== 'chart' && mode !== 'table') return;
-      viewModeGroup.querySelectorAll<HTMLButtonElement>('button[data-view-mode]').forEach((b) => {
-        b.classList.toggle('is-active', b.dataset.viewMode === mode);
-      });
-      const chartCard = byId('analysisChartCard');
-      const tableCard = byId('analysisTableCard');
-      if (chartCard) chartCard.hidden = mode === 'table';
-      if (tableCard) tableCard.hidden = mode === 'chart';
-      const panel = this.root.querySelector<HTMLElement>('[data-analysis-panel="pivot"]');
-      if (panel) panel.dataset.viewMode = mode;
-      if (mode !== 'table') setTimeout(() => resizeCharts(), 40);
-    });
-    const chartLabelsToggle = byId('analysisChartLabelsToggle');
-    if (chartLabelsToggle instanceof HTMLInputElement) {
-      chartLabelsToggle.addEventListener('change', () => this.pivotView.renderChart());
-    }
-    const refModeSel = byId('analysisChartRefMode');
-    const refValInput = byId('analysisChartRefValue');
-    if (refModeSel instanceof HTMLSelectElement) {
-      refModeSel.addEventListener('change', () => {
-        if (refValInput instanceof HTMLInputElement) {
-          refValInput.hidden = refModeSel.value !== 'fixed';
-        }
-        this.pivotView.renderChart();
-      });
-    }
-    if (refValInput instanceof HTMLInputElement) {
-      refValInput.addEventListener('change', () => this.pivotView.renderChart());
-    }
-    const pivotSearch = byId('analysisPivotSearch');
-    if (pivotSearch instanceof HTMLInputElement) {
-      pivotSearch.addEventListener('input', () => {
-        this.pivotView.pivotSearch = pivotSearch.value;
-        this.pivotView.renderPivot();
-      });
-    }
-    const pivotStyleGroup = byId('analysisPivotStyle');
-    pivotStyleGroup?.addEventListener('click', (e: MouseEvent) => {
-      const btn =
-        e.target instanceof Element
-          ? e.target.closest<HTMLButtonElement>('button[data-pivot-style]')
-          : null;
-      const st = btn?.dataset.pivotStyle;
-      if (st !== 'none' && st !== 'bars' && st !== 'heat' && st !== 'sign') return;
-      this.pivotView.pivotStyle = st;
-      pivotStyleGroup
-        .querySelectorAll<HTMLButtonElement>('button[data-pivot-style]')
-        .forEach((b) => b.classList.toggle('is-active', b.dataset.pivotStyle === st));
-      this.pivotView.renderPivot();
-    });
-    queryButton('analysisPivotCopy')?.addEventListener('click', () => {
-      void this.pivotView.copyPivotTable();
-    });
-
-    requireButton('analysisChartImage').addEventListener('click', () =>
-      this.pivotView.exportChartImage(),
-    );
     queryButton('analysisSnapshotsOpen')?.addEventListener('click', () => this.snapshots.open());
     queryButton('analysisSnapshotSave')?.addEventListener('click', () => {
       const c = this.state.chartCapture;
@@ -2376,67 +2118,8 @@ export class AnalysisWorkspace {
         });
       }
     });
-    requireSelect('analysisChartSelect').addEventListener('change', () =>
-      this.pivotView.setChartMode(),
-    );
-    requireSelect('analysisChartMetric').addEventListener('change', () => {
-      const idx = Number(requireSelect('analysisChartMetric').value) || 0;
-      if (this.state.query) this.state.query.chartMetric = idx;
-      if (this.state.activeResultQuery) this.state.activeResultQuery.chartMetric = idx;
-      this.pivotView.renderChart();
-    });
-
-    requireButton('analysisAddMetric').addEventListener('click', () => this.queryEditor.addMetric(''));
-    requireButton('analysisAddFilter').addEventListener('click', () => {
-      const firstField = this.state.fields[0];
-      const q = this.state.query;
-      if (!firstField || !q) return;
-      if (q.filters.length >= 8) {
-        this.toast(localize('ui.workspace.maximumFilteringCriteria'), 'warning');
-        return;
-      }
-      q.filters.push({ field: firstField.id, op: 'eq', value: '' });
-      this.queryEditor.renderRules();
-    });
-    requireButton('analysisAddConversion').addEventListener('click', () => {
-      const firstField = this.state.fields[0];
-      const q = this.state.query;
-      if (!firstField || !q) return;
-      if (q.transforms.length >= 12) {
-        this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
-        return;
-      }
-      q.transforms.push({
-        id: `D_${Date.now().toString(36)}_${q.transforms.length}`,
-        name: localize('ui.workspace.conversionDate'),
-        source: firstField.id,
-        op: 'date',
-        arg: 'auto',
-      });
-      this.queryEditor.renderFields();
-      this.queryEditor.renderBuilder();
-      this.onQueryMutated();
-    });
-    requireButton('analysisAddTransform').addEventListener('click', () => {
-      const firstField = this.state.fields[0];
-      const q = this.state.query;
-      if (!firstField || !q) return;
-      if (q.transforms.length >= 12) {
-        this.toast(localize('ui.workspace.upCalculationColumns'), 'warning');
-        return;
-      }
-      q.transforms.push({
-        id: `D_${Date.now().toString(36)}_${q.transforms.length}`,
-        name: localize('ui.workspace.calculateColumn', { count: q.transforms.length + 1 }),
-        source: firstField.id,
-        op: 'trim',
-        arg: '',
-      });
-      this.queryEditor.renderFields();
-      this.queryEditor.renderBuilder();
-      this.onQueryMutated();
-    });
-
+    this.queryControls.bind(this.root);
+    this.pivotView.bindViewControls(this.root);
     requireButton('analysisRun').addEventListener('click', () => {
       void this.run();
     });

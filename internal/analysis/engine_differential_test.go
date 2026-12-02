@@ -115,7 +115,10 @@ func TestPivotRollupMatchesRecordAtATime(t *testing.T) {
 			t.Fatal(k, len(cells))
 		}
 		for i, m := range metrics {
-			want := scalar[k].result(m.Aggregate, q.Precision)
+			want, err := scalar[k].result(t.Context(), m.Aggregate, q.Precision)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if !reflect.DeepEqual(cells[i], want) {
 				t.Fatalf("%v %s: got %+v want %+v", k, m.Aggregate, cells[i], want)
 			}

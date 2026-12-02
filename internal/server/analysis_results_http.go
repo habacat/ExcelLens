@@ -226,10 +226,16 @@ func (a *App) handleAnalysisExport(w http.ResponseWriter, r *http.Request) {
 	if err := writer.Write(escapedHeaders); err != nil {
 		panic(http.ErrAbortHandler)
 	}
-	for _, line := range grid.Rows {
+	for row, line := range grid.Rows {
 		escaped := make([]string, len(line))
 		for i, v := range line {
-			escaped[i] = safeCSVString(v)
+			// The pivot marks engine-generated exact numbers separately from
+			// source labels. Re-parsing them as input would reject long negatives.
+			if grid.NumericValues[row][i] {
+				escaped[i] = v
+			} else {
+				escaped[i] = safeCSVString(v)
+			}
 		}
 		if err := writer.Write(escaped); err != nil {
 			panic(http.ErrAbortHandler)

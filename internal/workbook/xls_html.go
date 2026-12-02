@@ -155,10 +155,6 @@ func (w *Workbook) SetDisplayName(name string) {
 	}
 }
 
-func (w *Workbook) streamHTMLXLSRows(meta SheetMeta, emit func([]string) error, progress func(int64, int64, string)) error {
-	return w.streamHTMLXLSStyled(meta, func(fields []string, _ []int) error { return emit(fields) }, progress)
-}
-
 func (w *Workbook) streamHTMLXLSStyled(meta SheetMeta, emit func([]string, []int) error, progress func(int64, int64, string)) error {
 	target, err := strconv.Atoi(strings.TrimPrefix(meta.Path, "external/html/"))
 	if err != nil || target < 0 || target >= len(w.Sheets) {
@@ -396,9 +392,3 @@ func (h *htmlTableReader) readRaw(name string, limit int, keep bool) (string, er
 }
 
 var htmlWorksheetNames = regexp.MustCompile(`(?is)<x:ExcelWorksheet\b[^>]*>.*?<x:Name\b[^>]*>([^<]*)</x:Name\s*>`)
-
-// target=-1 discovers top-level tables. Indexing subsequently streams only the
-// selected table. Nested tables are rejected explicitly to avoid shifting data.
-func readHTMLTables(src io.Reader, target int, emit func([]string) error) ([]string, error) {
-	return readStyledHTMLTables(src, target, emit, nil, nil)
-}

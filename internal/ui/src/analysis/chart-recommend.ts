@@ -4,7 +4,8 @@
  * value signs to recommend the clearest visual encodings for the current query.
  */
 import type { AnalysisQuery, AnalysisResult } from '../contracts/analysis.ts';
-import { CHART_MODES, chartNumber, type ChartMode } from './charts.ts';
+import { CHART_MODES, type ChartMode } from './chart-types.ts';
+import { chartNumber } from './chart-data.ts';
 
 export interface ChartRecommendation {
   readonly mode: ChartMode;

@@ -220,7 +220,6 @@ func TestClusterQueuedSourceSurvivesOriginalOwnersAndCancellationReleasesLeases(
 
 func TestClusterSourceIdentityScratchChangesAndUntrustedFormatsFailClosed(t *testing.T) {
 	a, file := clusterFixture(t)
-	wb := a.currentWorkbook()
 	job := clusterStart(t, a, "")
 	clusterWait(t, a, job, "done")
 	copyPath := filepath.Join(t.TempDir(), "same-content.xlsx")
@@ -234,7 +233,7 @@ func TestClusterSourceIdentityScratchChangesAndUntrustedFormatsFailClosed(t *tes
 	if out := clusterConfirm(t, a, job, 0, "A"); out.Code != 409 {
 		t.Fatal("identical content at another path reused old candidate", out.Code)
 	}
-	wb = a.currentWorkbook()
+	wb := a.currentWorkbook()
 	if err := a.editAnalysis(wb, func(w *analysis.Workspace) error {
 		w.Sheets = append(w.Sheets, analysis.Sheet{ID: "test", Name: "文字", Columns: []string{"机构"}, Rows: [][]string{{"Alpha"}, {"alpha"}}})
 		return nil

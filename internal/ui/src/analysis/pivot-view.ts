@@ -30,6 +30,7 @@ import { openChartExport, revalidateChartExport } from './chart-export.ts';
 import type { ChartViewSettings } from './chart-export-model.ts';
 import { recommendCharts } from './chart-recommend.ts';
 import {
+  resizeCharts,
   chartNumber,
   drawChart,
   isChartMode,
@@ -277,6 +278,95 @@ export class AnalysisPivotView {
 
   constructor(deps: AnalysisPivotViewDeps) {
     this.d = deps;
+  }
+
+  bindViewControls(root: HTMLElement): void {
+    // Studio UI chrome controls
+    const wsMenu = byId('analysisWorkspaceMenu');
+    if (wsMenu instanceof HTMLDetailsElement) {
+      wsMenu.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          wsMenu.open = false;
+        });
+      });
+    }
+    queryButton('analysisToggleSidebar')?.addEventListener('click', () => {
+      root.querySelector('.analysis-layout')?.classList.toggle('is-sidebar-collapsed');
+      resizeCharts();
+    });
+    const viewModeGroup = byId('analysisViewMode');
+    viewModeGroup?.addEventListener('click', (e: MouseEvent) => {
+      const btn =
+        e.target instanceof Element
+          ? e.target.closest<HTMLButtonElement>('button[data-view-mode]')
+          : null;
+      const mode = btn?.dataset.viewMode;
+      if (mode !== 'split' && mode !== 'chart' && mode !== 'table') return;
+      viewModeGroup.querySelectorAll<HTMLButtonElement>('button[data-view-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.viewMode === mode);
+      });
+      const chartCard = byId('analysisChartCard');
+      const tableCard = byId('analysisTableCard');
+      if (chartCard) chartCard.hidden = mode === 'table';
+      if (tableCard) tableCard.hidden = mode === 'chart';
+      const panel = root.querySelector<HTMLElement>('[data-analysis-panel="pivot"]');
+      if (panel) panel.dataset.viewMode = mode;
+      if (mode !== 'table') resizeCharts();
+    });
+    const chartLabelsToggle = byId('analysisChartLabelsToggle');
+    if (chartLabelsToggle instanceof HTMLInputElement) {
+      chartLabelsToggle.addEventListener('change', () => this.renderChart());
+    }
+    const refModeSel = byId('analysisChartRefMode');
+    const refValInput = byId('analysisChartRefValue');
+    if (refModeSel instanceof HTMLSelectElement) {
+      refModeSel.addEventListener('change', () => {
+        if (refValInput instanceof HTMLInputElement) {
+          refValInput.hidden = refModeSel.value !== 'fixed';
+        }
+        this.renderChart();
+      });
+    }
+    if (refValInput instanceof HTMLInputElement) {
+      refValInput.addEventListener('change', () => this.renderChart());
+    }
+    const pivotSearch = byId('analysisPivotSearch');
+    if (pivotSearch instanceof HTMLInputElement) {
+      pivotSearch.addEventListener('input', () => {
+        this.pivotSearch = pivotSearch.value;
+        this.renderPivot();
+      });
+    }
+    const pivotStyleGroup = byId('analysisPivotStyle');
+    pivotStyleGroup?.addEventListener('click', (e: MouseEvent) => {
+      const btn =
+        e.target instanceof Element
+          ? e.target.closest<HTMLButtonElement>('button[data-pivot-style]')
+          : null;
+      const st = btn?.dataset.pivotStyle;
+      if (st !== 'none' && st !== 'bars' && st !== 'heat' && st !== 'sign') return;
+      this.pivotStyle = st;
+      pivotStyleGroup
+        .querySelectorAll<HTMLButtonElement>('button[data-pivot-style]')
+        .forEach((b) => b.classList.toggle('is-active', b.dataset.pivotStyle === st));
+      this.renderPivot();
+    });
+    queryButton('analysisPivotCopy')?.addEventListener('click', () => {
+      void this.copyPivotTable();
+    });
+
+    requireButton('analysisChartImage').addEventListener('click', () =>
+      this.exportChartImage(),
+    );
+    requireSelect('analysisChartSelect').addEventListener('change', () =>
+      this.setChartMode(),
+    );
+    requireSelect('analysisChartMetric').addEventListener('change', () => {
+      const idx = Number(requireSelect('analysisChartMetric').value) || 0;
+      if (this.d.state.query) this.d.state.query.chartMetric = idx;
+      if (this.d.state.activeResultQuery) this.d.state.activeResultQuery.chartMetric = idx;
+      this.renderChart();
+    });
   }
 
   resultFieldName(id: string | undefined): string {

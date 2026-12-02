@@ -3,14 +3,10 @@
  * retention without serializing and duplicating large result strings.
  */
 import type {
-  AnalysisCell,
   AnalysisField,
-  AnalysisMetric,
   AnalysisQuery,
   AnalysisResult,
-  AnalysisResultRow,
 } from '../contracts/analysis.ts';
-import type { ChartMode, ChartResultLike } from './charts.ts';
 
 export interface WorkspaceAnalysisQuery extends AnalysisQuery {
   rows: string[];
@@ -37,12 +33,6 @@ interface CacheEntry {
   readonly snapshot: AnalysisResultSnapshot;
   readonly bytes: number;
 }
-
-const EMPTY_CELL: AnalysisCell = Object.freeze({
-  display: '',
-  exact: '',
-  count: 0,
-});
 
 function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
@@ -83,116 +73,7 @@ export function retainedBytes(value: unknown, limit: number): number {
   return size;
 }
 
-/**
- * Screen and image exports must select the same completed metric. Never
- * infer from builder fields that may already belong to another source.
- */
-export function metricCell(
-  result: AnalysisResult,
-  row: AnalysisResultRow | null,
-  columnIndex: number,
-  metricIndex: number,
-  total = false,
-): AnalysisCell {
-  if (row) {
-    if (total) {
-      return row.metricTotals?.[metricIndex] ?? (metricIndex === 0 ? row.total : EMPTY_CELL);
-    }
-    return (
-      row.metricValues?.[columnIndex]?.[metricIndex] ??
-      (metricIndex === 0 ? row.values[columnIndex] : undefined) ??
-      EMPTY_CELL
-    );
-  }
-  if (total) {
-    return result.metricGrand?.[metricIndex] ?? (metricIndex === 0 ? result.grand : EMPTY_CELL);
-  }
-  return (
-    result.metricColumnTotals?.[columnIndex]?.[metricIndex] ??
-    (metricIndex === 0 ? result.totals[columnIndex] : undefined) ??
-    EMPTY_CELL
-  );
-}
-
-export function projectMetric(result: AnalysisResult, index: number): AnalysisResult {
-  if (index === 0) return result;
-  return {
-    ...result,
-    grand: metricCell(result, null, 0, index, true),
-    totals: result.columnKeys.map((_, j) => metricCell(result, null, j, index)),
-    rows: result.rows.map((row) => ({
-      ...row,
-      total: metricCell(result, row, 0, index, true),
-      values: result.columnKeys.map((_, j) => metricCell(result, row, j, index)),
-    })),
-  };
-}
-
-function defaultMetricName(metric: AnalysisMetric | undefined, index: number): string {
-  if (!metric) return `M${index + 1}`;
-  if (metric.name?.trim()) return metric.name.trim();
-  if (metric.aggregate === 'formula' && metric.formula) return metric.formula;
-  return metric.field ? `${metric.field} (${metric.aggregate})` : metric.aggregate;
-}
-
-/**
- * Projects a multi-metric result into a ChartResultLike tailored for the chosen
- * chart mode (e.g., dual-axis secondary metric for combo charts, or multi-metric
- * X/Y/Size coordinates for XY scatter plots).
- */
-export function projectChartResult(
-  result: AnalysisResult,
-  mode: ChartMode,
-  metricIndex: number,
-  metricNames?: readonly string[],
-  drillPath: readonly string[] = [],
-): ChartResultLike {
-  if (drillPath.length && !result.tree) {
-    result = {
-      ...result,
-      rows: result.rows
-        .filter((row) => drillPath.every((key, i) => row.keys[i] === key))
-        .map((row) => ({ ...row, keys: row.keys.slice(drillPath.length) })),
-    };
-  }
-  const base = projectMetric(result, metricIndex);
-  const metrics = result.metrics ?? [];
-  const labelFor = (idx: number): string =>
-    metricNames?.[idx]?.trim() || defaultMetricName(metrics[idx], idx);
-
-  if (mode === 'combo' && metrics.length >= 2 && result.columnKeys.length <= 1) {
-    const secIdx = metricIndex === 0 ? 1 : 0;
-    const cells = result.rows.map((row) => metricCell(result, row, 0, secIdx, true));
-    const secPercent = cells.some((c) => c.comparison?.percent === true);
-    return {
-      ...base,
-      secondary: {
-        label: labelFor(secIdx),
-        percent: secPercent,
-        cells,
-      },
-    };
-  }
-  if (mode === 'xy_scatter' && metrics.length >= 2) {
-    const xIdx = metricIndex;
-    const yIdx = metricIndex === 0 ? 1 : 0;
-    const sizeIdx = metrics.length >= 3 ? [0, 1, 2].find((i) => i !== xIdx && i !== yIdx) : undefined;
-    return {
-      ...base,
-      xy: {
-        xLabel: labelFor(xIdx),
-        yLabel: labelFor(yIdx),
-        ...(sizeIdx !== undefined ? { sizeLabel: labelFor(sizeIdx) } : {}),
-        points: result.rows.map((row) => ({
-          x: metricCell(result, row, 0, xIdx, true),
-          y: metricCell(result, row, 0, yIdx, true),
-          ...(sizeIdx !== undefined ? { size: metricCell(result, row, 0, sizeIdx, true) } : {}),
-        })),
-      },
-    };
-  }
-  return base;
-}
+export { metricCell, projectMetric, projectChartResult } from './chart-data.ts';
 
 export class AnalysisResultCache {
   private readonly maxEntries: number;
