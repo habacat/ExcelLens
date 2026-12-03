@@ -25,6 +25,7 @@ type captureBatchReader struct {
 	src       io.Reader
 	scratch   []byte
 	block     string
+	readErr   error
 	remaining int64
 	meta      []decodedCaptureRow
 	values    []string
@@ -41,13 +42,17 @@ func newCaptureBatchReader(src io.Reader, remaining int64) *captureBatchReader {
 }
 
 func (r *captureBatchReader) fillBlock() error {
+	if r.readErr != nil {
+		return r.readErr
+	}
 	if r.remaining <= 0 {
 		return io.EOF
 	}
 	n, err := io.ReadFull(r.src, r.scratch[:min(int64(len(r.scratch)), r.remaining)])
-	if err != nil && (n == 0 || err != io.ErrUnexpectedEOF) {
+	if n == 0 {
 		return err
 	}
+	r.readErr = err
 	r.block = string(r.scratch[:n])
 	return nil
 }
@@ -63,7 +68,7 @@ func (r *captureBatchReader) readUvarint() (uint64, error) {
 	for i := range binary.MaxVarintLen64 {
 		if len(r.block) == 0 {
 			if err := r.fillBlock(); err != nil {
-				if err == io.EOF && i > 0 {
+				if i > 0 && errors.Is(err, io.EOF) {
 					return 0, io.ErrUnexpectedEOF
 				}
 				return 0, err

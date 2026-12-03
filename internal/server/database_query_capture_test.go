@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"excellens/internal/analysis"
@@ -767,6 +768,14 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 			t.Fatalf("visitRaw expected corrupt cell length error, got %v", err)
 		}
 	})
+}
+
+func TestCaptureDecoderTruncatedVarint(t *testing.T) {
+	src := io.MultiReader(bytes.NewReader([]byte{0x80}), iotest.ErrReader(fmt.Errorf("storage: %w", io.EOF)))
+	reader := newCaptureBatchReader(src, 2)
+	if _, err := reader.readUvarint(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("partial row number: got %v, want unexpected EOF", err)
+	}
 }
 
 func TestCaptureDecoderEnforcesWriterRowBudget(t *testing.T) {
