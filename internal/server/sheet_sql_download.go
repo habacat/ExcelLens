@@ -31,6 +31,11 @@ type sqlStagedDownload struct {
 	modTime time.Time
 }
 
+type byteRange struct {
+	start int64
+	end   int64
+}
+
 type pendingSQLDownload struct {
 	key           string
 	lease         *taskmanager.Lease[*sqlStagedDownload]
@@ -39,6 +44,7 @@ type pendingSQLDownload struct {
 	expiresAt     time.Time
 	claims        int
 	activeReaders int
+	covered       []byteRange
 	completed     bool
 	completedAt   time.Time
 }
@@ -192,7 +198,7 @@ func (s *sqlDownloadStore) expire(key string, target *pendingSQLDownload, gen ui
 // claim retains an independent lease for one HTTP GET/HEAD download request.
 // Concurrent requests and bounded retries share the immutable staged file until
 // TTL expiry, eviction after completion, or max claims.
-func (s *sqlDownloadStore) claim(key string) (reqLease *taskmanager.Lease[*sqlStagedDownload], finish func(complete bool), status int, err error) {
+func (s *sqlDownloadStore) claim(key string) (reqLease *taskmanager.Lease[*sqlStagedDownload], finish func([]byteRange), status int, err error) {
 	if key == "" {
 		return nil, nil, http.StatusNotFound, nil
 	}
@@ -239,31 +245,37 @@ func (s *sqlDownloadStore) claim(key string) (reqLease *taskmanager.Lease[*sqlSt
 	}
 
 	var finishOnce sync.Once
-	finish = func(complete bool) {
+	finish = func(delivered []byteRange) {
 		finishOnce.Do(func() {
 			s.mu.Lock()
 			if entry.activeReaders > 0 {
 				entry.activeReaders--
 			}
 			var expiredLease *taskmanager.Lease[*sqlStagedDownload]
-			if complete && !entry.completed && !s.closed && s.pending[key] == entry {
-				now := s.now()
-				entry.completed = true
-				entry.completedAt = now
-				rem := entry.expiresAt.Sub(now)
-				grace := s.completedGrace()
-				if rem <= 0 {
-					delete(s.pending, key)
-					entry.timer.Stop()
-					expiredLease = entry.lease
-				} else if grace < rem {
-					entry.timer.Stop()
-					entry.timerGen++
-					gen := entry.timerGen
-					entry.expiresAt = now.Add(grace)
-					entry.timer = time.AfterFunc(grace, func() {
-						s.expire(key, entry, gen)
-					})
+			if len(delivered) > 0 && !entry.completed && !s.closed && s.pending[key] == entry {
+				for _, span := range delivered {
+					entry.covered = addCoveredRange(entry.covered, span.start, span.end, formats.SQLDownloadMaxClaims)
+				}
+				if isFullyCovered(entry.covered, entry.lease.Value().size) {
+					now := s.now()
+					entry.completed = true
+					entry.completedAt = now
+					entry.covered = nil
+					rem := entry.expiresAt.Sub(now)
+					grace := s.completedGrace()
+					if rem <= 0 {
+						delete(s.pending, key)
+						entry.timer.Stop()
+						expiredLease = entry.lease
+					} else if grace < rem {
+						entry.timer.Stop()
+						entry.timerGen++
+						gen := entry.timerGen
+						entry.expiresAt = now.Add(grace)
+						entry.timer = time.AfterFunc(grace, func() {
+							s.expire(key, entry, gen)
+						})
+					}
 				}
 			}
 			s.mu.Unlock()
@@ -338,35 +350,110 @@ func (w *sqlDownloadWriter) statusOrDefault() int {
 	return w.status
 }
 
-func isFinalRangeComplete(contentRange string, totalSize, written int64) bool {
+func addCoveredRange(ranges []byteRange, start, end int64, maxIntervals int) []byteRange {
+	if start < 0 || end < start {
+		return ranges
+	}
+	lo := 0
+	for lo < len(ranges) {
+		if start == 0 || ranges[lo].end >= start-1 {
+			break
+		}
+		lo++
+	}
+	hi := lo
+	for hi < len(ranges) {
+		if ranges[hi].start > 0 && ranges[hi].start-1 > end {
+			break
+		}
+		hi++
+	}
+	if lo < hi {
+		if ranges[lo].start < start {
+			start = ranges[lo].start
+		}
+		if ranges[hi-1].end > end {
+			end = ranges[hi-1].end
+		}
+		ranges[lo] = byteRange{start: start, end: end}
+		if hi > lo+1 {
+			ranges = append(ranges[:lo+1], ranges[hi:]...)
+		}
+		return ranges
+	}
+	if maxIntervals > 0 && len(ranges) >= maxIntervals {
+		return ranges
+	}
+	ranges = append(ranges, byteRange{})
+	copy(ranges[lo+1:], ranges[lo:])
+	ranges[lo] = byteRange{start: start, end: end}
+	return ranges
+}
+
+func isFullyCovered(ranges []byteRange, totalSize int64) bool {
+	if totalSize == 0 {
+		return true
+	}
+	return totalSize > 0 && len(ranges) == 1 && ranges[0].start == 0 && ranges[0].end == totalSize-1
+}
+
+func parseServedContentRange(contentRange string, totalSize, written int64) (start, end int64, ok bool) {
 	if totalSize <= 0 {
-		return false
+		return 0, 0, false
 	}
 	spec, ok := strings.CutPrefix(contentRange, "bytes ")
 	if !ok {
-		return false
+		return 0, 0, false
 	}
 	bounds, totalStr, ok := strings.Cut(spec, "/")
 	if !ok {
-		return false
+		return 0, 0, false
 	}
 	total, err := strconv.ParseInt(totalStr, 10, 64)
 	if err != nil || total != totalSize {
-		return false
+		return 0, 0, false
 	}
 	startStr, endStr, ok := strings.Cut(bounds, "-")
 	if !ok {
-		return false
+		return 0, 0, false
 	}
-	start, err := strconv.ParseInt(startStr, 10, 64)
+	start, err = strconv.ParseInt(startStr, 10, 64)
 	if err != nil || start < 0 {
-		return false
+		return 0, 0, false
 	}
-	end, err := strconv.ParseInt(endStr, 10, 64)
-	if err != nil || end < start || end != totalSize-1 {
-		return false
+	end, err = strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start || end >= totalSize {
+		return 0, 0, false
 	}
-	return written == end-start+1
+	if written != end-start+1 {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// ServeContent writes multipart bodies through a pipe. Track the file bytes
+// it actually reads, excluding MIME headers, boundaries and seeks for size.
+type multipartDownloadReader struct {
+	io.ReadSeeker
+	offset int64
+	ranges []byteRange
+}
+
+func (r *multipartDownloadReader) Seek(offset int64, whence int) (int64, error) {
+	pos, err := r.ReadSeeker.Seek(offset, whence)
+	if err == nil {
+		r.offset = pos
+	}
+	return pos, err
+}
+
+func (r *multipartDownloadReader) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	if n > 0 {
+		r.ranges = addCoveredRange(r.ranges, r.offset, r.offset+int64(n)-1, formats.SQLDownloadMaxClaims)
+		r.offset += int64(n)
+	}
+	return n, err
 }
 
 func (a *App) handleSQLDownload(w http.ResponseWriter, r *http.Request) {
@@ -384,8 +471,8 @@ func (a *App) handleSQLDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	complete := false
-	defer func() { finish(complete) }()
+	var delivered []byteRange
+	defer func() { finish(delivered) }()
 	defer reqLease.Close()
 
 	staged := reqLease.Value()
@@ -401,14 +488,32 @@ func (a *App) handleSQLDownload(w http.ResponseWriter, r *http.Request) {
 	defer rd.Close()
 
 	cw := &sqlDownloadWriter{ResponseWriter: w}
-	serveSQLFile(cw, r, staged, rd)
+	var multipart *multipartDownloadReader
+	var content io.ReadSeeker = rd
+	if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Range"), ",") {
+		multipart = &multipartDownloadReader{ReadSeeker: rd}
+		content = multipart
+	}
+	serveSQLFile(cw, r, staged, content)
 
-	if r.Method == http.MethodGet && cw.writeErr == nil {
-		switch cw.statusOrDefault() {
-		case http.StatusOK:
-			complete = cw.written == staged.size
-		case http.StatusPartialContent:
-			complete = isFinalRangeComplete(cw.Header().Get("Content-Range"), staged.size, cw.written)
+	if r.Method != http.MethodGet || cw.writeErr != nil {
+		return
+	}
+	switch cw.statusOrDefault() {
+	case http.StatusOK:
+		if cw.written == staged.size {
+			delivered = []byteRange{{0, staged.size - 1}}
+		}
+	case http.StatusPartialContent:
+		if start, end, ok := parseServedContentRange(cw.Header().Get("Content-Range"), staged.size, cw.written); ok {
+			delivered = []byteRange{{start, end}}
+		} else if multipart != nil && strings.HasPrefix(cw.Header().Get("Content-Type"), "multipart/byteranges;") {
+			// The final MIME boundary passes through the pipe after all the
+			// file reads. Only then are the recorded intervals safe to use.
+			length, err := strconv.ParseInt(cw.Header().Get("Content-Length"), 10, 64)
+			if err == nil && length > 0 && cw.written == length {
+				delivered = multipart.ranges
+			}
 		}
 	}
 }

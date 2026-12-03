@@ -18,7 +18,10 @@ import (
 	"excellens/internal/taskmanager"
 )
 
-const sqlResultBytes = 4 << 20
+const (
+	sqlResultBytes  = 4 << 20
+	sqlRowCellBytes = 32
+)
 
 type sqlResultRow struct {
 	Kinds    string    `json:"kinds,omitempty"`
@@ -376,7 +379,7 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func sqlRowBytes(row sqlResultRow) int {
-	n := 32 * len(row.Values)
+	n := sqlRowCellBytes * len(row.Values)
 	for _, v := range row.Values {
 		if v != nil {
 			n += len(*v)

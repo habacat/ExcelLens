@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -713,12 +714,12 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 		// 200 MiB and call slices.Grow(arena, 200 MiB), whereas decrementing remaining
 		// drops below 200 MiB after Row 1 (>256 bytes) and rejects before growing.
 		reader := newCaptureBatchReader(bytes.NewReader(buf), (200<<20)+100)
-		_, err := reader.readBatch(2)
+		err := reader.readBatch(2)
 		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
 			t.Fatalf("expected corrupt cell length error, got %v", err)
 		}
-		if cap(reader.arena) >= 1<<20 {
-			t.Fatalf("captureBatchReader over-allocated arena: cap=%d bytes", cap(reader.arena))
+		if reader.payload >= 1<<20 {
+			t.Fatalf("captureBatchReader accepted %d payload bytes", reader.payload)
 		}
 	})
 
@@ -766,6 +767,133 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 			t.Fatalf("visitRaw expected corrupt cell length error, got %v", err)
 		}
 	})
+}
+
+func TestCaptureDecoderEnforcesWriterRowBudget(t *testing.T) {
+	for _, sizes := range [][]int{{sqlResultBytes}, {sqlResultBytes / 2, sqlResultBytes / 2}} {
+		payload := make([]byte, 0, sqlResultBytes+64)
+		payload = binary.AppendUvarint(payload, 1)
+		payload = binary.AppendUvarint(payload, 0)
+		payload = binary.AppendUvarint(payload, 0)
+		payload = binary.AppendUvarint(payload, uint64(len(sizes)))
+		for _, size := range sizes {
+			payload = binary.AppendUvarint(payload, uint64(size)+1)
+			payload = append(payload, make([]byte, size)...)
+		}
+		reader := newCaptureBatchReader(bytes.NewReader(payload), int64(len(payload)))
+		if err := reader.readBatch(1); err == nil {
+			t.Fatalf("accepted cells %v beyond the writer's row budget", sizes)
+		}
+	}
+}
+
+func TestCaptureBatchReaderWideRowsRespectByteBudget(t *testing.T) {
+	isolateTestStorage(t)
+	// Reviewer's exact R20 case: 64 legal wide rows, each with 64 x 16 KiB text cells (~1 MiB/row).
+	const (
+		totalRows = 64
+		cols      = 64
+		cellBytes = 16 << 10
+	)
+	colNames := make([]string, cols)
+	for j := range cols {
+		colNames[j] = fmt.Sprintf("c%02d", j)
+	}
+	kinds := strings.Repeat("t", cols)
+	basePayload := strings.Repeat("A", cellBytes-8)
+
+	c := &sqlCapture{}
+	defer c.dispose()
+	if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin(colNames); err != nil {
+			return err
+		}
+		for i := range totalRows {
+			vals := make([]string, cols)
+			ptrs := make([]*string, cols)
+			for j := range cols {
+				vals[j] = fmt.Sprintf("%02d:%02d:%s", i, j, basePayload)
+				ptrs[j] = &vals[j]
+			}
+			if err := emit(sqlResultRow{Number: i + 1, Kinds: kinds, Values: ptrs}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("freeze 64x1MiB rows failed: %v", err)
+	}
+	if c.file == nil || c.count != totalRows {
+		t.Fatalf("expected on-disk capture with %d rows, got file=%v count=%d", totalRows, c.file != nil, c.count)
+	}
+
+	// Verify captureBatchReader splits 64x1MiB into bounded ~2 MiB batches instead of one 64 MiB slab.
+	offset, err := c.captureStartOffset(c.firstPage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset)
+	batches := 0
+	decodedRows := 0
+	maxPayloadBytes := 0
+	for decodedRows < totalRows {
+		err := reader.readBatch(min(captureSlabRows, totalRows-decodedRows))
+		if err != nil {
+			t.Fatalf("batch %d failed: %v", batches, err)
+		}
+		if len(reader.meta) == 0 {
+			t.Fatal("readBatch returned zero rows")
+		}
+		if reader.payload > maxPayloadBytes {
+			maxPayloadBytes = reader.payload
+		}
+		// Each row is ~1 MiB; stopping at captureSlabMaxBytes (2 MiB) means at most 2 rows / ~2 MiB per slab.
+		if len(reader.meta) > 2 || reader.payload > captureSlabMaxBytes+(64<<10) {
+			t.Fatalf("batch %d exceeded byte budget: rows=%d payload=%d budget=%d", batches, len(reader.meta), reader.payload, captureSlabMaxBytes)
+		}
+		decodedRows += len(reader.meta)
+		batches++
+	}
+	if batches < 32 {
+		t.Fatalf("expected >=32 bounded batches for 64 MiB capture, got %d (maxArena=%d)", batches, maxPayloadBytes)
+	}
+
+	// Verify visitRaw and visit stream all 64 wide rows completely and accurately across byte-bounded batches.
+	rawSeen := 0
+	if err := c.visitRaw(t.Context(), c.firstPage(), c.count, func(values []string, gotKinds string, _ []int) error {
+		if len(values) != cols || gotKinds != kinds {
+			t.Fatalf("row %d shape mismatch: cols=%d kindsLen=%d", rawSeen, len(values), len(gotKinds))
+		}
+		wantPrefix := fmt.Sprintf("%02d:%02d:", rawSeen, cols-1)
+		if !strings.HasPrefix(values[cols-1], wantPrefix) || len(values[cols-1]) != cellBytes-2 {
+			t.Fatalf("visitRaw row %d last cell mismatch: prefix=%q len=%d", rawSeen, values[cols-1][:min(10, len(values[cols-1]))], len(values[cols-1]))
+		}
+		rawSeen++
+		return nil
+	}); err != nil {
+		t.Fatalf("visitRaw failed: %v", err)
+	}
+	if rawSeen != totalRows {
+		t.Fatalf("visitRaw saw %d rows, want %d", rawSeen, totalRows)
+	}
+
+	visitSeen := 0
+	if err := c.visit(t.Context(), c.firstPage(), c.count, func(row sqlResultRow) error {
+		if row.Number != visitSeen+1 || len(row.Values) != cols || row.Values[0] == nil {
+			t.Fatalf("visit row %d metadata mismatch: num=%d cols=%d", visitSeen, row.Number, len(row.Values))
+		}
+		wantPrefix := fmt.Sprintf("%02d:00:", visitSeen)
+		if !strings.HasPrefix(*row.Values[0], wantPrefix) {
+			t.Fatalf("visit row %d col0 prefix mismatch: got %q", visitSeen, (*row.Values[0])[:min(10, len(*row.Values[0]))])
+		}
+		visitSeen++
+		return nil
+	}); err != nil {
+		t.Fatalf("visit failed: %v", err)
+	}
+	if visitSeen != totalRows {
+		t.Fatalf("visit saw %d rows, want %d", visitSeen, totalRows)
+	}
 }
 
 func BenchmarkSQLCaptureFreezeVisitAndRaw(b *testing.B) {

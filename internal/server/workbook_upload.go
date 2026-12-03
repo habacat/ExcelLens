@@ -160,7 +160,7 @@ func receiveWorkbookUpload(r *http.Request, create func(string) (*os.File, error
 		return u, err
 	}
 	var file *os.File
-	var commitHash func(string)
+	var commitHash func(*os.File, int64) error
 	defer func() {
 		if file != nil {
 			_ = file.Close()
@@ -269,16 +269,16 @@ func receiveWorkbookUpload(r *http.Request, create func(string) (*os.File, error
 	u.reconcile = fields.Get("reconcileSource") == "1"
 	u.workbookKey = fields.Get("workbookKey")
 	u.primaryBook = fields.Get("primaryBook")
-	if err = file.Sync(); err == nil {
+	if commitHash != nil {
+		err = commitHash(file, u.size)
+		file = nil
+	} else if err = file.Sync(); err == nil {
 		err = file.Close()
 		file = nil
 	}
 	if err != nil {
 		u.status, u.message = 500, "service.handlers.failedSaveLocalTemporaryFiles"
 		return u, err
-	}
-	if commitHash != nil {
-		commitHash(u.path)
 	}
 	return u, nil
 }
@@ -288,5 +288,5 @@ func newUploadFile(ext string) (*os.File, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	return os.CreateTemp(root, "ExcelLens-upload-*"+ext)
+	return workbook.CreateUploadFile(root, ext)
 }

@@ -20,28 +20,31 @@ func NewExternalHasher(ext string) hash.Hash {
 	return h
 }
 
-// RememberExternalFile records a verified pre-computed digest for path/ext in
-// the process-local revision memo when the platform provides a stable file
-// revision stamp.
-func RememberExternalFile(path, ext, digest string) {
-	if ext == "sqlite" || digest == "" {
-		return
+// CloseAndRememberExternalFile binds the streaming digest to the revision of
+// the protected upload handle that received the bytes. Fingerprint looks up
+// that exact stamp. A change on close or a later replacement causes a miss.
+func CloseAndRememberExternalFile(f *os.File, ext string, expectedSize int64, digest string) error {
+	if f == nil {
+		return errors.New("nil file")
 	}
-	f, stable, err := Open(path)
-	if err != nil {
-		return
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
 	}
-	defer f.Close()
-	if !stable {
-		return
+	var stamp Stamp
+	var valid bool
+	if ext != "sqlite" && digest != "" && expectedSize >= 0 {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() == expectedSize {
+			stamp, valid = uploadRevision(f, info)
+		}
 	}
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return
+	if err := f.Close(); err != nil {
+		return err
 	}
-	if stamp, ok := Revision(f, info); ok {
+	if valid {
 		Remember(stamp, ext, digest)
 	}
+	return nil
 }
 
 // os.File.WriteTo would bypass an explicit buffer. For large sources,

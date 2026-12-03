@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/csv"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -941,20 +942,19 @@ func TestNewTextUploadHasherParityAndRecall(t *testing.T) {
 		if h == nil || commit == nil {
 			t.Fatalf("NewTextUploadHasher(%q) returned nil", tc.ext)
 		}
-		path := filepath.Join(dir, tc.filename)
-		f, err := os.Create(path)
+		f, err := CreateUploadFile(dir, filepath.Ext(tc.filename))
 		if err != nil {
 			t.Fatal(err)
 		}
+		path := f.Name()
 		if _, err := io.WriteString(io.MultiWriter(f, h), tc.content); err != nil {
 			f.Close()
 			t.Fatal(err)
 		}
-		if err := f.Close(); err != nil {
+		wantDigest := hex.EncodeToString(h.Sum(nil))
+		if err := commit(f, int64(len(tc.content))); err != nil {
 			t.Fatal(err)
 		}
-		wantDigest := hex.EncodeToString(h.Sum(nil))
-		commit(path)
 
 		fp, _, err := fileidentity.Fingerprint(path, tc.cacheFormat)
 		if err != nil {
@@ -1186,6 +1186,26 @@ func TestParallelCSVIndexByteForByteParityAndFallbacks(t *testing.T) {
 		wb.CacheDir = t.TempDir()
 		if _, err := wb.BuildIndex(wb.Sheets[0], nil, nil); err == nil || !strings.Contains(err.Error(), "非法 UTF-8") {
 			t.Fatalf("BuildIndex err = %v, want 非法 UTF-8 error", err)
+		}
+	})
+
+	t.Run("fallback-preserves-physical-error-lines", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "invalid.csv")
+		const records = 42000
+		data := "id,note\r\n" + strings.Repeat("1,"+strings.Repeat("a", 60)+"\r\n\r\n", records) + "2,\"first line\nsecond\"x\n"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		wb, err := OpenWorkbook(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wb.CacheDir = t.TempDir()
+		_, err = wb.BuildIndex(wb.Sheets[0], nil, nil)
+		var parseErr *csv.ParseError
+		const firstLine = 2 + 2*records
+		if !errors.As(err, &parseErr) || parseErr.StartLine != firstLine || parseErr.Line != firstLine+1 {
+			t.Fatalf("want source lines %d–%d, got %v", firstLine, firstLine+1, err)
 		}
 	})
 

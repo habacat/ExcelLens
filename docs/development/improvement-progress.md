@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+### 1.25.5 代码审计、性能与发行
+
+本轮修复分段下载、固化 SQL 解码、上传指纹和大型 CSV 错误行号。真实数据库、Chromium SQL 工作流及同机性能结果已写入[验证记录](../releases/1.25.5.md)。发行标签的完整构建、CI 和下载核验由后续交付收据记录。
+
 ### 1.25.4 R14–R18 处置、全栈根因优化、职责拆分与发布前对抗审计
 
 本版接续 v1.25.3 审阅结论，完成 R14–R18 全部根因处置、前后端超长单文件职责拆分、文本上传并发指纹与分块并行 CSV 索引、零 `CellData` 密集外部行聚合、XLSX 非 ASCII 快速拒绝与 SWAR 扫描等全栈优化，以及发布前五路零信任对抗审计修复。标签 `7ab0f7b` 已正式发布；Windows 完整包（137 项）、标签完整源码包（4,037 项）、空缓存离线源码复建逐字节比对、双平台 CI（`#47118914503`、`#47118915287`）及四件公开附件匿名下载均已核验通过。[GitHub 发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.25.4) · [交付核验收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.4/github-release.json) · [版本说明与实测](../releases/1.25.4.md)

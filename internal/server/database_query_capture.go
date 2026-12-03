@@ -28,6 +28,8 @@ import (
 const (
 	sqlCaptureMagic = "ELCAP001"
 	captureSlabRows = 64
+	// Stop between rows at this target. One legal row may cross it.
+	captureSlabMaxBytes = sqlResultBytes / 2
 )
 
 // A complete first page stays in memory. An explicit full capture uses private,
@@ -211,182 +213,6 @@ func (c *sqlCapture) captureStartOffset(start capturePage) (int64, error) {
 	return offset, nil
 }
 
-type decodedCaptureRow struct {
-	number        int
-	kinds         string
-	uncachedStart int
-	uncachedEnd   int
-	colStart      int
-	colCount      int
-}
-
-type decodedCaptureCell struct {
-	valid bool
-	off   int
-	end   int
-}
-
-type captureBatchReader struct {
-	br           *bufio.Reader
-	remaining    int64
-	meta         []decodedCaptureRow
-	cells        []decodedCaptureCell
-	arena        []byte
-	uncached     []int
-	kindsScratch []byte
-	lastKinds    string
-}
-
-func newCaptureBatchReader(r io.Reader, remaining int64) *captureBatchReader {
-	return &captureBatchReader{
-		br:        bufio.NewReaderSize(r, 64<<10),
-		remaining: max(int64(0), remaining),
-		meta:      make([]decodedCaptureRow, 0, captureSlabRows),
-	}
-}
-
-func (r *captureBatchReader) readUvarint() (uint64, error) {
-	if r.remaining <= 0 {
-		return 0, io.EOF
-	}
-	b, err := r.br.ReadByte()
-	if err != nil {
-		return 0, err
-	}
-	r.remaining--
-	if b < 0x80 {
-		return uint64(b), nil
-	}
-	x := uint64(b & 0x7f)
-	s := uint(7)
-	for i := 1; i < binary.MaxVarintLen64; i++ {
-		if r.remaining <= 0 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		b, err = r.br.ReadByte()
-		if err != nil {
-			if err == io.EOF {
-				return 0, io.ErrUnexpectedEOF
-			}
-			return 0, err
-		}
-		r.remaining--
-		if b < 0x80 {
-			if i == binary.MaxVarintLen64-1 && b > 1 {
-				return 0, errors.New("binary: varint overflows a 64-bit integer")
-			}
-			return x | uint64(b)<<s, nil
-		}
-		x |= uint64(b&0x7f) << s
-		s += 7
-	}
-	return 0, errors.New("binary: varint overflows a 64-bit integer")
-}
-
-func (r *captureBatchReader) readBytes(dst []byte, n uint64) ([]byte, error) {
-	if n == 0 {
-		return dst, nil
-	}
-	if n > uint64(r.remaining) {
-		return dst, io.ErrUnexpectedEOF
-	}
-	size := int(n)
-	if uint64(size) != n {
-		return dst, errors.New("corrupt frozen SQL capture length")
-	}
-	start := len(dst)
-	dst = slices.Grow(dst, size)[:start+size]
-	readN, err := io.ReadFull(r.br, dst[start:])
-	r.remaining -= int64(readN)
-	if err != nil {
-		return dst[:start], err
-	}
-	return dst, nil
-}
-
-func (r *captureBatchReader) readBatch(count int) (string, error) {
-	r.meta = r.meta[:0]
-	r.cells = r.cells[:0]
-	r.arena = r.arena[:0]
-	r.uncached = r.uncached[:0]
-
-	for range count {
-		num, err := r.readUvarint()
-		if err != nil {
-			return "", err
-		}
-		kindsLen, err := r.readUvarint()
-		if err != nil {
-			return "", err
-		}
-		if kindsLen > uint64(r.remaining) || kindsLen > uint64(formats.ExcelColumns) {
-			return "", errors.New("corrupt frozen SQL capture kinds")
-		}
-		r.kindsScratch, err = r.readBytes(r.kindsScratch[:0], kindsLen)
-		if err != nil {
-			return "", err
-		}
-		if string(r.kindsScratch) != r.lastKinds {
-			r.lastKinds = string(r.kindsScratch)
-		}
-
-		uncachedLen, err := r.readUvarint()
-		if err != nil {
-			return "", err
-		}
-		if uncachedLen > uint64(r.remaining) || uncachedLen > uint64(formats.ExcelColumns) {
-			return "", errors.New("corrupt frozen SQL capture uncached list")
-		}
-		uncachedStart := len(r.uncached)
-		for range uncachedLen {
-			idx, err := r.readUvarint()
-			if err != nil {
-				return "", err
-			}
-			r.uncached = append(r.uncached, int(idx))
-		}
-		uncachedEnd := len(r.uncached)
-
-		ncols, err := r.readUvarint()
-		if err != nil {
-			return "", err
-		}
-		if ncols > uint64(r.remaining) || ncols > uint64(formats.ExcelColumns) {
-			return "", errors.New("corrupt frozen SQL capture column count")
-		}
-		colStart := len(r.cells)
-		for range ncols {
-			tag, err := r.readUvarint()
-			if err != nil {
-				return "", err
-			}
-			if tag == 0 {
-				r.cells = append(r.cells, decodedCaptureCell{valid: false})
-				continue
-			}
-			n := tag - 1
-			if n > uint64(r.remaining) {
-				return "", errors.New("corrupt frozen SQL capture cell length")
-			}
-			off := len(r.arena)
-			r.arena, err = r.readBytes(r.arena, n)
-			if err != nil {
-				return "", err
-			}
-			r.cells = append(r.cells, decodedCaptureCell{valid: true, off: off, end: len(r.arena)})
-		}
-		r.meta = append(r.meta, decodedCaptureRow{
-			number:        int(num),
-			kinds:         r.lastKinds,
-			uncachedStart: uncachedStart,
-			uncachedEnd:   uncachedEnd,
-			colStart:      colStart,
-			colCount:      int(ncols),
-		})
-	}
-	return string(r.arena), nil
-}
-
 func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit func(sqlResultRow) error) error {
 	if start.row >= end {
 		return nil
@@ -415,18 +241,20 @@ func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit
 			return err
 		}
 		batch := min(captureSlabRows, end-rowIdx)
-		arenaStr, err := reader.readBatch(batch)
-		if err != nil {
+		if err := reader.readBatch(batch); err != nil {
 			return err
 		}
-		totalCells := len(reader.cells)
-		valsSlab := make([]string, totalCells)
-		ptrsSlab := make([]*string, totalCells)
-		for i, cell := range reader.cells {
-			if cell.valid {
-				valsSlab[i] = arenaStr[cell.off:cell.end]
-				ptrsSlab[i] = &valsSlab[i]
-			}
+		if len(reader.meta) == 0 {
+			return errors.New("corrupt frozen SQL capture batch")
+		}
+		// Each emitted pointer must remain valid after the next batch.
+		valsSlab := slices.Clone(reader.values)
+		ptrsSlab := make([]*string, len(valsSlab))
+		for i := range valsSlab {
+			ptrsSlab[i] = &valsSlab[i]
+		}
+		for _, i := range reader.nulls {
+			ptrsSlab[i] = nil
 		}
 		var uncachedSlab []int
 		if len(reader.uncached) > 0 {
@@ -450,7 +278,7 @@ func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit
 				return err
 			}
 		}
-		rowIdx += batch
+		rowIdx += len(reader.meta)
 	}
 	return nil
 }
@@ -493,40 +321,32 @@ func (c *sqlCapture) visitRaw(ctx context.Context, start capturePage, end int, e
 		return err
 	}
 	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset)
-	var vals []string
 	for rowIdx := start.row; rowIdx < end; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		batch := min(captureSlabRows, end-rowIdx)
-		arenaStr, err := reader.readBatch(batch)
-		if err != nil {
+		if err := reader.readBatch(batch); err != nil {
 			return err
+		}
+		if len(reader.meta) == 0 {
+			return errors.New("corrupt frozen SQL capture batch")
 		}
 		for _, m := range reader.meta {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if len(vals) != m.colCount {
-				vals = make([]string, m.colCount)
-			}
-			for j := range m.colCount {
-				cell := reader.cells[m.colStart+j]
-				if cell.valid {
-					vals[j] = arenaStr[cell.off:cell.end]
-				} else {
-					vals[j] = ""
-				}
-			}
+			endCol := m.colStart + m.colCount
+			vals := reader.values[m.colStart:endCol:endCol]
 			var uncached []int
 			if m.uncachedEnd > m.uncachedStart {
-				uncached = reader.uncached[m.uncachedStart:m.uncachedEnd]
+				uncached = reader.uncached[m.uncachedStart:m.uncachedEnd:m.uncachedEnd]
 			}
 			if err := emit(vals, m.kinds, uncached); err != nil {
 				return err
 			}
 		}
-		rowIdx += batch
+		rowIdx += len(reader.meta)
 	}
 	return nil
 }

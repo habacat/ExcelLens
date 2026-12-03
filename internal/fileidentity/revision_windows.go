@@ -3,7 +3,10 @@
 package fileidentity
 
 import (
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +48,55 @@ func Open(path string) (*os.File, bool, error) {
 	}
 	f, err := os.Open(path)
 	return f, false, err
+}
+
+// CreateExclusiveTemp creates a brand-new temporary file in dir with
+// FILE_SHARE_READ only, blocking any concurrent external writer or deletion
+// while the returned write handle remains open.
+func CreateExclusiveTemp(dir, prefix, suffix string) (*os.File, error) {
+	var token [12]byte
+	for range 32 {
+		if _, err := rand.Read(token[:]); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, prefix+hex.EncodeToString(token[:])+suffix)
+		name, err := winExtendedPath(path)
+		if err != nil {
+			return nil, err
+		}
+		handle, createErr := syscall.CreateFile(
+			name,
+			syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+			syscall.FILE_SHARE_READ,
+			nil,
+			syscall.CREATE_NEW,
+			syscall.FILE_ATTRIBUTE_NORMAL,
+			0,
+		)
+		if createErr == nil {
+			return os.NewFile(uintptr(handle), path), nil
+		}
+		if errors.Is(createErr, syscall.ERROR_FILE_EXISTS) {
+			continue
+		}
+		return nil, &os.PathError{Op: "create", Path: path, Err: createErr}
+	}
+	return nil, errors.New("unable to allocate unique temporary file")
+}
+
+// Commit pending changes on this newly written, write-exclusive upload before
+// capturing its stamp. NTFS can otherwise assign a new USN at handle close.
+// Local source files never call this operation.
+func uploadRevision(f *os.File, info os.FileInfo) (Stamp, bool) {
+	var revision int64
+	var n uint32
+	err := windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_WRITE_USN_CLOSE_RECORD,
+		nil, 0, (*byte)(unsafe.Pointer(&revision)), uint32(unsafe.Sizeof(revision)), &n, nil)
+	if err != nil || n != uint32(unsafe.Sizeof(revision)) || revision <= 0 {
+		return Stamp{}, false
+	}
+	s, ok := Revision(f, info)
+	return s, ok && s.Revision == revision
 }
 
 type basicFileInfo struct {

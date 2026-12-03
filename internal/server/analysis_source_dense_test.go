@@ -3,8 +3,11 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +18,11 @@ import (
 	"excellens/internal/workbook"
 )
 
-func runAnalysisViaVisitRowRange(
+// runAnalysisViaVisitRowRangeAllNumeric is Reference Path 2: it decodes via
+// ordinary CellData rows and forces full makeAnalysisValue() numeric/textual
+// parsing on EVERY column, completely bypassing analysisSlotNeedsNumeric and
+// denseTextMemo so any dependency-classification bug is caught immediately.
+func runAnalysisViaVisitRowRangeAllNumeric(
 	t *testing.T,
 	wb *workbook.Workbook,
 	idx *workbook.SheetIndex,
@@ -50,8 +57,6 @@ func runAnalysisViaVisitRowRange(
 			Columns:        columns,
 		}
 		slotValues := make([]analysis.Value, len(neededFields))
-		memo := make([]analysisCellMemo, len(neededFields))
-		needsNumeric := analysisSlotNeedsNumeric(q, neededFields)
 		return wb.VisitRowRangeWithOptionsContext(shardCtx, idx, start, end, opts, func(row workbook.RowData) error {
 			clear(slotValues)
 			for i := range row.Cells {
@@ -60,7 +65,8 @@ func runAnalysisViaVisitRowRange(
 				if slot < 0 {
 					continue
 				}
-				slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering, needsNumeric[slot])
+				// Always parse every column with makeAnalysisValue directly (no memo, no analysisSlotNeedsNumeric).
+				slotValues[slot] = makeAnalysisValue(textAmounts, textClustering, *cell)
 			}
 			return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
 		})
@@ -70,6 +76,250 @@ func runAnalysisViaVisitRowRange(
 		t.Fatal(err)
 	}
 	return res
+}
+
+// oracleParseTextAmount is a completely standalone exact decimal parser using
+// only Go stdlib (strings + math/big.Rat) with ZERO dependency on
+// internal/analysis, parseFastExactFixed, or internal/valueconv.
+// Rules: trim whitespace; accept optional accounting parens "(...)" as negative;
+// accept valid 3-digit comma grouping; reject leading-zero integer identifiers
+// (e.g. "00123", "000", "00.5"); reject currency/percent/text.
+func oracleParseTextAmount(raw string) (*big.Rat, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false
+	}
+	neg := false
+	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		neg = true
+		s = strings.TrimSpace(s[1 : len(s)-1])
+		if s == "" || s[0] == '+' || s[0] == '-' {
+			return nil, false
+		}
+	} else if s[0] == '-' {
+		neg = true
+		s = s[1:]
+	} else if s[0] == '+' {
+		s = s[1:]
+	}
+	if s == "" {
+		return nil, false
+	}
+	// Reject exponent or non-decimal characters; validate optional comma grouping.
+	intPart, fracPart, hasDot := strings.Cut(s, ".")
+	if strings.Contains(fracPart, ".") || strings.Contains(fracPart, ",") {
+		return nil, false
+	}
+	if strings.Contains(intPart, ",") {
+		groups := strings.Split(intPart, ",")
+		if len(groups[0]) < 1 || len(groups[0]) > 3 {
+			return nil, false
+		}
+		for idx, g := range groups {
+			if idx > 0 && len(g) != 3 {
+				return nil, false
+			}
+			for i := range len(g) {
+				if g[i] < '0' || g[i] > '9' {
+					return nil, false
+				}
+			}
+		}
+		intPart = strings.Join(groups, "")
+	} else {
+		for i := range len(intPart) {
+			if intPart[i] < '0' || intPart[i] > '9' {
+				return nil, false
+			}
+		}
+	}
+	for i := range len(fracPart) {
+		if fracPart[i] < '0' || fracPart[i] > '9' {
+			return nil, false
+		}
+	}
+	if intPart == "" && fracPart == "" {
+		return nil, false
+	}
+	// Leading-zero identifiers ("00123", "000", "00.5") MUST stay non-numeric text.
+	if len(intPart) > 1 && intPart[0] == '0' {
+		return nil, false
+	}
+	norm := intPart
+	if hasDot {
+		norm += "." + fracPart
+	}
+	if neg {
+		norm = "-" + norm
+	}
+	r, ok := new(big.Rat).SetString(norm)
+	if !ok {
+		return nil, false
+	}
+	return r, true
+}
+
+type oracleSixMetrics struct {
+	sum       *big.Rat
+	min       *big.Rat
+	max       *big.Rat
+	totalRows int64
+	numCount  int64
+	nonEmpty  int64
+	distinct  map[string]struct{}
+}
+
+func newOracleSixMetrics() *oracleSixMetrics {
+	return &oracleSixMetrics{
+		sum:      new(big.Rat),
+		distinct: make(map[string]struct{}),
+	}
+}
+
+func (m *oracleSixMetrics) add(raw string) (invalidNum bool) {
+	m.totalRows++
+	if raw != "" {
+		m.nonEmpty++
+		m.distinct[raw] = struct{}{}
+	}
+	r, ok := oracleParseTextAmount(raw)
+	if !ok {
+		return raw != ""
+	}
+	m.sum.Add(m.sum, r)
+	if m.numCount == 0 || r.Cmp(m.min) < 0 {
+		m.min = new(big.Rat).Set(r)
+	}
+	if m.numCount == 0 || r.Cmp(m.max) > 0 {
+		m.max = new(big.Rat).Set(r)
+	}
+	m.numCount++
+	return false
+}
+
+func assertRatCellMatches(t *testing.T, label string, got analysis.Cell, want *big.Rat, wantCount int64) {
+	t.Helper()
+	if got.Count != wantCount {
+		t.Fatalf("%s count = %d, want %d", label, got.Count, wantCount)
+	}
+	if want == nil {
+		if got.Exact != "" {
+			t.Fatalf("%s exact = %q, want empty", label, got.Exact)
+		}
+		return
+	}
+	gotRat, ok := new(big.Rat).SetString(got.Exact)
+	if !ok {
+		t.Fatalf("%s exact %q is not a valid rational", label, got.Exact)
+	}
+	if gotRat.Cmp(want) != 0 {
+		t.Fatalf("%s exact = %s (%s), want %s", label, got.Exact, gotRat.RatString(), want.RatString())
+	}
+}
+
+func assertSixMetricsMatchOracle(t *testing.T, label string, cells []analysis.Cell, m *oracleSixMetrics) {
+	t.Helper()
+	if len(cells) != 6 {
+		t.Fatalf("%s expected 6 metrics, got %d", label, len(cells))
+	}
+	if m.totalRows == 0 {
+		// Unpopulated cross-tab intersection: all 6 cells are zero-value empty Cells.
+		for idx, name := range []string{"sum", "avg", "min", "max", "count", "distinct"} {
+			assertRatCellMatches(t, fmt.Sprintf("%s[%s]", label, name), cells[idx], nil, 0)
+		}
+		return
+	}
+	if m.numCount == 0 {
+		// Populated group with zero valid numeric cells: sum is exact "0" with Count=0;
+		// average/min/max are empty with Count=0.
+		assertRatCellMatches(t, label+"[sum]", cells[0], new(big.Rat), 0)
+		assertRatCellMatches(t, label+"[avg]", cells[1], nil, 0)
+		assertRatCellMatches(t, label+"[min]", cells[2], nil, 0)
+		assertRatCellMatches(t, label+"[max]", cells[3], nil, 0)
+	} else {
+		avg := new(big.Rat).Quo(new(big.Rat).Set(m.sum), big.NewRat(m.numCount, 1))
+		assertRatCellMatches(t, label+"[sum]", cells[0], m.sum, m.numCount)
+		assertRatCellMatches(t, label+"[avg]", cells[1], avg, m.numCount)
+		assertRatCellMatches(t, label+"[min]", cells[2], m.min, m.numCount)
+		assertRatCellMatches(t, label+"[max]", cells[3], m.max, m.numCount)
+	}
+	assertRatCellMatches(t, label+"[count]", cells[4], big.NewRat(m.nonEmpty, 1), m.nonEmpty)
+	assertRatCellMatches(t, label+"[distinct]", cells[5], big.NewRat(int64(len(m.distinct)), 1), m.nonEmpty)
+}
+
+type oracleCrossTab struct {
+	included       int64
+	invalidNumbers int64
+	grand          *oracleSixMetrics
+	rowTotals      map[string]*oracleSixMetrics
+	cells          map[[2]string]*oracleSixMetrics
+}
+
+// runIndependentCSVOracle is Reference Path 1: parses csvPath directly with
+// stdlib encoding/csv and math/big.Rat, sharing ZERO parsing, filtering, or
+// aggregation code with internal/analysis or internal/server.
+func runIndependentCSVOracle(t *testing.T, csvPath string, headerRow, rowCol, colCol, valCol int, filterGteZero bool) oracleCrossTab {
+	t.Helper()
+	f, err := os.Open(csvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cr := csv.NewReader(f)
+	cr.FieldsPerRecord = -1
+	out := oracleCrossTab{
+		grand:     newOracleSixMetrics(),
+		rowTotals: make(map[string]*oracleSixMetrics),
+		cells:     make(map[[2]string]*oracleSixMetrics),
+	}
+	zero := new(big.Rat)
+	cellAt := func(rec []string, idx int) string {
+		if idx < 0 || idx >= len(rec) {
+			return ""
+		}
+		return rec[idx]
+	}
+	rowNum := 0
+	for {
+		rec, err := cr.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("oracle csv read row %d: %v", rowNum+1, err)
+		}
+		rowNum++
+		if rowNum <= headerRow {
+			continue
+		}
+		valRaw := cellAt(rec, valCol)
+		if filterGteZero {
+			r, ok := oracleParseTextAmount(valRaw)
+			if !ok || r.Cmp(zero) < 0 {
+				continue
+			}
+		}
+		out.included++
+		rk := cellAt(rec, rowCol)
+		ck := cellAt(rec, colCol)
+		if out.grand.add(valRaw) {
+			out.invalidNumbers++
+		}
+		rt := out.rowTotals[rk]
+		if rt == nil {
+			rt = newOracleSixMetrics()
+			out.rowTotals[rk] = rt
+		}
+		rt.add(valRaw)
+		pair := [2]string{rk, ck}
+		cm := out.cells[pair]
+		if cm == nil {
+			cm = newOracleSixMetrics()
+			out.cells[pair] = cm
+		}
+		cm.add(valRaw)
+	}
+	return out
 }
 
 func TestDenseExternalRowsAnalysisParity(t *testing.T) {
@@ -162,76 +412,172 @@ func TestDenseExternalRowsAnalysisParity(t *testing.T) {
 		t.Fatal("expected CSV SheetIndex to support CanVisitDenseExternalRows")
 	}
 
-	q := analysis.Query{
-		Source:    "wb:" + meta.Name,
-		HeaderRow: 2,
-		Rows:      []string{"C2"},
-		Columns:   []string{"C3"},
-		Precision: 4,
-		Metrics: []analysis.Metric{
-			{Field: "C4", Aggregate: "sum"},
-			{Field: "C4", Aggregate: "average"},
-			{Field: "C4", Aggregate: "min"},
-			{Field: "C4", Aggregate: "max"},
-			{Field: "C4", Aggregate: "count"},
-			{Field: "C4", Aggregate: "distinct"},
-		},
-	}
-
 	a := &App{}
-	src, err := a.source(wb, q.Source, q.HeaderRow)
+	src, err := a.source(wb, "wb:"+meta.Name, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	gotDense, err := src.runSharded(t.Context(), q, nil, false, nil)
-	if err != nil {
-		t.Fatalf("dense sharded analysis failed: %v", err)
+	assertResultMatchesOracle := func(t *testing.T, name string, got analysis.Result, oracle oracleCrossTab) {
+		t.Helper()
+		if got.Included != oracle.included {
+			t.Fatalf("%s Included = %d, oracle = %d", name, got.Included, oracle.included)
+		}
+		if got.InvalidNumbers != oracle.invalidNumbers {
+			t.Fatalf("%s InvalidNumbers = %d, oracle = %d", name, got.InvalidNumbers, oracle.invalidNumbers)
+		}
+		assertSixMetricsMatchOracle(t, name+" grand", got.MetricGrand, oracle.grand)
+		if len(got.Rows) != len(oracle.rowTotals) {
+			t.Fatalf("%s group rows = %d, oracle = %d", name, len(got.Rows), len(oracle.rowTotals))
+		}
+		for _, row := range got.Rows {
+			rk := row.Keys[0]
+			wantRow, ok := oracle.rowTotals[rk]
+			if !ok {
+				t.Fatalf("%s unexpected row group %q", name, rk)
+			}
+			assertSixMetricsMatchOracle(t, fmt.Sprintf("%s row[%q] total", name, rk), row.MetricTotals, wantRow)
+			for colIdx, colKey := range got.ColumnKeys {
+				wantCell := oracle.cells[[2]string{rk, colKey}]
+				if wantCell == nil {
+					wantCell = newOracleSixMetrics()
+				}
+				assertSixMetricsMatchOracle(t, fmt.Sprintf("%s cell[%q,%q]", name, rk, colKey), row.MetricValues[colIdx], wantCell)
+			}
+		}
 	}
-	wantRange := runAnalysisViaVisitRowRange(t, wb, idx, src.fields, q.HeaderRow, q)
 
-	if gotDense.Included != dataRows {
-		t.Fatalf("Included = %d, want %d (headerRow=2 skip check)", gotDense.Included, dataRows)
-	}
-	if gotDense.InvalidNumbers == 0 {
-		t.Fatal("expected non-zero InvalidNumbers from leading-zero IDs and non-numeric text")
-	}
+	// 1. Three-way parity on 6-metric cross-tab:
+	//    (1) Independent encoding/csv + math/big.Rat oracle
+	//    (2) Full-parse CellData reference path (all columns makeAnalysisValue, no analysisSlotNeedsNumeric)
+	//    (3) Production dense external row fast path (VisitDenseExternalRowsContext + analysisSlotNeedsNumeric)
+	t.Run("three-way 6-metric cross-tab parity", func(t *testing.T) {
+		q := analysis.Query{
+			Source:    "wb:" + meta.Name,
+			HeaderRow: 2,
+			Rows:      []string{"C2"},
+			Columns:   []string{"C3"},
+			Precision: 4,
+			Metrics: []analysis.Metric{
+				{Field: "C4", Aggregate: "sum"},
+				{Field: "C4", Aggregate: "average"},
+				{Field: "C4", Aggregate: "min"},
+				{Field: "C4", Aggregate: "max"},
+				{Field: "C4", Aggregate: "count"},
+				{Field: "C4", Aggregate: "distinct"},
+			},
+		}
+		oracle := runIndependentCSVOracle(t, csvPath, 2, 1, 2, 3, false)
+		wantFullParse := runAnalysisViaVisitRowRangeAllNumeric(t, wb, idx, src.fields, q.HeaderRow, q)
+		gotDense, err := src.runSharded(t.Context(), q, nil, false, nil)
+		if err != nil {
+			t.Fatalf("dense sharded analysis failed: %v", err)
+		}
+		if oracle.included != dataRows || oracle.invalidNumbers == 0 {
+			t.Fatalf("oracle sanity failed: included=%d invalidNumbers=%d", oracle.included, oracle.invalidNumbers)
+		}
+		assertResultMatchesOracle(t, "full-parse CellData", wantFullParse, oracle)
+		assertResultMatchesOracle(t, "dense fast path", gotDense, oracle)
 
-	gotJSON, err := json.Marshal(gotDense)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantJSON, err := json.Marshal(wantRange)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotJSON) != string(wantJSON) {
-		t.Fatalf("dense external row analysis diverged from VisitRowRangeWithOptionsContext:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
-	}
+		gotJSON, _ := json.Marshal(gotDense)
+		wantJSON, _ := json.Marshal(wantFullParse)
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("dense fast path diverged from full-parse CellData path:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
+		}
+	})
 
-	// Also test with text clustering transform (needsNumeric=true on C2 + C5) and numeric filter.
-	qTransform := analysis.Query{
-		Source:    "wb:" + meta.Name,
-		HeaderRow: 2,
-		Rows:      []string{"C2"},
-		Columns:   []string{"C5"},
-		Precision: 3,
-		Filters: []analysis.Filter{
-			{Field: "C4", Op: "gte", Value: "0"},
-		},
-		Metrics: []analysis.Metric{
-			{Field: "C4", Aggregate: "sum"},
-			{Field: "C4", Aggregate: "count"},
-		},
-	}
-	gotFiltered, err := src.runSharded(t.Context(), qTransform, nil, false, nil)
-	if err != nil {
-		t.Fatalf("dense filtered analysis failed: %v", err)
-	}
-	wantFiltered := runAnalysisViaVisitRowRange(t, wb, idx, src.fields, qTransform.HeaderRow, qTransform)
-	gotFilteredJSON, _ := json.Marshal(gotFiltered)
-	wantFilteredJSON, _ := json.Marshal(wantFiltered)
-	if string(gotFilteredJSON) != string(wantFilteredJSON) {
-		t.Fatalf("dense filtered analysis diverged from VisitRowRangeWithOptionsContext:\ngot:  %s\nwant: %s", gotFilteredJSON, wantFilteredJSON)
-	}
+	// 2. Three-way parity with numeric filter (C4 >= 0) across 6 metrics.
+	t.Run("three-way filtered 6-metric parity", func(t *testing.T) {
+		q := analysis.Query{
+			Source:    "wb:" + meta.Name,
+			HeaderRow: 2,
+			Rows:      []string{"C2"},
+			Columns:   []string{"C5"},
+			Precision: 3,
+			Filters: []analysis.Filter{
+				{Field: "C4", Op: "gte", Value: "0"},
+			},
+			Metrics: []analysis.Metric{
+				{Field: "C4", Aggregate: "sum"},
+				{Field: "C4", Aggregate: "average"},
+				{Field: "C4", Aggregate: "min"},
+				{Field: "C4", Aggregate: "max"},
+				{Field: "C4", Aggregate: "count"},
+				{Field: "C4", Aggregate: "distinct"},
+			},
+		}
+		oracle := runIndependentCSVOracle(t, csvPath, 2, 1, 4, 3, true)
+		wantFullParse := runAnalysisViaVisitRowRangeAllNumeric(t, wb, idx, src.fields, q.HeaderRow, q)
+		gotDense, err := src.runSharded(t.Context(), q, nil, false, nil)
+		if err != nil {
+			t.Fatalf("dense filtered analysis failed: %v", err)
+		}
+		assertResultMatchesOracle(t, "filtered full-parse CellData", wantFullParse, oracle)
+		assertResultMatchesOracle(t, "filtered dense fast path", gotDense, oracle)
+
+		gotJSON, _ := json.Marshal(gotDense)
+		wantJSON, _ := json.Marshal(wantFullParse)
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("filtered dense path diverged from full-parse CellData path:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
+		}
+	})
+
+	// 3. Transforms (map_text clustering + multiply + expr), aggregate formula metric, and HAVING:
+	//    proves analysisSlotNeedsNumeric matches full-parse CellData across derived dependencies.
+	t.Run("transforms formula and having vs full-parse CellData", func(t *testing.T) {
+		q := analysis.Query{
+			Source:    "wb:" + meta.Name,
+			HeaderRow: 2,
+			Rows:      []string{"D_grp"},
+			Precision: 4,
+			Transforms: []analysis.Transform{
+				{
+					ID:     "D_grp",
+					Name:   "MappedGroup",
+					Source: "C2",
+					Op:     "map_text",
+					Mapping: []analysis.TextMapping{
+						{From: "Group00", To: "Core"},
+						{From: "Group01", To: "Core"},
+					},
+				},
+				{
+					ID:     "D_scaled",
+					Name:   "DoubleAmount",
+					Source: "C4",
+					Op:     "multiply",
+					Arg:    "2",
+				},
+				{
+					ID:     "D_expr",
+					Name:   "AdjAmount",
+					Source: "C4",
+					Op:     "expr",
+					Arg:    "[C4] + 10",
+				},
+			},
+			Metrics: []analysis.Metric{
+				{Field: "D_scaled", Aggregate: "sum"},
+				{Field: "D_expr", Aggregate: "average"},
+				{Aggregate: "formula", Formula: "SUM([C4]) / COUNT([C4])", Name: "Ratio"},
+				{Field: "C3", Aggregate: "distinct"},
+			},
+			Having: []analysis.Filter{
+				{Field: "M1", Op: "gt", Value: "0"},
+			},
+		}
+		wantFullParse := runAnalysisViaVisitRowRangeAllNumeric(t, wb, idx, src.fields, q.HeaderRow, q)
+		gotDense, err := src.runSharded(t.Context(), q, nil, false, nil)
+		if err != nil {
+			t.Fatalf("dense transform/formula analysis failed: %v", err)
+		}
+		if gotDense.Included != dataRows || len(gotDense.Rows) == 0 {
+			t.Fatalf("unexpected transform/formula result: included=%d rows=%d", gotDense.Included, len(gotDense.Rows))
+		}
+		gotJSON, _ := json.Marshal(gotDense)
+		wantJSON, _ := json.Marshal(wantFullParse)
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("transform/formula dense path diverged from full-parse CellData path:\ngot:  %s\nwant: %s", gotJSON, wantJSON)
+		}
+	})
 }

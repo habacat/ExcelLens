@@ -1021,3 +1021,200 @@ func TestSQLDownloadCrossSessionEvictionUnderBudgetPressure(t *testing.T) {
 		t.Fatalf("budget leaked after root.Close: %d", used)
 	}
 }
+
+func TestSQLDownloadMultipartCoverage(t *testing.T) {
+	a, _ := sqlTwoSheets(t)
+	u := stageSimpleDownload(t, a, "9007199254740993.125")
+	get := func(ranges string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, u, nil)
+		r.Header.Set("Range", ranges)
+		w := httptest.NewRecorder()
+		a.handleSQLDownload(w, r)
+		return w
+	}
+	// The two endpoints alone leave a hole. The second response fills it.
+	first := get("bytes=0-0,-1")
+	if first.Code != http.StatusPartialContent || !strings.HasPrefix(first.Header().Get("Content-Type"), "multipart/byteranges") || a.sqlDownloads.evictCompleted() {
+		t.Fatalf("partial multipart response: %d, %s", first.Code, first.Header().Get("Content-Type"))
+	}
+	head := httptest.NewRecorder()
+	a.handleSQLDownload(head, httptest.NewRequest(http.MethodHead, u, nil))
+	size, err := strconv.Atoi(head.Header().Get("Content-Length"))
+	if err != nil || size < 4 {
+		t.Fatalf("invalid file length %d: %v", size, err)
+	}
+	second := get(fmt.Sprintf("bytes=%d-%d,1-%d", size/2, size-2, size/2-1))
+	if second.Code != http.StatusPartialContent || !a.sqlDownloads.evictCompleted() {
+		t.Fatal("fully transferred multipart ranges did not release the download slot")
+	}
+}
+
+func TestSQLDownloadRangeUnionCoverageNeverCompletesOnTailOnly(t *testing.T) {
+	t.Run("unit interval union and edge cases", func(t *testing.T) {
+		var covered []byteRange
+		// Reviewer's exact 1,000-byte reproduction: tail 1 byte and tail half must NOT complete.
+		covered = addCoveredRange(covered, 999, 999, formats.SQLDownloadMaxClaims)
+		if isFullyCovered(covered, 1000) {
+			t.Fatal("tail byte 999-999/1000 prematurely marked complete")
+		}
+		covered = addCoveredRange(covered, 500, 999, formats.SQLDownloadMaxClaims)
+		if isFullyCovered(covered, 1000) {
+			t.Fatal("tail half 500-999/1000 prematurely marked complete")
+		}
+		covered = addCoveredRange(covered, 0, 499, formats.SQLDownloadMaxClaims)
+		if !isFullyCovered(covered, 1000) {
+			t.Fatalf("full union [0,499]+[500,999] should be complete: %+v", covered)
+		}
+
+		// 4-way out-of-order parallel range download: completes only on final missing piece.
+		var parallel []byteRange
+		for _, step := range []struct {
+			start, end int64
+			wantDone   bool
+		}{
+			{750, 999, false},
+			{250, 499, false},
+			{0, 249, false},
+			{500, 749, true},
+		} {
+			parallel = addCoveredRange(parallel, step.start, step.end, formats.SQLDownloadMaxClaims)
+			if got := isFullyCovered(parallel, 1000); got != step.wantDone {
+				t.Fatalf("after [%d,%d]: isFullyCovered=%v want %v (covered=%+v)", step.start, step.end, got, step.wantDone, parallel)
+			}
+		}
+
+		// Overlapping ranges coalesce cleanly.
+		var overlap []byteRange
+		overlap = addCoveredRange(overlap, 0, 600, formats.SQLDownloadMaxClaims)
+		overlap = addCoveredRange(overlap, 500, 999, formats.SQLDownloadMaxClaims)
+		if !isFullyCovered(overlap, 1000) {
+			t.Fatalf("overlapping ranges [0,600]+[500,999] failed to complete: %+v", overlap)
+		}
+
+		// Pathological non-adjacent probes are bounded by maxIntervals and never complete.
+		var sparse []byteRange
+		for i := range 200 {
+			pos := int64(i * 3)
+			sparse = addCoveredRange(sparse, pos, pos, formats.SQLDownloadMaxClaims)
+		}
+		if len(sparse) > formats.SQLDownloadMaxClaims || isFullyCovered(sparse, 1000) {
+			t.Fatalf("sparse probes violated bound or completed: len=%d", len(sparse))
+		}
+
+		// parseServedContentRange rejects short writes, mismatched total, and out-of-bounds end.
+		if s, e, ok := parseServedContentRange("bytes 999-999/1000", 1000, 1); !ok || s != 999 || e != 999 {
+			t.Fatalf("valid single-byte tail range rejected: (%d,%d,%v)", s, e, ok)
+		}
+		if _, _, ok := parseServedContentRange("bytes 0-99/1000", 1000, 50); ok {
+			t.Fatal("short write was accepted")
+		}
+		if _, _, ok := parseServedContentRange("bytes 0-1000/1000", 1000, 1001); ok {
+			t.Fatal("end == totalSize was accepted")
+		}
+	})
+
+	t.Run("http tail-only and out-of-order parallel range download", func(t *testing.T) {
+		isolateTestStorage(t)
+		a := &App{}
+		defer a.Close()
+		// Advance the store clock past the grace period before requesting more ranges.
+		now := time.Now()
+		a.sqlDownloads.nowFn = func() time.Time { return now }
+
+		u := stageSimpleDownload(t, a, "9007199254740993.125")
+		ticket := ticketFromURL(u)
+
+		call := func(method string, headers map[string]string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(method, u, nil)
+			for k, v := range headers {
+				r.Header.Set(k, v)
+			}
+			a.handleSQLDownload(w, r)
+			return w
+		}
+		isCompleted := func() bool {
+			a.sqlDownloads.mu.Lock()
+			defer a.sqlDownloads.mu.Unlock()
+			e := a.sqlDownloads.pending[ticket]
+			return e != nil && e.completed
+		}
+
+		head := call(http.MethodHead, nil)
+		if head.Code != http.StatusOK {
+			t.Fatalf("HEAD failed: %d", head.Code)
+		}
+		etag := head.Header().Get("ETag")
+		total, _ := strconv.Atoi(head.Header().Get("Content-Length"))
+		if total < 400 {
+			t.Fatalf("unexpected XLSX size %d", total)
+		}
+
+		// 1. Fetch only the last byte: must NOT complete, must NOT expire after grace, must NOT evict.
+		lastByte := call(http.MethodGet, map[string]string{
+			"Range":    fmt.Sprintf("bytes=%d-%d", total-1, total-1),
+			"If-Range": etag,
+		})
+		if lastByte.Code != http.StatusPartialContent || lastByte.Body.Len() != 1 {
+			t.Fatalf("last-byte range got code=%d len=%d", lastByte.Code, lastByte.Body.Len())
+		}
+		if isCompleted() {
+			t.Fatal("downloading only the last byte prematurely marked download complete")
+		}
+		if a.sqlDownloads.evictCompleted() {
+			t.Fatal("tail-only partial download was prematurely evicted as completed")
+		}
+		now = now.Add(sqlDownloadCompletedGrace + time.Second)
+
+		// 2. Fetch 4 out-of-order quarters (Q4, Q2, Q1, then Q3): must remain active and uncompleted
+		// until the final missing middle quarter arrives.
+		q1End := total/4 - 1
+		q2End := total/2 - 1
+		q3End := (total*3)/4 - 1
+		quarters := [][2]int{
+			{q3End + 1, total - 1}, // Q4 (includes tail!)
+			{q1End + 1, q2End},     // Q2
+			{0, q1End},             // Q1
+			{q2End + 1, q3End},     // Q3 (completes full [0, total-1] union!)
+		}
+		parts := make([][]byte, 4)
+		orderMap := []int{3, 1, 0, 2}
+		for step, q := range quarters {
+			w := call(http.MethodGet, map[string]string{
+				"Range":    fmt.Sprintf("bytes=%d-%d", q[0], q[1]),
+				"If-Range": etag,
+			})
+			if w.Code != http.StatusPartialContent || w.Body.Len() != q[1]-q[0]+1 {
+				t.Fatalf("quarter step %d [%d-%d] got code=%d len=%d", step, q[0], q[1], w.Code, w.Body.Len())
+			}
+			parts[orderMap[step]] = append([]byte(nil), w.Body.Bytes()...)
+			wantComplete := step == len(quarters)-1
+			if got := isCompleted(); got != wantComplete {
+				t.Fatalf("quarter step %d: completed=%v want %v", step, got, wantComplete)
+			}
+			if !wantComplete && a.sqlDownloads.evictCompleted() {
+				t.Fatalf("quarter step %d was evicted before full byte coverage", step)
+			}
+		}
+
+		// Reassembled XLSX must be intact and match the original cell.
+		var full []byte
+		for _, p := range parts {
+			full = append(full, p...)
+		}
+		if len(full) != total {
+			t.Fatalf("reassembled len=%d want %d", len(full), total)
+		}
+		if !strings.Contains(exportCheckpointParts(t, full)["xl/worksheets/sheet1.xml"], "9007199254740993.125") {
+			t.Fatal("reassembled out-of-order XLSX missing expected cell")
+		}
+
+		// Now that all bytes are covered, completed eviction reclaims it cleanly.
+		if !a.sqlDownloads.evictCompleted() {
+			t.Fatal("fully covered download should be evictable as completed")
+		}
+		if used := a.sqlDownloadStageBudget().Used(); used != 0 {
+			t.Fatalf("budget leaked after completed eviction: %d", used)
+		}
+	})
+}

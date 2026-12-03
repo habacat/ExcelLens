@@ -51,11 +51,17 @@ var (
 
 const maxTextLine = 64 << 20
 
+// CreateUploadFile creates a unique temporary upload file in dir with
+// exclusive write/delete protection while the handle remains open.
+func CreateUploadFile(dir, ext string) (*os.File, error) {
+	return fileidentity.CreateExclusiveTemp(dir, "ExcelLens-upload-", ext)
+}
+
 // NewTextUploadHasher returns a streaming hash.Hash pre-seeded for a text
-// workbook upload (.csv, .tsv, .txt) and a commit function that records the
-// verified digest into fileidentity after the file is synced and closed.
-// Returns (nil, nil) for non-text extensions.
-func NewTextUploadHasher(ext string) (hash.Hash, func(path string)) {
+// workbook upload (.csv, .tsv, .txt) and a commit function that syncs, closes,
+// binds the digest to the revision of the protected upload handle
+// into fileidentity. Returns (nil, nil) for non-text extensions.
+func NewTextUploadHasher(ext string) (hash.Hash, func(f *os.File, expectedSize int64) error) {
 	format := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
 	switch format {
 	case "csv", "tsv", "txt":
@@ -64,9 +70,9 @@ func NewTextUploadHasher(ext string) (hash.Hash, func(path string)) {
 	}
 	cacheFormat := format + ":text-layout-v3"
 	h := fileidentity.NewExternalHasher(cacheFormat)
-	return h, func(path string) {
+	return h, func(f *os.File, expectedSize int64) error {
 		digest := hex.EncodeToString(h.Sum(nil))
-		fileidentity.RememberExternalFile(path, cacheFormat, digest)
+		return fileidentity.CloseAndRememberExternalFile(f, cacheFormat, expectedSize, digest)
 	}
 }
 
@@ -368,6 +374,7 @@ type csvChunkResult struct {
 	encoded    []byte
 	encodedPoo *[]byte
 	rowLens    []uint32
+	lines      int
 	maxCols    int
 	failed     bool
 	readErr    error
@@ -430,7 +437,9 @@ func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
 	}
 	pos := 0
 	maxCols := 0
+	lines := 0
 	for pos < len(buf) {
+		lines++
 		b0 := buf[pos]
 		if b0 == '\n' {
 			pos++
@@ -548,6 +557,7 @@ func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
 		encoded:    encoded,
 		encodedPoo: encPool,
 		rowLens:    rowLens,
+		lines:      lines,
 		maxCols:    maxCols,
 	}
 }
@@ -576,6 +586,7 @@ func (w *Workbook) streamDelimitedParallelToWriter(
 	}
 
 	committedBytes := startOff
+	committedLines := 0
 	writer.setDimLenHint(func() int {
 		rows := max(writer.rows, 1)
 		cols := max(writer.cols, 1)
@@ -795,6 +806,7 @@ func (w *Workbook) streamDelimitedParallelToWriter(
 			break
 		}
 		committedBytes = res.endOff
+		committedLines += res.lines
 		err := writer.appendEncodedChunk(res.encoded, res.rowLens, res.maxCols, &offsetScratch)
 		if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
 			*res.encodedPoo = res.encoded[:0]
@@ -842,7 +854,7 @@ doneParallel:
 			progress(min(input.n, w.source.size), w.source.size, "正在解析文本并建立只读索引")
 		}
 	}
-	return w.streamDelimitedRecordsCoreFrom(input, maxTextLine, true, writer.rows+1, emitStrings, emitBytes, reportProgress)
+	return w.streamDelimitedRecordsCoreFrom(input, maxTextLine, true, writer.rows+1, committedLines, emitStrings, emitBytes, reportProgress)
 }
 
 // The same record parser is used for the bounded header sample and the full
@@ -879,10 +891,10 @@ func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track fun
 }
 
 func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, validateUTF8 bool, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
-	return w.streamDelimitedRecordsCoreFrom(source, limit, validateUTF8, 1, trackStrings, trackBytes, onProgress)
+	return w.streamDelimitedRecordsCoreFrom(source, limit, validateUTF8, 1, 0, trackStrings, trackBytes, onProgress)
 }
 
-func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, validateUTF8 bool, startRecord int, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
+func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, validateUTF8 bool, startRecord, skippedLines int, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
 	bufSize := 1 << 20
 	if limit < bufSize {
 		bufSize = max(4096, limit)
@@ -916,7 +928,6 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 	var fieldBytes [][]byte
 	var fieldStrings []string
 
-	skippedLines := 0
 	validatedBytes := 0
 	consecutiveSlow := 0
 	skipFastProbe := 0
