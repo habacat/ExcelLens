@@ -253,9 +253,7 @@ func (s *sqlDownloadStore) claim(key string) (reqLease *taskmanager.Lease[*sqlSt
 			}
 			var expiredLease *taskmanager.Lease[*sqlStagedDownload]
 			if len(delivered) > 0 && !entry.completed && !s.closed && s.pending[key] == entry {
-				for _, span := range delivered {
-					entry.covered = addCoveredRange(entry.covered, span.start, span.end, formats.SQLDownloadMaxClaims)
-				}
+				entry.covered = addCoveredRanges(entry.covered, delivered, formats.SQLDownloadMaxClaims)
 				if isFullyCovered(entry.covered, entry.lease.Value().size) {
 					now := s.now()
 					entry.completed = true
@@ -350,6 +348,13 @@ func (w *sqlDownloadWriter) statusOrDefault() int {
 	return w.status
 }
 
+// addCoveredRange merges [start, end] into a sorted, disjoint interval union.
+// To bound per-download memory against pathological fragmented Range probes,
+// at most maxIntervals disjoint intervals are retained; once full, a new
+// non-adjacent interval is conservatively ignored. The recorded union is
+// therefore always a subset of actually delivered bytes: it never triggers
+// premature completion, and in the extreme >maxIntervals case simply keeps the
+// staged file until normal TTL expiry.
 func addCoveredRange(ranges []byteRange, start, end int64, maxIntervals int) []byteRange {
 	if start < 0 || end < start {
 		return ranges
@@ -387,6 +392,61 @@ func addCoveredRange(ranges []byteRange, start, end int64, maxIntervals int) []b
 	ranges = append(ranges, byteRange{})
 	copy(ranges[lo+1:], ranges[lo:])
 	ranges[lo] = byteRange{start: start, end: end}
+	return ranges
+}
+
+func rangeTouchesExisting(ranges []byteRange, start, end int64) bool {
+	if start < 0 || end < start {
+		return false
+	}
+	for _, r := range ranges {
+		if r.start > 0 && r.start-1 > end {
+			return false
+		}
+		if start == 0 || r.end >= start-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// addCoveredRanges applies a batch of delivered spans, coalescing spans that
+// touch existing intervals first so freed slots are available to remaining
+// disjoint spans within the same batch while preserving the maxIntervals bound.
+func addCoveredRanges(ranges []byteRange, spans []byteRange, maxIntervals int) []byteRange {
+	if len(spans) <= 1 {
+		for _, span := range spans {
+			ranges = addCoveredRange(ranges, span.start, span.end, maxIntervals)
+		}
+		return ranges
+	}
+	var deferred []byteRange
+	for _, span := range spans {
+		if span.start < 0 || span.end < span.start {
+			continue
+		}
+		if maxIntervals <= 0 || len(ranges) < maxIntervals || rangeTouchesExisting(ranges, span.start, span.end) {
+			ranges = addCoveredRange(ranges, span.start, span.end, maxIntervals)
+		} else {
+			deferred = append(deferred, span)
+		}
+	}
+	for len(deferred) > 0 {
+		progressed := false
+		rest := deferred[:0]
+		for _, span := range deferred {
+			if len(ranges) < maxIntervals || rangeTouchesExisting(ranges, span.start, span.end) {
+				ranges = addCoveredRange(ranges, span.start, span.end, maxIntervals)
+				progressed = true
+			} else {
+				rest = append(rest, span)
+			}
+		}
+		if !progressed {
+			break
+		}
+		deferred = rest
+	}
 	return ranges
 }
 

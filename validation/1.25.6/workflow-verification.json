@@ -1,0 +1,363 @@
+{
+  "version": "1.25.6",
+  "baseline": {
+    "tag": "v1.25.5",
+    "commit": "d92354d99cc6d0e12462067fa9775717daf161f4"
+  },
+  "reviewItems": {
+    "R25": {
+      "status": "resolved",
+      "invariantsEnforcedOnFreezeAndDecode": [
+        "len(kinds) == ncols == len(columns)",
+        "valid SQL cell kind byte in 0tnabdex",
+        "NULL kind (0) strictly paired with tag == 0 (nil value)",
+        "uncachedLen <= ncols and every uncached index < ncols",
+        "row number <= math.MaxInt and cell length within writer row budget"
+      ],
+      "pageIntegrity": "in-memory Castagnoli CRC32C per capture page verified during block reads without rehashing the whole file",
+      "regressionTests": [
+        "TestCaptureDecoderRejectsStructuralTypeAndChecksumCorruption",
+        "TestCaptureDecoderEnforcesWriterRowBudget",
+        "TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining"
+      ]
+    },
+    "R26": {
+      "status": "documented_and_hardened",
+      "conservativeIntervalBound": 64,
+      "sameBatchCoalesceBeforeDisjointInsert": true,
+      "regressionTests": [
+        "TestSQLDownloadRangeUnionCoverageNeverCompletesOnTailOnly",
+        "TestSQLDownloadMultipartCoverage"
+      ]
+    },
+    "R27": {
+      "status": "resolved",
+      "preTagReceiptsIncludedInSourceTag": [
+        "validation/1.25.6/check.json",
+        "validation/1.25.6/check-race.json",
+        "validation/1.25.6/workflow-verification.json"
+      ],
+      "postTagDeliveryReceiptsOnMain": [
+        "validation/1.25.6/github-release.json",
+        "validation/1.25.6/offline-rebuild.json",
+        "validation/1.25.6/performance-baseline.json",
+        "validation/1.25.6/release-package.json",
+        "validation/1.25.6/source-package.json"
+      ]
+    }
+  },
+  "integration": {
+    "liveDatabases": [
+      "PostgreSQL with TLS",
+      "MariaDB",
+      "MySQL"
+    ],
+    "postgresWideRows": {
+      "r14WidePreviewCode": "service.databaseQuery.previewMemoryBudgetExceeded",
+      "r14DirectCapturePages": [
+        68,
+        68,
+        64
+      ],
+      "r14DirectCaptureRows": 200,
+      "r09FrozenPages": [
+        100,
+        68,
+        32
+      ],
+      "r09PostCaptureSourceUpdateVerified": true,
+      "r15HeadStatus": 200,
+      "r15RangeParts": [
+        18622,
+        18623
+      ],
+      "r15AllRowsAndXLSXValuesVerified": 200,
+      "result": "PASS"
+    },
+    "chromiumSQL": {
+      "joinPaging": true,
+      "rowsInAnalysisFromSecondPage": 205,
+      "unionAll": true,
+      "nativeXLSXDownload": true,
+      "sourceDigestUnchanged": true
+    }
+  },
+  "performance": {
+    "frozenSQL": {
+      "fixture": "5000 frozen SQL rows x 8 alternating numeric/text columns; same Go benchmark in both binaries",
+      "cpu": "Intel Core i7-9750H",
+      "platform": "windows/amd64",
+      "go": "go1.27.4",
+      "baseCommit": "d92354d99cc6d0e12462067fa9775717daf161f4",
+      "testBinarySHA256": {
+        "v1.25.5": "c3867c85ef2cf3d457ea8c50d121d548c9eb4b100a2275c16be9b22841999e31",
+        "1.25.6": "73e92e82d156fc91ae7bd2bd2764191eeef0c7a0f95c4e5ed94340af59c27e41"
+      },
+      "arguments": [
+        "-test.run=^$",
+        "-test.bench=BenchmarkSQLCaptureFreezeVisitAndRaw/(Visit5k|VisitRaw5k)$",
+        "-test.benchtime=600ms",
+        "-test.benchmem"
+      ],
+      "pairs": [
+        {
+          "order": [
+            "v1.25.5",
+            "1.25.6"
+          ],
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1325473.0,
+              "bytesPerOp": 1996627,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 959448.0,
+              "bytesPerOp": 875806,
+              "allocsPerOp": 35
+            }
+          },
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1445937.0,
+              "bytesPerOp": 1996586,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1033458.0,
+              "bytesPerOp": 875791,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "1.25.6",
+            "v1.25.5"
+          ],
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1415795.0,
+              "bytesPerOp": 1996591,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1105550.0,
+              "bytesPerOp": 875803,
+              "allocsPerOp": 35
+            }
+          },
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1253269.0,
+              "bytesPerOp": 1996616,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 911898.0,
+              "bytesPerOp": 875803,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "v1.25.5",
+            "1.25.6"
+          ],
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1324382.0,
+              "bytesPerOp": 1996626,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1023432.0,
+              "bytesPerOp": 875810,
+              "allocsPerOp": 35
+            }
+          },
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1419091.0,
+              "bytesPerOp": 1996568,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1089696.0,
+              "bytesPerOp": 875810,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "1.25.6",
+            "v1.25.5"
+          ],
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1443992.0,
+              "bytesPerOp": 1996551,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1014472.0,
+              "bytesPerOp": 875796,
+              "allocsPerOp": 35
+            }
+          },
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1280450.0,
+              "bytesPerOp": 1996608,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 919900.0,
+              "bytesPerOp": 875796,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "v1.25.5",
+            "1.25.6"
+          ],
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1241639.0,
+              "bytesPerOp": 1996621,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 949489.0,
+              "bytesPerOp": 875792,
+              "allocsPerOp": 35
+            }
+          },
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1446874.0,
+              "bytesPerOp": 1996584,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1039108.0,
+              "bytesPerOp": 875787,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "1.25.6",
+            "v1.25.5"
+          ],
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1455692.0,
+              "bytesPerOp": 1996583,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1117920.0,
+              "bytesPerOp": 875795,
+              "allocsPerOp": 35
+            }
+          },
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1339405.0,
+              "bytesPerOp": 1996588,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 915067.0,
+              "bytesPerOp": 875794,
+              "allocsPerOp": 35
+            }
+          }
+        },
+        {
+          "order": [
+            "v1.25.5",
+            "1.25.6"
+          ],
+          "v1.25.5": {
+            "Visit5k": {
+              "nsPerOp": 1347094.0,
+              "bytesPerOp": 1996582,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 965053.0,
+              "bytesPerOp": 875798,
+              "allocsPerOp": 35
+            }
+          },
+          "1.25.6": {
+            "Visit5k": {
+              "nsPerOp": 1522696.0,
+              "bytesPerOp": 1996590,
+              "allocsPerOp": 194
+            },
+            "VisitRaw5k": {
+              "nsPerOp": 1052789.0,
+              "bytesPerOp": 875800,
+              "allocsPerOp": 35
+            }
+          }
+        }
+      ],
+      "median": {
+        "v1.25.5": {
+          "Visit5k": {
+            "nsPerOp": 1324382.0,
+            "bytesPerOp": 1996616,
+            "allocsPerOp": 194
+          },
+          "VisitRaw5k": {
+            "nsPerOp": 949489.0,
+            "bytesPerOp": 875798,
+            "allocsPerOp": 35
+          }
+        },
+        "1.25.6": {
+          "Visit5k": {
+            "nsPerOp": 1445937.0,
+            "bytesPerOp": 1996584,
+            "allocsPerOp": 194
+          },
+          "VisitRaw5k": {
+            "nsPerOp": 1052789.0,
+            "bytesPerOp": 875796,
+            "allocsPerOp": 35
+          }
+        }
+      },
+      "pairedTimePercent": {
+        "Visit5k": 12.77,
+        "VisitRaw5k": 9.44
+      },
+      "fasterPairs": {
+        "Visit5k": 0,
+        "VisitRaw5k": 0
+      }
+    }
+  },
+  "staticAnalysis": {
+    "fullRepoLinters": 14,
+    "fullRepoDiagnostics": 0,
+    "incrementalErrorlintPackages": [
+      "internal/server"
+    ],
+    "incrementalErrorlintDiagnostics": 0
+  },
+  "untested": [
+    "manual desktop acceptance",
+    "native Office/WPS",
+    "live Oracle, SQL Server and ClickHouse"
+  ]
+}

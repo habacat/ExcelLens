@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+### 1.25.6 审阅项 R25–R27 修复与完整发行门禁
+
+本轮回应 1.25.5 独立审阅（R25–R27）：在 SQL 固化写入与解码端补齐列数/类型/空值配对/缺失缓存下标不变量与内存按页硬件 CRC32C 校验，完善分段下载单批区间优先归并并明确 64 段有界保守语义，并将本版全仓标准七步（[标准门禁](../../validation/1.25.6/check.json)）、Windows 全仓竞态八步（[竞态门禁](../../validation/1.25.6/check-race.json)）及专项验证（[专项收据](../../validation/1.25.6/workflow-verification.json)）随源码标签直接交付。完整发行构建、离线复建、双平台 CI 与匿名下载核验记入主线交付收据。实测范围及边界见[版本说明](../releases/1.25.6.md)。
+
 ### 1.25.5 代码审计、性能与发行
 
 本轮修复分段下载、固化 SQL 解码、上传指纹和大型 CSV 错误行号。标签 d92354d 已发布，双包、空缓存复建、双平台 CI 和四件匿名下载均已核验。实测范围及边界见[版本说明](../releases/1.25.5.md)。[发行及下载](https://github.com/habacat/ExcelLens/releases/tag/v1.25.5) · [公开交付收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.5/github-release.json)

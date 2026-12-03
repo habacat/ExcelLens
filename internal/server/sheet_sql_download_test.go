@@ -1101,6 +1101,37 @@ func TestSQLDownloadRangeUnionCoverageNeverCompletesOnTailOnly(t *testing.T) {
 			t.Fatalf("sparse probes violated bound or completed: len=%d", len(sparse))
 		}
 
+		// R26 conservative interval budget: 65 disjoint even bytes exceed the 64-interval
+		// cap, so byte 128 is conservatively omitted; subsequent odd bytes merge 0..127
+		// without premature deletion, keeping the staged file until TTL.
+		var evenOdd []byteRange
+		for pos := int64(0); pos <= 128; pos += 2 {
+			evenOdd = addCoveredRange(evenOdd, pos, pos, formats.SQLDownloadMaxClaims)
+		}
+		if len(evenOdd) != formats.SQLDownloadMaxClaims {
+			t.Fatalf("evenOdd len=%d want %d", len(evenOdd), formats.SQLDownloadMaxClaims)
+		}
+		for pos := int64(1); pos <= 127; pos += 2 {
+			evenOdd = addCoveredRange(evenOdd, pos, pos, formats.SQLDownloadMaxClaims)
+		}
+		if len(evenOdd) != 1 || evenOdd[0] != (byteRange{start: 0, end: 127}) || isFullyCovered(evenOdd, 129) {
+			t.Fatalf("unexpected conservative evenOdd coverage: %+v", evenOdd)
+		}
+
+		// Within a single multipart batch delivered at capacity, coalescing spans run
+		// before disjoint spans so freed slots accommodate the remaining span.
+		var full []byteRange
+		for pos := int64(0); pos < int64(formats.SQLDownloadMaxClaims*2); pos += 2 {
+			full = addCoveredRange(full, pos, pos, formats.SQLDownloadMaxClaims)
+		}
+		full = addCoveredRanges(full, []byteRange{
+			{start: 128, end: 128}, // disjoint when batch begins
+			{start: 1, end: 1},     // bridges [0,0] and [2,2], freeing a slot
+		}, formats.SQLDownloadMaxClaims)
+		if len(full) != formats.SQLDownloadMaxClaims || full[len(full)-1] != (byteRange{start: 128, end: 128}) {
+			t.Fatalf("batch coalescing failed to retain freed slot: len=%d last=%+v", len(full), full[len(full)-1])
+		}
+
 		// parseServedContentRange rejects short writes, mismatched total, and out-of-bounds end.
 		if s, e, ok := parseServedContentRange("bytes 999-999/1000", 1000, 1); !ok || s != 999 || e != 999 {
 			t.Fatalf("valid single-byte tail range rejected: (%d,%d,%v)", s, e, ok)

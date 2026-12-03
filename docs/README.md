@@ -5,6 +5,7 @@
 | 目录 / 文件 | 用途 |
 | --- | --- |
 | [user/sql.md](user/sql.md) | 工作表查询、编辑副本和在线浏览 |
+| [releases/1.25.6.md](releases/1.25.6.md) | SQL 固化结构/类型与分页 CRC32C 校验、分段下载归并与发行门禁收据 |
 | [releases/1.25.5.md](releases/1.25.5.md) | SQL 固化回放与分段下载、上传指纹和 CSV 错误坐标 |
 | [releases/1.25.4.md](releases/1.25.4.md) | R14–R18 处置、全栈根因优化、对抗审计与实测验证 |
 | [releases/1.25.2.md](releases/1.25.2.md) | 固化分页、工作区校验、原生下载和综合性能 |

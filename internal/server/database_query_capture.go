@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"os"
@@ -55,10 +56,13 @@ type sqlCapture struct {
 	elapsedMs   float64
 }
 
-// Both coordinates refer to the first record of a frozen page.
+// Both coordinates refer to the first record of a frozen page; crc holds the
+// in-memory Castagnoli CRC32C of that page's exact on-disk byte span so silent
+// value corruption or tampering is caught without re-hashing the whole file.
 type capturePage struct {
 	row    int
 	offset int64
+	crc    uint32
 }
 
 func (c *sqlCapture) firstPage() capturePage {
@@ -148,9 +152,23 @@ func (c *sqlCapture) freeze(ctx context.Context, stream sqlRowStream) (err error
 	logicalOffset := int64(len(sqlCaptureMagic))
 	recBuf := make([]byte, 0, 4096)
 	pageRows, pageBytes := 0, 0
+	began := false
 
-	err = stream(func(cols []string) error { c.columns = cols; return nil }, func(row sqlResultRow) error {
+	err = stream(func(cols []string) error {
+		if len(cols) > formats.ExcelColumns {
+			return errors.New("inconsistent SQL result schema")
+		}
+		c.columns = cols
+		began = true
+		return nil
+	}, func(row sqlResultRow) error {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !began {
+			return errors.New("query did not return column definitions")
+		}
+		if err := validateCaptureRow(row, len(c.columns)); err != nil {
 			return err
 		}
 		if c.count >= formats.ExcelRows-1 {
@@ -173,6 +191,8 @@ func (c *sqlCapture) freeze(ctx context.Context, stream sqlRowStream) (err error
 		if _, err := bufWriter.Write(recBuf); err != nil {
 			return err
 		}
+		page := &c.pages[len(c.pages)-1]
+		page.crc = crc32.Update(page.crc, captureCRC32CTable, recBuf)
 		logicalOffset += int64(len(recBuf))
 		c.count++
 		return nil
@@ -213,6 +233,30 @@ func (c *sqlCapture) captureStartOffset(start capturePage) (int64, error) {
 	return offset, nil
 }
 
+func (c *sqlCapture) captureSpan(start capturePage, end int) (offset, length int64, pageIdx int, exactEnd bool, err error) {
+	offset, err = c.captureStartOffset(start)
+	if err != nil {
+		return 0, 0, -1, false, err
+	}
+	pageIdx = -1
+	endOffset := c.bytes
+	exactEnd = end == c.count
+	for i, p := range c.pages {
+		if p.row == start.row && p.offset == offset {
+			pageIdx = i
+		}
+		if p.row == end {
+			endOffset = p.offset
+			exactEnd = true
+			break
+		}
+	}
+	if endOffset < offset || endOffset > c.bytes {
+		return 0, 0, -1, false, errors.New("invalid frozen SQL capture page offset")
+	}
+	return offset, endOffset - offset, pageIdx, exactEnd, nil
+}
+
 func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit func(sqlResultRow) error) error {
 	if start.row >= end {
 		return nil
@@ -231,11 +275,12 @@ func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit
 	if err := c.verifyHeader(); err != nil {
 		return err
 	}
-	offset, err := c.captureStartOffset(start)
+	offset, length, pageIdx, exactEnd, err := c.captureSpan(start, end)
 	if err != nil {
 		return err
 	}
-	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset)
+	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, length), length, len(c.columns))
+	reader.setPageChecksums(c.pages, pageIdx, offset, c.bytes)
 	for rowIdx := start.row; rowIdx < end; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -280,6 +325,9 @@ func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit
 		}
 		rowIdx += len(reader.meta)
 	}
+	if exactEnd && reader.remaining != 0 {
+		return errors.New("corrupt frozen SQL capture trailing bytes")
+	}
 	return nil
 }
 
@@ -316,11 +364,12 @@ func (c *sqlCapture) visitRaw(ctx context.Context, start capturePage, end int, e
 	if err := c.verifyHeader(); err != nil {
 		return err
 	}
-	offset, err := c.captureStartOffset(start)
+	offset, length, pageIdx, exactEnd, err := c.captureSpan(start, end)
 	if err != nil {
 		return err
 	}
-	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset)
+	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, length), length, len(c.columns))
+	reader.setPageChecksums(c.pages, pageIdx, offset, c.bytes)
 	for rowIdx := start.row; rowIdx < end; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -347,6 +396,9 @@ func (c *sqlCapture) visitRaw(ctx context.Context, start capturePage, end int, e
 			}
 		}
 		rowIdx += len(reader.meta)
+	}
+	if exactEnd && reader.remaining != 0 {
+		return errors.New("corrupt frozen SQL capture trailing bytes")
 	}
 	return nil
 }

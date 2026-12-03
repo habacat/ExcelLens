@@ -714,7 +714,7 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 		// Initialize remaining to (200 MiB + 100): a fixed maxBytes check would accept
 		// 200 MiB and call slices.Grow(arena, 200 MiB), whereas decrementing remaining
 		// drops below 200 MiB after Row 1 (>256 bytes) and rejects before growing.
-		reader := newCaptureBatchReader(bytes.NewReader(buf), (200<<20)+100)
+		reader := newCaptureBatchReader(bytes.NewReader(buf), (200<<20)+100, 1)
 		err := reader.readBatch(2)
 		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
 			t.Fatalf("expected corrupt cell length error, got %v", err)
@@ -760,6 +760,51 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 		}
 
 		err := c.visit(t.Context(), capturePage{}, c.count, func(sqlResultRow) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture checksum") {
+			t.Fatalf("visit expected corrupt checksum error, got %v", err)
+		}
+		err = c.visitRaw(t.Context(), capturePage{}, c.count, func([]string, string, []int) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture checksum") {
+			t.Fatalf("visitRaw expected corrupt checksum error, got %v", err)
+		}
+	})
+
+	t.Run("corrupted multi-block page fails cell length guard before reading full page", func(t *testing.T) {
+		isolateTestStorage(t)
+		c := &sqlCapture{}
+		big := strings.Repeat("Z", captureBlockBytes+1024)
+		if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"a"}); err != nil {
+				return err
+			}
+			v1 := "hello"
+			if err := emit(sqlResultRow{Number: 1, Kinds: "t", Values: []*string{&v1}}); err != nil {
+				return err
+			}
+			return emit(sqlResultRow{Number: 2, Kinds: "t", Values: []*string{&big}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer c.dispose()
+
+		firstRow := appendCaptureRow(nil, sqlResultRow{
+			Number: 1,
+			Kinds:  "t",
+			Values: []*string{new("hello")},
+		})
+		var badRow []byte
+		badRow = binary.AppendUvarint(badRow, 2)
+		badRow = binary.AppendUvarint(badRow, 1)
+		badRow = append(badRow, 't')
+		badRow = binary.AppendUvarint(badRow, 0)
+		badRow = binary.AppendUvarint(badRow, 1)
+		badRow = binary.AppendUvarint(badRow, (200<<20)+1)
+		off := int64(len(sqlCaptureMagic) + len(firstRow))
+		if _, err := c.file.WriteAt(badRow, off); err != nil {
+			t.Fatal(err)
+		}
+
+		err := c.visit(t.Context(), capturePage{}, c.count, func(sqlResultRow) error { return nil })
 		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
 			t.Fatalf("visit expected corrupt cell length error, got %v", err)
 		}
@@ -772,7 +817,7 @@ func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) 
 
 func TestCaptureDecoderTruncatedVarint(t *testing.T) {
 	src := io.MultiReader(bytes.NewReader([]byte{0x80}), iotest.ErrReader(fmt.Errorf("storage: %w", io.EOF)))
-	reader := newCaptureBatchReader(src, 2)
+	reader := newCaptureBatchReader(src, 2, -1)
 	if _, err := reader.readUvarint(); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("partial row number: got %v, want unexpected EOF", err)
 	}
@@ -782,18 +827,224 @@ func TestCaptureDecoderEnforcesWriterRowBudget(t *testing.T) {
 	for _, sizes := range [][]int{{sqlResultBytes}, {sqlResultBytes / 2, sqlResultBytes / 2}} {
 		payload := make([]byte, 0, sqlResultBytes+64)
 		payload = binary.AppendUvarint(payload, 1)
-		payload = binary.AppendUvarint(payload, 0)
+		payload = binary.AppendUvarint(payload, uint64(len(sizes)))
+		payload = append(payload, strings.Repeat("t", len(sizes))...)
 		payload = binary.AppendUvarint(payload, 0)
 		payload = binary.AppendUvarint(payload, uint64(len(sizes)))
 		for _, size := range sizes {
 			payload = binary.AppendUvarint(payload, uint64(size)+1)
 			payload = append(payload, make([]byte, size)...)
 		}
-		reader := newCaptureBatchReader(bytes.NewReader(payload), int64(len(payload)))
-		if err := reader.readBatch(1); err == nil {
-			t.Fatalf("accepted cells %v beyond the writer's row budget", sizes)
+		reader := newCaptureBatchReader(bytes.NewReader(payload), int64(len(payload)), len(sizes))
+		err := reader.readBatch(1)
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
+			t.Fatalf("accepted cells %v beyond the writer's row budget (err=%v)", sizes, err)
 		}
 	}
+}
+
+func TestCaptureDecoderRejectsStructuralTypeAndChecksumCorruption(t *testing.T) {
+	buildRawFrame := func(num uint64, kinds string, uncached []uint64, ncols uint64, cells []*string) []byte {
+		var buf []byte
+		buf = binary.AppendUvarint(buf, num)
+		buf = binary.AppendUvarint(buf, uint64(len(kinds)))
+		buf = append(buf, kinds...)
+		buf = binary.AppendUvarint(buf, uint64(len(uncached)))
+		for _, idx := range uncached {
+			buf = binary.AppendUvarint(buf, idx)
+		}
+		buf = binary.AppendUvarint(buf, ncols)
+		for _, cell := range cells {
+			if cell == nil {
+				buf = append(buf, 0)
+			} else {
+				buf = binary.AppendUvarint(buf, uint64(len(*cell))+1)
+				buf = append(buf, *cell...)
+			}
+		}
+		return buf
+	}
+
+	t.Run("rejects all four R25 malformed frames and header/kind mismatches", func(t *testing.T) {
+		amount := "100.00"
+		empty := ""
+		cases := []struct {
+			name         string
+			frame        []byte
+			expectedCols int
+			wantErr      string
+		}{
+			{
+				name:         "null kind with non-null numeric payload",
+				frame:        buildRawFrame(1, "0", nil, 1, []*string{&amount}),
+				expectedCols: 1,
+				wantErr:      "null cell",
+			},
+			{
+				name:         "null kind with non-null empty string payload",
+				frame:        buildRawFrame(1, "0", nil, 1, []*string{&empty}),
+				expectedCols: 1,
+				wantErr:      "null cell",
+			},
+			{
+				name:         "text kind with null payload",
+				frame:        buildRawFrame(1, "t", nil, 1, []*string{nil}),
+				expectedCols: 1,
+				wantErr:      "null cell",
+			},
+			{
+				name:         "one kind tag with two cells",
+				frame:        buildRawFrame(1, "t", nil, 2, []*string{&amount, &amount}),
+				expectedCols: -1,
+				wantErr:      "column count",
+			},
+			{
+				name:         "one column with out-of-range uncached index 999",
+				frame:        buildRawFrame(1, "t", []uint64{999}, 1, []*string{&amount}),
+				expectedCols: 1,
+				wantErr:      "uncached index",
+			},
+			{
+				name:         "one column with boundary uncached index 1",
+				frame:        buildRawFrame(1, "t", []uint64{1}, 1, []*string{&amount}),
+				expectedCols: 1,
+				wantErr:      "uncached index",
+			},
+			{
+				name:         "uncached list longer than column count",
+				frame:        buildRawFrame(1, "t", []uint64{0, 0}, 1, []*string{&amount}),
+				expectedCols: 1,
+				wantErr:      "uncached list",
+			},
+			{
+				name:         "column count mismatch with query header",
+				frame:        buildRawFrame(1, "t", nil, 1, []*string{&amount}),
+				expectedCols: 2,
+				wantErr:      "column count",
+			},
+			{
+				name:         "invalid cell kind byte",
+				frame:        buildRawFrame(1, "Z", nil, 1, []*string{&amount}),
+				expectedCols: 1,
+				wantErr:      "cell kind",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := newCaptureBatchReader(bytes.NewReader(tc.frame), int64(len(tc.frame)), tc.expectedCols)
+				err := reader.readBatch(1)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got err=%v, want substring %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("detects silent value tampering across single and multi-page reads via page CRC32C", func(t *testing.T) {
+		isolateTestStorage(t)
+		c := &sqlCapture{}
+		if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"id", "amount"}); err != nil {
+				return err
+			}
+			for i := range 120 {
+				id := strconv.Itoa(i + 1)
+				amt := "100.00"
+				if i == 105 {
+					amt = "777.50"
+				}
+				if err := emit(sqlResultRow{Number: i + 1, Kinds: "tn", Values: []*string{&id, &amt}}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer c.dispose()
+
+		orig := make([]byte, c.bytes)
+		if _, err := c.file.ReadAt(orig, 0); err != nil {
+			t.Fatal(err)
+		}
+		idx := bytes.Index(orig, []byte("777.50"))
+		if idx < int(c.pages[1].offset) {
+			t.Fatalf("could not locate page-2 amount in capture file")
+		}
+
+		// Mutate "777.50" -> "977.50" in place on page 2 (structure & types remain 100% legal).
+		if _, err := c.file.WriteAt([]byte("9"), int64(idx)); err != nil {
+			t.Fatal(err)
+		}
+		// Page 0 (untouched) still reads cleanly without hashing the whole file.
+		if p0, err := c.page(t.Context(), 0); err != nil || len(p0.Rows) != 100 {
+			t.Fatalf("untouched page 0 failed: len=%d err=%v", len(p0.Rows), err)
+		}
+		// Page 1 (tampered) and full XLSX visitRaw must reject the modified byte.
+		if _, err := c.page(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture checksum") {
+			t.Fatalf("page(1) expected checksum error, got %v", err)
+		}
+		if err := c.visitRaw(t.Context(), c.firstPage(), c.count, func([]string, string, []int) error { return nil }); err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture checksum") {
+			t.Fatalf("visitRaw() expected checksum error, got %v", err)
+		}
+	})
+
+	t.Run("detects silent value tampering in multi-block (>64 KiB) pages", func(t *testing.T) {
+		isolateTestStorage(t)
+		val1 := strings.Repeat("A", captureBlockBytes+123)
+		val2 := "100.00"
+		c := &sqlCapture{}
+		if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"payload", "amount"}); err != nil {
+				return err
+			}
+			return emit(sqlResultRow{Number: 1, Kinds: "tn", Values: []*string{&val1, &val2}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer c.dispose()
+
+		// Clean multi-block read succeeds.
+		if p0, err := c.page(t.Context(), 0); err != nil || len(p0.Rows) != 1 || *p0.Rows[0].Values[0] != val1 || *p0.Rows[0].Values[1] != val2 {
+			t.Fatalf("clean multi-block read failed: err=%v", err)
+		}
+		// Flip "100.00" -> "900.00" in the second 64 KiB block of page 0.
+		if _, err := c.file.WriteAt([]byte("9"), c.bytes-int64(len(val2))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.page(t.Context(), 0); err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture checksum") {
+			t.Fatalf("tampered multi-block page expected checksum error, got %v", err)
+		}
+	})
+
+	t.Run("freeze rejects malformed rows without leaking stage or budget", func(t *testing.T) {
+		isolateTestStorage(t)
+		a := &App{}
+		defer a.Close()
+		amount := "100.00"
+		badRows := []sqlResultRow{
+			{Number: 1, Kinds: "0", Values: []*string{&amount}},
+			{Number: 1, Kinds: "t", Values: []*string{nil}},
+			{Number: 1, Kinds: "tt", Values: []*string{&amount}},
+			{Number: 1, Kinds: "t", Uncached: []int{999}, Values: []*string{&amount}},
+			{Number: 1, Kinds: "Z", Values: []*string{&amount}},
+		}
+		for i, bad := range badRows {
+			c := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+			err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+				if err := begin([]string{"a"}); err != nil {
+					return err
+				}
+				return emit(bad)
+			})
+			if err == nil {
+				t.Fatalf("case %d: freeze accepted malformed row %+v", i, bad)
+			}
+			if used := a.sqlCaptureStageBudget().Used(); used != 0 {
+				t.Fatalf("case %d: freeze leaked budget %d", i, used)
+			}
+		}
+	})
 }
 
 func TestCaptureBatchReaderWideRowsRespectByteBudget(t *testing.T) {
@@ -841,7 +1092,7 @@ func TestCaptureBatchReaderWideRowsRespectByteBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset)
+	reader := newCaptureBatchReader(io.NewSectionReader(c.file, offset, c.bytes-offset), c.bytes-offset, cols)
 	batches := 0
 	decodedRows := 0
 	maxPayloadBytes := 0

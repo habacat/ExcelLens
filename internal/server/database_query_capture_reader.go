@@ -3,16 +3,62 @@ package server
 import (
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io"
+	"math"
 	"strings"
 
 	"excellens/internal/formats"
 )
 
-// A fixed immutable block backs all cell strings that fit within it. Pages can
-// retain those strings after the reader advances. Only a value crossing a block
-// boundary needs a separate contiguous copy.
-const captureBlockBytes = 64 << 10
+const (
+	// A fixed immutable block backs all cell strings that fit within it. Pages can
+	// retain those strings after the reader advances. Only a value crossing a block
+	// boundary needs a separate contiguous copy.
+	captureBlockBytes = 64 << 10
+)
+
+var (
+	captureCRC32CTable = crc32.MakeTable(crc32.Castagnoli)
+	validCaptureKinds  = [256]bool{
+		'0': true,
+		't': true,
+		'n': true,
+		'a': true,
+		'b': true,
+		'd': true,
+		'e': true,
+		'x': true,
+	}
+)
+
+func validSQLCaptureKind(k byte) bool {
+	return validCaptureKinds[k]
+}
+
+func validateCaptureRow(row sqlResultRow, expectedCols int) error {
+	if len(row.Values) != expectedCols || len(row.Kinds) != expectedCols {
+		return errors.New("inconsistent SQL result schema")
+	}
+	if len(row.Uncached) > expectedCols {
+		return errors.New("invalid SQL uncached column list")
+	}
+	for _, idx := range row.Uncached {
+		if idx < 0 || idx >= expectedCols {
+			return errors.New("invalid SQL uncached column index")
+		}
+	}
+	for i := range expectedCols {
+		k := row.Kinds[i]
+		if !validSQLCaptureKind(k) {
+			return errors.New("invalid SQL result cell kind")
+		}
+		if (k == '0') != (row.Values[i] == nil) {
+			return errors.New("inconsistent SQL result null cell")
+		}
+	}
+	return nil
+}
 
 type decodedCaptureRow struct {
 	number                     int
@@ -22,23 +68,41 @@ type decodedCaptureRow struct {
 }
 
 type captureBatchReader struct {
-	src       io.Reader
-	scratch   []byte
-	block     string
-	readErr   error
-	remaining int64
-	meta      []decodedCaptureRow
-	values    []string
-	nulls     []int
-	uncached  []int
-	payload   int
+	src          io.Reader
+	scratch      []byte
+	block        string
+	readErr      error
+	remaining    int64
+	expectedCols int
+	pages        []capturePage
+	totalBytes   int64
+	pageIdx      int
+	streamOff    int64
+	pageCRC      uint32
+	meta         []decodedCaptureRow
+	values       []string
+	nulls        []int
+	uncached     []int
+	payload      int
 }
 
-func newCaptureBatchReader(src io.Reader, remaining int64) *captureBatchReader {
+func newCaptureBatchReader(src io.Reader, remaining int64, expectedCols int) *captureBatchReader {
 	return &captureBatchReader{
 		src: src, scratch: make([]byte, captureBlockBytes), remaining: max(int64(0), remaining),
+		expectedCols: expectedCols, pageIdx: -1,
 		meta: make([]decodedCaptureRow, 0, captureSlabRows),
 	}
+}
+
+func (r *captureBatchReader) setPageChecksums(pages []capturePage, pageIdx int, startOffset, totalBytes int64) {
+	if pageIdx < 0 || pageIdx >= len(pages) {
+		return
+	}
+	r.pages = pages
+	r.pageIdx = pageIdx
+	r.streamOff = startOffset
+	r.totalBytes = totalBytes
+	r.pageCRC = 0
 }
 
 func (r *captureBatchReader) fillBlock() error {
@@ -51,6 +115,29 @@ func (r *captureBatchReader) fillBlock() error {
 	n, err := io.ReadFull(r.src, r.scratch[:min(int64(len(r.scratch)), r.remaining)])
 	if n == 0 {
 		return err
+	}
+	if r.pageIdx >= 0 {
+		buf := r.scratch[:n]
+		for len(buf) > 0 && r.pageIdx < len(r.pages) {
+			endOff := r.totalBytes
+			if r.pageIdx+1 < len(r.pages) {
+				endOff = r.pages[r.pageIdx+1].offset
+			}
+			if r.streamOff >= endOff {
+				return errors.New("corrupt frozen SQL capture checksum")
+			}
+			take := min(int64(len(buf)), endOff-r.streamOff)
+			r.pageCRC = crc32.Update(r.pageCRC, captureCRC32CTable, buf[:take])
+			r.streamOff += take
+			buf = buf[take:]
+			if r.streamOff == endOff {
+				if r.pageCRC != r.pages[r.pageIdx].crc {
+					return errors.New("corrupt frozen SQL capture checksum")
+				}
+				r.pageIdx++
+				r.pageCRC = 0
+			}
+		}
 	}
 	r.readErr = err
 	r.block = string(r.scratch[:n])
@@ -133,6 +220,9 @@ func (r *captureBatchReader) readBatch(count int) error {
 		if err != nil {
 			return err
 		}
+		if num > math.MaxInt {
+			return errors.New("corrupt frozen SQL capture row number")
+		}
 		kindsLen, err := r.readUvarint()
 		if err != nil {
 			return err
@@ -140,9 +230,17 @@ func (r *captureBatchReader) readBatch(count int) error {
 		if kindsLen > uint64(r.remaining) || kindsLen > formats.ExcelColumns {
 			return errors.New("corrupt frozen SQL capture kinds")
 		}
+		if r.expectedCols >= 0 && kindsLen != uint64(r.expectedCols) {
+			return errors.New("corrupt frozen SQL capture column count")
+		}
 		kinds, err := r.readString(int(kindsLen))
 		if err != nil {
 			return err
+		}
+		for i := range len(kinds) {
+			if !validSQLCaptureKind(kinds[i]) {
+				return errors.New("corrupt frozen SQL capture cell kind")
+			}
 		}
 		r.payload += len(kinds)
 
@@ -150,7 +248,7 @@ func (r *captureBatchReader) readBatch(count int) error {
 		if err != nil {
 			return err
 		}
-		if uncachedLen > uint64(r.remaining) || uncachedLen > formats.ExcelColumns {
+		if uncachedLen > uint64(r.remaining) || uncachedLen > kindsLen {
 			return errors.New("corrupt frozen SQL capture uncached list")
 		}
 		uncachedStart := len(r.uncached)
@@ -159,7 +257,7 @@ func (r *captureBatchReader) readBatch(count int) error {
 			if err != nil {
 				return err
 			}
-			if idx > formats.ExcelColumns {
+			if idx >= kindsLen {
 				return errors.New("corrupt frozen SQL capture uncached index")
 			}
 			r.uncached = append(r.uncached, int(idx))
@@ -169,20 +267,30 @@ func (r *captureBatchReader) readBatch(count int) error {
 		if err != nil {
 			return err
 		}
-		if ncols > uint64(r.remaining) || ncols > formats.ExcelColumns {
+		if ncols != kindsLen || ncols > uint64(r.remaining) || ncols > formats.ExcelColumns {
 			return errors.New("corrupt frozen SQL capture column count")
 		}
 		colStart := len(r.values)
 		rowBudget := sqlResultBytes - int(ncols)*sqlRowCellBytes
-		for range ncols {
+		if rowBudget < 0 {
+			return errors.New("corrupt frozen SQL capture column count")
+		}
+		for colIdx := range int(ncols) {
 			tag, err := r.readUvarint()
 			if err != nil {
 				return err
 			}
+			isNullKind := kinds[colIdx] == '0'
 			var value string
 			if tag == 0 {
+				if !isNullKind {
+					return errors.New("corrupt frozen SQL capture null cell")
+				}
 				r.nulls = append(r.nulls, len(r.values))
 			} else {
+				if isNullKind {
+					return errors.New("corrupt frozen SQL capture null cell")
+				}
 				n := tag - 1
 				if n > uint64(r.remaining) || n > uint64(rowBudget) {
 					return errors.New("corrupt frozen SQL capture cell length")
