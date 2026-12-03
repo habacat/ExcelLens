@@ -2,7 +2,6 @@ package onlinedb
 
 import (
 	"context"
-
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -33,8 +32,9 @@ type Column struct {
 }
 
 type ReadDefinition struct {
-	Query   string
-	Columns []Column
+	Parameters []string
+	Query      string
+	Columns    []Column
 }
 
 func (c *Connection) Tables(ctx context.Context) (Catalogue, error) {
@@ -171,6 +171,9 @@ func (c *Connection) streamQuery(ctx context.Context, query string, args []any, 
 	}
 	values := make([]Value, len(columns))
 	def := ReadDefinition{Query: query, Columns: make([]Column, len(columns))}
+	for _, arg := range args {
+		def.Parameters = append(def.Parameters, fmt.Sprint(arg))
+	}
 	kinds := make([]columnKind, len(columns))
 	raw := make([]any, len(columns))
 	targets := make([]any, len(columns))

@@ -1,4 +1,8 @@
-# ExcelLens 1.25.0
+# ExcelLens 1.25.1
+
+- 修复工作表 SQL 排序、LIKE 匹配和跨标签修订绑定。在线结果可固化复用，工作区保存查询血缘，XLSX 流式导出，UNION ALL 展示各分支执行信息。[版本说明](releases/1.25.1.md)
+
+## 1.25.0
 
 - 全面升级工作表与在线数据库 SQL：支持跨表 `INNER`/`LEFT`/`RIGHT JOIN`、`UNION ALL`、`DISTINCT`、`COUNT(DISTINCT)`、`GROUP BY`（最多 8 列）、`HAVING`、`IN`/`BETWEEN`/`LIKE` 与 SQL 注释，支持查询结果直接进入分析工作区、生成图表或导出独立 XLSX，并提供可视化执行计划与 5 种在线数据库方言参数化编译。
 - 新增全屏三栏 Navicat 风格 SQL 工作台（多查询标签页、对象/视图/历史侧栏、语法高亮、别名感知补全、语法错误行列定位跳转与前端精确列头排序）；SQL 按钮补齐居中 SVG 图标并在经典顶栏默认折叠至“查找功能”。

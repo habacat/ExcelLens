@@ -129,6 +129,16 @@ func TestOnlineDatabaseRealReadOnlyWorkflow(t *testing.T) {
 				if len(got.Rows) != 2 || *got.Rows[0].Values[0] != "00001" || *got.Rows[1].Values[0] != "00001" || session.currentWorkbook() != nil {
 					t.Fatal(got)
 				}
+				request["output"] = "capture"
+				frozen := run()
+				if frozen.Snapshot == "" || frozen.ExecutedAt == "" || len(frozen.Rows) != 2 {
+					t.Fatal(frozen)
+				}
+				replay := map[string]any{"snapshot": frozen.Snapshot, "output": "xlsx"}
+				download := reconcilePost(t, session, "/api/database/query", replay)
+				if download.Code != 200 || strings.Count(exportCheckpointParts(t, download.Body.Bytes())["xl/worksheets/sheet1.xml"], "00001") != 2 {
+					t.Fatal("frozen export", download.Code)
+				}
 				request["output"] = "plan"
 				joinedSQL := request["sql"]
 				// A SELECT-only MySQL account can inspect base-table plans; explaining

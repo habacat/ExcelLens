@@ -6,6 +6,7 @@ import "strings"
 
 const (
 	ExcelRows          = 1_048_576
+	ExcelCellTextUnits = 32_767
 	ExcelColumns       = 16_384
 	BIFFRows           = 65_536
 	BIFFColumns        = 256
@@ -24,6 +25,8 @@ const (
 	DatabaseCertificateBytes        = 64 << 10
 	DatabaseCatalogueEntries        = 5000
 	DatabaseSelectedTables          = 32
+	DatabaseQueryCaptureBytes int64 = 256 << 20
+	DatabaseQueryCaptures           = 8
 	DatabaseSnapshotBytes     int64 = 8 << 30
 	DatabaseCellBytes               = 8 << 20
 	DatabaseManifestBytes           = 32 << 20

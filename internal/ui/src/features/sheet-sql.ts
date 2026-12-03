@@ -56,6 +56,8 @@ import {
 
 /** @httpResponse SheetSQLResponse */
 export interface SheetSQLResponse {
+  readonly snapshot?: string;
+  readonly executedAt?: string;
   readonly plan?: SQLPlan;
   readonly sourceId?: string;
   readonly resultBook?: string;
@@ -133,6 +135,7 @@ interface QueryTab {
   sql: string;
   header: number;
   lastRanHeader: number;
+  resultSource: SQLSource | null;
   page: number;
   more: boolean;
   reusable: boolean;
@@ -367,6 +370,7 @@ export class SQLPanel {
     this.local = null;
     this.live = null;
     this.fields = [];
+    for (const tab of this.tabs) this.releaseSnapshot(tab.data?.snapshot);
     this.tabs = [];
     this.activeTabId = 0;
     this.pendingDeleteView = null;
@@ -487,6 +491,10 @@ export class SQLPanel {
     // Editor toolbar buttons
     requireButton('sqlRun').addEventListener('click', () => {
       void this.run(0, false);
+    });
+    requireButton('sqlFreeze').addEventListener('click', () => {
+      const tab = this.currentTab();
+      if (tab && this.live) void this.run(0, false, tab.lastRanSql, true);
     });
     requireButton('sqlRunSelected').addEventListener('click', () => {
       void this.run(0, true);
@@ -855,6 +863,7 @@ export class SQLPanel {
       sql: initialSQL,
       header: 1,
       lastRanHeader: 1,
+      resultSource: null,
       page: 0,
       more: false,
       reusable: false,
@@ -906,9 +915,19 @@ export class SQLPanel {
     this.editor.focus();
   }
 
+  private releaseSnapshot(snapshot?: string): void {
+    if (snapshot) {
+      void this.opts.api('/api/database/query', {
+        method: 'POST',
+        body: JSON.stringify({ snapshot, output: 'release' }),
+      }, decodeSheetSQLResponse).catch(() => undefined);
+    }
+  }
+
   private closeTab(tabId: number): void {
     const idx = this.tabs.findIndex((tab) => tab.id === tabId);
     if (idx < 0) return;
+    this.releaseSnapshot(this.tabs[idx]?.data?.snapshot);
     if (this.active && this.activeTabRunningId === tabId) {
       this.active.abort();
     }
@@ -1225,11 +1244,10 @@ export class SQLPanel {
     }
   }
 
-  private current(): boolean {
+  private current(l = this.local): boolean {
     if (!this.openState) return false;
     if (this.live) return true;
     const s = this.opts.source();
-    const l = this.local;
     return (
       Boolean(s) &&
       Boolean(l) &&
@@ -1288,6 +1306,9 @@ export class SQLPanel {
     this.editor.readOnly = this.applied;
     requireEl('sqlResults').setAttribute('aria-busy', String(busy));
 
+    const freeze = requireButton('sqlFreeze');
+    freeze.hidden = !this.live || tab?.data?.command !== 'SELECT' || Boolean(tab.data.snapshot);
+    freeze.disabled = busy || Boolean(tab?.dirty);
     requireButton('sqlRun').disabled = busy;
     requireButton('sqlRunSelected').disabled = busy || !hasSelection;
     requireButton('sqlStop').hidden = !this.active;
@@ -1430,7 +1451,7 @@ export class SQLPanel {
     }
   }
 
-  private async run(page: number, selectedOnly = false, explicitSQL?: string): Promise<void> {
+  private async run(page: number, selectedOnly = false, explicitSQL?: string, freeze = false): Promise<void> {
     const tab = this.currentTab();
     if (!tab || this.applied || page < 0) return;
 
@@ -1464,7 +1485,7 @@ export class SQLPanel {
     if (!queryText) return;
 
     // A confirmed structural edit can rebind the grid to a new base file.
-    if (page === 0 && this.local?.document) {
+    if (page === 0 && explicitSQL === undefined && this.local?.document) {
       const next = this.opts.source();
       if (
         next?.document?.id === this.local.document.id &&
@@ -1475,7 +1496,7 @@ export class SQLPanel {
       }
     }
 
-    if (!this.current()) {
+    if (!this.current(explicitSQL !== undefined && !freeze ? tab.resultSource : this.local)) {
       tab.reusable = false;
       tab.preview = null;
       this.setStatus(t('ui.sql.changed'), 'warn');
@@ -1486,7 +1507,8 @@ export class SQLPanel {
 
     if (this.local && !this.headerInput.reportValidity()) return;
 
-    const runHeader = this.local
+    const runSource = this.local;
+    const runHeader = explicitSQL !== undefined && !freeze ? tab.lastRanHeader : this.local
       ? Math.floor(this.headerInput.valueAsNumber || tab.header || 1)
       : tab.header;
 
@@ -1505,8 +1527,11 @@ export class SQLPanel {
 
     const started = performance.now();
     try {
+      const snapshot = explicitSQL !== undefined && !freeze ? tab.data?.snapshot : undefined;
       const body = this.live
-        ? { ...this.live }
+        ? snapshot
+          ? { snapshot }
+          : { ...this.live, keepPreview: true, ...(freeze ? { output: 'capture' } : {}) }
         : {
             book: this.local?.book,
             sheet: this.local?.sheet,
@@ -1531,14 +1556,16 @@ export class SQLPanel {
       const elapsed = Math.round(performance.now() - started);
       tab.page = page;
       tab.more = data.more && !data.orderRequired;
+      if (tab.data?.snapshot !== data.snapshot) this.releaseSnapshot(tab.data?.snapshot);
       tab.data = data;
       tab.elapsedMs = elapsed;
       tab.lastRanSql = queryText;
       tab.lastRanHeader = runHeader;
+      tab.resultSource = runSource;
       tab.dirty =
         tab.sql.trim() !== queryText.trim() ||
         (Boolean(this.local) && tab.header !== runHeader);
-      tab.reusable = data.command === 'SELECT' && !data.missing;
+      tab.reusable = data.command === 'SELECT' && !data.missing && (!this.live || Boolean(data.snapshot));
       tab.filterText = '';
       if (this.currentTab() === tab) {
         this.resultFilter.value = '';
@@ -1562,10 +1589,12 @@ export class SQLPanel {
         const extras = [
           data.missing ? t('ui.sql.missing') : '',
           data.notice,
+          data.executedAt ? new Date(data.executedAt).toLocaleString() : '',
+          this.live && data.command === 'SELECT' && !data.snapshot ? t('ui.sql.freezeForReuse') : '',
           data.orderRequired ? t('ui.sql.order') : '',
         ].filter(Boolean);
         const full = [info, ...extras].join(' · ');
-        const tone: StatusTone = extras.length > 0 ? 'warn' : 'ok';
+        const tone: StatusTone = data.missing || data.notice || data.orderRequired ? 'warn' : 'ok';
         this.setStatus(full, tone, tab);
         this.pushMessage(tone, full, queryText);
       }
@@ -1669,7 +1698,7 @@ export class SQLPanel {
       ) {
         const prev = tab.data;
         if (prev) {
-          tab.data = { ...prev, plan: result.plan };
+          tab.data = { ...prev, plan: { ...result.plan, ...prev.plan, ...(result.plan.native ? { native: result.plan.native } : {}) } };
         }
         if (this.currentTab() === tab) {
           this.renderPlanForTab(tab);
@@ -1696,9 +1725,9 @@ export class SQLPanel {
 
   private async useResult(action: 'analysis' | 'chart' | 'xlsx'): Promise<void> {
     const tab = this.currentTab();
-    const local = this.local;
+    const local = tab?.resultSource;
     if (!tab || (!local && !this.live) || !tab.reusable || this.active || this.applied) return;
-    if (!this.current()) {
+    if (!this.current(local ?? null)) {
       tab.reusable = false;
       this.setStatus(t('ui.sql.changed'), 'warn');
       this.syncControls();
@@ -1715,7 +1744,7 @@ export class SQLPanel {
       method: 'POST',
       signal: controller.signal,
       body: JSON.stringify({
-        ...(this.live ?? {
+        ...(this.live ? { snapshot: tab.data?.snapshot, book: this.live.book } : {
           book: local?.book,
           sheet: local?.sheet,
           document: local?.document,
@@ -1731,7 +1760,7 @@ export class SQLPanel {
     try {
       if (action === 'xlsx') {
         const blob = await this.opts.api(url, options, 'blob');
-        if (this.active !== controller || !this.current()) return;
+        if (this.active !== controller || !this.current(local ?? null)) return;
         const objectURL = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = objectURL;
@@ -1742,7 +1771,7 @@ export class SQLPanel {
         this.pushMessage('ok', t('ui.sql.exportDone'));
       } else {
         const result = await this.opts.api(url, options, decodeSheetSQLResponse);
-        if (this.active !== controller || !this.current()) return;
+        if (this.active !== controller || !this.current(local ?? null)) return;
         const source = result.resultSheet
           ? `wb:${result.resultSheet}`
           : result.sourceId
@@ -1772,7 +1801,7 @@ export class SQLPanel {
     const tab = this.currentTab();
     const preview = tab?.preview;
     if (!tab || !preview || !this.local?.document || this.applied) return;
-    if (!this.current()) {
+    if (!this.current(tab.resultSource)) {
       tab.preview = null;
       this.setStatus(t('ui.sql.changed'), 'warn');
       this.syncControls();

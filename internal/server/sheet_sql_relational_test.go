@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,11 +203,18 @@ func TestSQLReusableExactResultsAndLimits(t *testing.T) {
 		t.Fatal(result.MetricGrand)
 	}
 	req.SQL = "SELECT amount FROM sheet"
-	for _, output := range []string{"analysis", "xlsx"} {
-		req.Output = output
-		if w := sqlHTTP(t, a, req); w.Code != 400 {
-			t.Fatalf("%s accepted partial result: %d", output, w.Code)
-		}
+	req.Output = "analysis"
+	if w := sqlHTTP(t, a, req); w.Code != 400 {
+		t.Fatalf("workspace accepted oversized result: %d", w.Code)
+	}
+	req.Output = "xlsx"
+	w := sqlHTTP(t, a, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	xml := exportCheckpointParts(t, w.Body.Bytes())["xl/worksheets/sheet1.xml"]
+	if strings.Count(xml, "<row ") != analysis.MaxSheetRows+4 {
+		t.Fatalf("streamed rows: %d", strings.Count(xml, "<row "))
 	}
 	req.SQL += " LIMIT 10000"
 	req.Output = "analysis"
@@ -226,7 +234,7 @@ func TestSQLFullResultReuseKeepsTypesAndCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh := ws.Sheet(out.SourceID)
-	if sh == nil || !sh.SQLResult || ws.Version != 9 || len(sh.Rows) != 5 {
+	if sh == nil || !sh.SQLResult || ws.Version != 10 || sh.Lineage == nil || sh.Lineage.SQL != req.SQL || sh.Lineage.Sources[0].Name != "First" || sh.Lineage.Fingerprint != a.currentWorkbook().Fingerprint || len(sh.Lineage.ResultSHA256) != 64 || len(sh.Rows) != 5 {
 		t.Fatal(ws, out)
 	}
 	for _, tc := range []struct {
@@ -264,5 +272,26 @@ func TestSQLFullResultReuseKeepsTypesAndCaps(t *testing.T) {
 	xml := parts["xl/worksheets/sheet1.xml"]
 	if !strings.Contains(xml, `<c r="A4" t="inlineStr">`) || strings.Contains(xml, `<c r="A5"`) || !strings.Contains(xml, "9007199254740993.125") {
 		t.Fatal(xml)
+	}
+}
+
+func TestSQLUnionPlansKeepRepeatedAggregatesAndSkippedBranches(t *testing.T) {
+	a, book := sqlTwoSheets(t)
+	run := func(limit string) *sqlExecutionPlan {
+		req := sheetSQLRequest{Book: book, Sheet: "First", SQL: "SELECT id,COUNT(*) FROM First GROUP BY id UNION ALL SELECT id,COUNT(*) FROM First GROUP BY id" + limit}
+		return decodeResponse[sheetSQLResult](t, sqlHTTP(t, a, req)).Plan
+	}
+	p := run("")
+	if len(p.Branches) != 2 || !slices.Contains(p.Operators, "union-all") {
+		t.Fatal(p)
+	}
+	for _, b := range p.Branches {
+		if !b.Executed || !slices.Contains(b.Operators, "aggregate") || len(b.Reads) != 1 || b.Returned == 0 {
+			t.Fatal(b)
+		}
+	}
+	p = run(" LIMIT 1")
+	if p.Branches[1].Executed {
+		t.Fatal(p.Branches)
 	}
 }

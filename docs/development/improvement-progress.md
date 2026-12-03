@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+### 1.25.1 查询审计与结果保真
+
+已完成 R01–R08、查询标签修订绑定和 LIKE 原文百分号修复。同机七对 SQL 微基准、五对十万行 HTTP、二十万行导出读回、在线数据库实连与 Chromium 资源验证见[版本说明](../releases/1.25.1.md)。标准检查七步、Windows 全仓竞态八步、700 项前端测试与静态分析通过。当前正在核验发行标签、Windows 包、完整源码包及公开附件。
+
 ### 1.25.0 跨表 SQL 工作台、全局优化与浏览器资源控制
 
 1.25.0 已于 2026-12-03 正式公开发布，标签 `v1.25.0` 指向 `5616704`。Windows 完整包 126 项（`ExcelLens.exe` 经 UPX 5.3.1 `--best --lzma` 压至 12,651,520 字节）、标签完整源码包 3,945 项、正式性能报告与 SHA-256 清单共四件公开附件均已通过匿名下载逐字节摘要核对；从完整源码包在空缓存、离线 vendor 条件下独立复建的 UPX 压缩 EXE 与交付文件逐字节一致（SHA-256 `279659fff781c33e52a137b54fd5369b1ab25ea66827f5909adc552369bd5757`）。正式浏览器基准 60 秒连续滚动平均 117.6 FPS（P95 14.1 ms，空帧 0 个），包含 64 标签页、100 轮工作簿回收、500 万行 50,000 条逐坐标搜索与百万行条件格式快速滚动核对。公开主线与标签的 Windows / Ubuntu CI（含 `-race`）全部通过。[交付收据](../../validation/1.25.0/github-release.json) · [发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.25.0) · [包核验](../../validation/1.25.0/release-package.json) · [性能矩阵](../../validation/1.25.0/performance-baseline.json)

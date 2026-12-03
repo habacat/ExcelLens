@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"excellens/internal/analysis"
+	"excellens/internal/buildinfo"
 	"excellens/internal/checkpoint"
 	"excellens/internal/editdoc"
 	"excellens/internal/editfile"
@@ -34,6 +34,9 @@ type sheetSQLRequest struct {
 	Revision uint64       `json:"revision,string,omitempty"`
 }
 type sheetSQLResult struct {
+	lineage     *analysis.SQLLineage
+	Snapshot    string            `json:"snapshot,omitempty"`
+	ExecutedAt  string            `json:"executedAt,omitempty"`
 	ResultBook  string            `json:"resultBook,omitempty"`
 	ResultSheet string            `json:"resultSheet,omitempty"`
 	Plan        *sqlExecutionPlan `json:"plan,omitempty"`
@@ -56,6 +59,8 @@ type sqlSheet struct {
 	stream                   sqlStream
 	joinStream               func(context.Context, *sqlSheet, []int, []sqlTest, func(sqlInput) error) error
 	orderInsensitive         bool
+	begin                    func([]string) error
+	strictOutput             bool
 	sink                     func(sqlResultRow) error
 	hideCoordinates          bool
 	limitRows, limitBytes    int
@@ -123,6 +128,24 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if req.Output == "xlsx" {
+		if wb.SourceInfo.Incomplete {
+			writeFailure(w, 409, errors.New("the workbook source is incomplete"))
+			return
+		}
+		serveSQLXLSX(w, r, func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			src.begin, src.sink, src.strictOutput = begin, emit, true
+			src.limitBytes = int(formats.QuerySortMemoryBytes)
+			if _, err := src.execute(ctx, stmt, 0); err != nil {
+				return err
+			}
+			if a.currentWorkbook() != wb {
+				return checkpoint.ErrConflict
+			}
+			return nil
+		})
+		return
+	}
 	if req.Output != "" {
 		src.limitRows = analysis.MaxSheetRows
 		src.limitBytes = analysis.MaxWorkspaceBytes
@@ -140,6 +163,11 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 	plan.ElapsedMs = math.Round(float64(time.Since(started).Microseconds())/10.0) / 100.0
 	out.Plan = plan
 	if req.Output != "" {
+		out.lineage = &analysis.SQLLineage{Engine: "worksheet", Version: buildinfo.Version, SQL: req.SQL, Book: req.Book, Fingerprint: wb.Fingerprint, Sources: binder.sources, Revision: req.Revision, ExecutedAt: started.UTC().Format(time.RFC3339Nano)}
+		if req.Document != nil {
+			out.lineage.Document = req.Document.ID
+			out.lineage.Binding = req.Document.Binding
+		}
 		a.useSQLResult(w, r, wb, req, out)
 		return
 	}
@@ -531,11 +559,11 @@ type sqlCompiledLiteral struct {
 }
 
 type sqlTest struct {
-	col         int
-	op          string
-	v           sqlCompiledLiteral
-	list        []sqlCompiledLiteral
-	likePattern []rune
+	col  int
+	op   string
+	v    sqlCompiledLiteral
+	list []sqlCompiledLiteral
+	like sqlLikePattern
 }
 
 func compileSQLLiteral(lit sheetsql.Literal) (sqlCompiledLiteral, error) {
@@ -588,7 +616,7 @@ func compileSQLTest(col int, w sheetsql.Condition) (sqlTest, error) {
 			return sqlTest{}, err
 		}
 		t.v = compiled
-		t.likePattern = []rune(compiled.text)
+		t.like = compileSQLLike(compiled.text)
 		return t, nil
 	default:
 		compiled, err := compileSQLLiteral(w.Value)
@@ -644,33 +672,6 @@ func (v sqlInput) cellSlow(col int) (sqlCell, bool) {
 		}
 	}
 	return c, ok && !c.cacheMissing && c.sourceType != "null" && (c.raw != "" || (c.typ != "" && c.typ != "n"))
-}
-
-func matchSQLLike(text string, pattern []rune) bool {
-	si, pi := 0, 0
-	starIdx, matchIdx := -1, 0
-	for si < len(text) {
-		r, size := utf8.DecodeRuneInString(text[si:])
-		if pi < len(pattern) && (pattern[pi] == '_' || pattern[pi] == r) {
-			si += size
-			pi++
-		} else if pi < len(pattern) && pattern[pi] == '%' {
-			starIdx = pi
-			matchIdx = si
-			pi++
-		} else if starIdx >= 0 {
-			pi = starIdx + 1
-			_, msize := utf8.DecodeRuneInString(text[matchIdx:])
-			matchIdx += msize
-			si = matchIdx
-		} else {
-			return false
-		}
-	}
-	for pi < len(pattern) && pattern[pi] == '%' {
-		pi++
-	}
-	return pi == len(pattern)
 }
 
 func compareSQLCellLiteralPtr(c *sqlCell, textAmounts bool, lit sqlCompiledLiteral) (int, bool) {
@@ -741,7 +742,7 @@ func evalSQLTestOnCellPtr(c *sqlCell, ok, textAmounts bool, t *sqlTest) bool {
 		if c.typ == "n" || c.typ == "" || c.typ == "b" {
 			return false
 		}
-		matched := matchSQLLike(c.raw, t.likePattern)
+		matched := t.like.matches(c.raw)
 		if t.op == "LIKE" {
 			return matched
 		}
@@ -991,7 +992,7 @@ func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int)
 		for col := off + 1; col <= min(s.lastCol, off+sheetsql.PageSize); col++ {
 			id := "C" + strconv.Itoa(col)
 			name := s.headers[col]
-			out.Rows = append(out.Rows, sqlResultRow{Values: []*string{&id, &name}})
+			out.Rows = append(out.Rows, sqlResultRow{Values: []*string{&id, &name}, Kinds: "tt"})
 		}
 		out.More = off+sheetsql.PageSize < s.lastCol
 		return out, nil
@@ -1040,6 +1041,11 @@ func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int)
 		}
 		hasAgg = hasAgg || f.Function != ""
 		out.Columns = append(out.Columns, f.Label())
+	}
+	if s.begin != nil {
+		if err := s.begin(out.Columns); err != nil {
+			return out, err
+		}
 	}
 	agg := len(st.Groups) > 0 || hasAgg
 	if len(st.Having) > 0 && !agg {

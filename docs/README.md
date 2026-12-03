@@ -5,7 +5,8 @@
 | 目录 / 文件 | 用途 |
 | --- | --- |
 | [user/sql.md](user/sql.md) | 工作表查询、编辑副本和在线浏览 |
-| [releases/1.25.0.md](releases/1.25.0.md) | 当前版本、跨表 SQL 工作台与性能实测 |
+| [releases/1.25.1.md](releases/1.25.1.md) | SQL 审计、在线结果固化与流式导出 |
+| [releases/1.25.0.md](releases/1.25.0.md) | 跨表 SQL 工作台与性能实测 |
 | [releases/1.24.1.md](releases/1.24.1.md) | SQL 与浏览性能实测 |
 | [releases/1.24.0.md](releases/1.24.0.md) | SQL 与浏览器性能 |
 | [user/editing.md](user/editing.md) | 网格编辑、公式、保护表及透视布局 |

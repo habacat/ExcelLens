@@ -13,7 +13,7 @@ import (
 // User-owned work sheets and reports MUST NOT live in the disposable OOXML
 // index/cache directory. Clearing caches must never erase editable analyses.
 const (
-	maxWorkspaceVersion = 9
+	maxWorkspaceVersion = 10
 	MaxSheets           = 40
 	MaxReports          = 80
 	MaxSheetRows        = 10000
@@ -22,15 +22,43 @@ const (
 	MaxCellChars        = 4000
 )
 
+// SQLLineage records the inputs actually bound by the query. Connection
+// credentials and catalogue entries not used by the statement are excluded.
+type SQLLineage struct {
+	SQL          string      `json:"sql"`
+	Engine       string      `json:"engine"`
+	Version      string      `json:"version"`
+	ExecutedAt   string      `json:"executedAt"`
+	Sources      []SQLSource `json:"sources"`
+	Fingerprint  string      `json:"fingerprint,omitempty"`
+	Book         string      `json:"book,omitempty"`
+	Document     string      `json:"document,omitempty"`
+	Binding      string      `json:"binding,omitempty"`
+	Revision     uint64      `json:"revision,string"`
+	Host         string      `json:"host,omitempty"`
+	Port         int         `json:"port,omitempty"`
+	Database     string      `json:"database,omitempty"`
+	Protocol     string      `json:"protocol,omitempty"`
+	NativeSQL    string      `json:"nativeSQL,omitempty"`
+	Parameters   []string    `json:"parameters,omitempty"`
+	ResultSHA256 string      `json:"resultSHA256,omitempty"`
+}
+type SQLSource struct {
+	Name   string `json:"name"`
+	Schema string `json:"schema,omitempty"`
+	Header int    `json:"header,omitempty"`
+}
+
 type Sheet struct {
-	SQLResult bool       `json:"sqlResult,omitempty"`
-	Kinds     []string   `json:"kinds,omitempty"`
-	ID        string     `json:"id"`
-	Name      string     `json:"name"`
-	Columns   []string   `json:"columns"`
-	Rows      [][]string `json:"rows"`
-	Updated   string     `json:"updated"`
-	Revision  int64      `json:"revision,omitempty"`
+	Lineage   *SQLLineage `json:"lineage,omitempty"`
+	SQLResult bool        `json:"sqlResult,omitempty"`
+	Kinds     []string    `json:"kinds,omitempty"`
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Columns   []string    `json:"columns"`
+	Rows      [][]string  `json:"rows"`
+	Updated   string      `json:"updated"`
+	Revision  int64       `json:"revision,omitempty"`
 }
 type Report struct {
 	ID      string `json:"id"`
@@ -143,6 +171,12 @@ func SaveWorkspace(path string, w Workspace) error {
 	for _, s := range w.Sheets {
 		if err := s.validateKinds(); err != nil {
 			return err
+		}
+		if s.Lineage != nil {
+			if !s.validLineage() {
+				return errors.New("invalid SQL lineage")
+			}
+			w.Version = max(w.Version, 10)
 		}
 		if s.SQLResult {
 			w.Version = max(w.Version, 9)

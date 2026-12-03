@@ -15,6 +15,7 @@ import (
 // TableQuery binds the read-only statement to the user's catalogue selection.
 type TableQuery struct {
 	table     TableRef
+	sources   []TableRef
 	selected  []TableRef
 	statement sheetsql.Statement
 }
@@ -38,12 +39,19 @@ func ParseSelectedQuery(table TableRef, selected []TableRef, input string) (Tabl
 		return TableQuery{}, errors.New("invalid table selection")
 	}
 	q := TableQuery{table: table, selected: slices.Clone(selected), statement: s}
+	add := func(id sheetsql.Identifier) error {
+		ref, err := q.resolve(id)
+		if err == nil && !slices.Contains(q.sources, ref) {
+			q.sources = append(q.sources, ref)
+		}
+		return err
+	}
 	for _, arm := range append([]sheetsql.Statement{s}, s.Union...) {
-		if _, err := q.resolve(arm.Table); err != nil {
+		if err := add(arm.Table); err != nil {
 			return TableQuery{}, err
 		}
 		if arm.Join != nil {
-			if _, err := q.resolve(arm.Join.Table); err != nil {
+			if err := add(arm.Join.Table); err != nil {
 				return TableQuery{}, err
 			}
 		}
@@ -84,7 +92,8 @@ func (q TableQuery) resolve(id sheetsql.Identifier) (TableRef, error) {
 	}
 	return found, nil
 }
-func (q TableQuery) Command() string { return q.statement.Command }
+func (q TableQuery) Sources() []TableRef { return slices.Clone(q.sources) }
+func (q TableQuery) Command() string     { return q.statement.Command }
 func (q TableQuery) RequiresOrderForPaging() bool {
 	return q.statement.Command == "SELECT" && len(q.statement.Order) == 0
 }

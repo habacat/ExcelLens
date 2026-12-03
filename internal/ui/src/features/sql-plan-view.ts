@@ -15,7 +15,17 @@ export interface SQLReadStep {
   readonly scanned: number;
 }
 
+interface SQLPlanBranch {
+  readonly sources: readonly string[];
+  readonly reads: readonly SQLReadStep[];
+  readonly operators: readonly string[];
+  readonly executed: boolean;
+  readonly returned: number;
+  readonly elapsedMs: number;
+}
+
 export interface SQLPlan {
+  readonly branches?: readonly SQLPlanBranch[];
   readonly canExplain?: boolean;
   readonly native?: string;
   readonly reads: readonly SQLReadStep[];
@@ -311,10 +321,42 @@ export function renderSQLPlan(
 
   // 2. Visual Read & Operator Pipeline List (`#sqlPlanSteps`)
   const stepsFrag = doc.createDocumentFragment();
-  for (const read of plan.reads) {
-    stepsFrag.append(makeReadCard(doc, read));
+  const branches = plan.branches ?? [];
+  if (branches.length === 0) {
+    appendPlanSteps(doc, stepsFrag, plan.reads, plan.operators);
+  } else {
+    const union = doc.createElement('li');
+    union.className = 'sql-plan-read-card';
+    union.dataset.operator = 'union-all';
+    const label = doc.createElement('strong');
+    label.textContent = operatorLabel('union-all');
+    const inputs = doc.createElement('ol');
+    for (const branch of branches) {
+      const item = doc.createElement('li');
+      item.className = 'sql-plan-read-card';
+      const title = doc.createElement('strong');
+      title.textContent = 'SELECT · ' + branch.sources.join(' + ');
+      const meta = doc.createElement('span');
+      meta.textContent = branch.executed
+        ? t('ui.sql.planReturned') + ' ' + fmtInt(branch.returned) + ' · ' + fmtInt(branch.elapsedMs) + ' ms'
+        : t('ui.sql.branchSkipped');
+      const children = doc.createElement('ol');
+      appendPlanSteps(doc, children, branch.reads, branch.operators);
+      item.append(title, meta, children);
+      inputs.append(item);
+    }
+    union.append(label, inputs);
+    stepsFrag.append(union);
+    appendPlanSteps(doc, stepsFrag, [], plan.operators.filter((op) => op !== 'union-all'));
   }
-  const orderedOps = orderOperators(plan.operators);
+  targets.stepsHost.append(stepsFrag);
+}
+
+function appendPlanSteps(doc: Document, host: HTMLElement | DocumentFragment, reads: readonly SQLReadStep[], operators: readonly string[]): void {
+  for (const read of reads) {
+    host.append(makeReadCard(doc, read));
+  }
+  const orderedOps = orderOperators(operators);
   for (let i = 0; i < orderedOps.length; i++) {
     const op = orderedOps[i];
     if (!op) continue;
@@ -331,7 +373,6 @@ export function renderSQLPlan(
     text.textContent = operatorLabel(op);
 
     opItem.append(tag, text);
-    stepsFrag.append(opItem);
+    host.append(opItem);
   }
-  targets.stepsHost.append(stepsFrag);
 }

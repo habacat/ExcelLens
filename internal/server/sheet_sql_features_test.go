@@ -283,6 +283,18 @@ func TestSheetSQLImplicitAliasBooleanSortCSVEditAndMalformedNumber(t *testing.T)
 		t.Helper()
 		return decodeResponse[sheetSQLResult](t, sqlHTTP(t, a, sheetSQLRequest{Book: book, Sheet: meta.Name, SQL: sql}))
 	}
+	grouped := run(`SELECT key, "C1", COUNT(*) AS n FROM sheet GROUP BY key, "C1" ORDER BY C1`)
+	if grouped.Rows[0].Kinds != "aan" || *grouped.Rows[0].Values[0] != "1" {
+		t.Fatalf("group binding or typed HTTP response: %+v", grouped.Rows)
+	}
+	for _, sql := range []string{
+		`SELECT key AS C1, "C1" FROM sheet ORDER BY C1`,
+		`SELECT key AS C1, "C1", COUNT(*) AS n FROM sheet GROUP BY key,"C1" ORDER BY C1`,
+	} {
+		if w := sqlHTTP(t, a, sheetSQLRequest{Book: book, Sheet: meta.Name, SQL: sql}); w.Code != 400 {
+			t.Fatalf("ambiguous explicit alias: %d", w.Code)
+		}
+	}
 	// ORDER BY C1 DESC -> sorts by col 1 (key: 3,2,1), NOT header "C1" (col 2)!
 	byPos := run(`SELECT * FROM sheet ORDER BY C1 DESC`)
 	if *byPos.Rows[0].Values[0] != "3" || *byPos.Rows[2].Values[0] != "1" {
@@ -896,7 +908,7 @@ func TestSheetSQLRound2ReviewFixes(t *testing.T) {
 		Command: "SELECT",
 		sqlPage: sqlPage{
 			Columns: []string{"sub", "big", "ok"},
-			Rows:    []sqlResultRow{{Values: ptrs, kinds: kBuf.String()}},
+			Rows:    []sqlResultRow{{Values: ptrs, Kinds: kBuf.String()}},
 		},
 	}, "LiveNumbers")
 	if err != nil {

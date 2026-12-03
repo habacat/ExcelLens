@@ -16,6 +16,12 @@ func ValidateWorkspace(w Workspace) error {
 		if s.ID == "" || ids["sheet:"+s.ID] || !NameValid(s.Name) || len(s.Columns) < 1 || len(s.Columns) > MaxSheetCols || len(s.Rows) > MaxSheetRows || s.Revision < 0 {
 			return fmt.Errorf("备份编辑表名称、版本或尺寸无效")
 		}
+		if s.Lineage != nil {
+			digest, err := s.SQLResultDigest()
+			if err != nil || digest != s.Lineage.ResultSHA256 {
+				return fmt.Errorf("SQL result content differs from its recorded SHA-256")
+			}
+		}
 		ids["sheet:"+s.ID] = true
 		for _, c := range s.Columns {
 			if !NameValid(c) {
@@ -64,6 +70,9 @@ func validateWorkspaceScopes(w Workspace) error {
 		return fmt.Errorf("分析工作区格式版本不支持")
 	}
 	for _, sheet := range w.Sheets {
+		if sheet.Lineage != nil && (w.Version < 10 || !sheet.validLineage()) {
+			return fmt.Errorf("invalid SQL lineage or workspace version")
+		}
 		if sheet.SQLResult && w.Version < 9 {
 			return fmt.Errorf("typed SQL results require workspace version 9")
 		}

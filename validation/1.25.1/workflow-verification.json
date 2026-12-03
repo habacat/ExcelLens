@@ -1,0 +1,74 @@
+{
+  "version": "1.25.1",
+  "baseline": "v1.25.0",
+  "auditDiff": {
+    "from": "v1.24.1",
+    "to": "v1.25.0",
+    "files": 104
+  },
+  "targetedGo": "pass",
+  "databaseIntegration": [
+    "PostgreSQL with TLS",
+    "MariaDB",
+    "MySQL"
+  ],
+  "frozenResult": {
+    "rows": 205,
+    "pageSize": 100,
+    "lastPageRows": 5,
+    "offlineReplay": true,
+    "workspaceReadBack": true,
+    "postgresAfterCapture": {
+      "rowsUpdated": 205,
+      "rowsInserted": 1,
+      "liveRows": 206,
+      "snapshotRows": 205,
+      "savedOriginalRows": 205
+    }
+  },
+  "xlsx": {
+    "rowsAboveWorkspaceCap": 10003,
+    "columns": 128,
+    "longCellCharacters": 5000,
+    "rejectsPartialDownload": true,
+    "largeReadback": {
+      "rows": 200000,
+      "columns": 2,
+      "allCoordinatesAndValuesChecked": true,
+      "sourceSHA256Unchanged": true
+    }
+  },
+  "browser": {
+    "automatedChromium": [
+      "JOIN paging and plan",
+      "205-row chart from second page",
+      "UNION ALL",
+      "downloaded XLSX readback",
+      "unchanged source"
+    ]
+  },
+  "resourceCheck": {
+    "sourceRows": 150000,
+    "dashboardCards": 18,
+    "backgroundTileBytes": 0,
+    "closedDashboardNodes": 0,
+    "closedCanvasPixels": 0,
+    "resizeQueries": 0,
+    "javascriptErrors": 0,
+    "temporaryProfileCleanup": "EPERM"
+  },
+  "staticAnalysis": {
+    "result": "PASS",
+    "diagnostics": 0
+  },
+  "performanceReports": [
+    "paired-performance.json",
+    "paired-http.json"
+  ],
+  "frontendUnitTests": 700,
+  "projectChecks": {
+    "standardSteps": 7,
+    "raceSteps": 8,
+    "bothPassed": true
+  }
+}

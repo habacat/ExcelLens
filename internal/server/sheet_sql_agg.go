@@ -230,7 +230,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 		}
 		if off == 0 && n > 0 {
 			value := strconv.Itoa(count)
-			return s.emitResult(out, sqlResultRow{Values: []*string{&value}, kinds: "n"})
+			return s.emitResult(out, sqlResultRow{Values: []*string{&value}, Kinds: "n"})
 		}
 		return nil
 	}
@@ -343,13 +343,13 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 
 	var orderIdx []int
 	for _, o := range st.Order {
-		idx := -1
+		idx, err := sqlOrderAlias(st.Fields, o.Field)
+		if err != nil {
+			return err
+		}
 		positionalOrRow := !o.Field.Quoted && (strings.EqualFold(o.Field.Text, "_row") || isPositionalColName(o.Field.Text))
-		if o.Field.Qualifier == "" {
+		if idx < 0 && !positionalOrRow && o.Field.Qualifier == "" {
 			for i, f := range st.Fields {
-				if f.ImplicitAlias && positionalOrRow {
-					continue
-				}
 				if o.Field.Matches(f.Label()) {
 					if idx >= 0 {
 						return fmt.Errorf("ambiguous ORDER BY %s", o.Field.Text)
@@ -855,7 +855,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 			ak := sortKeyPool[a.keyOffset : a.keyOffset+nOrder]
 			bk := sortKeyPool[b.keyOffset : b.keyOffset+nOrder]
 			for i := 0; i < nOrder; i++ {
-				v := ak[i].cmp(bk[i])
+				v := ak[i].cmp(&bk[i])
 				if v != 0 {
 					if st.Order[i].Desc {
 						return -v
@@ -871,7 +871,6 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 	emitEnd := min(off+n, len(kept))
 	window := kept[emitStart:emitEnd]
 	nCols := len(cols)
-	needKinds := s.limitRows > 0 || s.sink != nil
 
 	formatChunk := func(chunk []sqlKeptGroup, valPool []string, ptrPool []*string, numArena []byte, spans []sqlArenaSpan, kindsArena []byte, checkBudget bool, budget int) ([]byte, []sqlArenaSpan, []byte, int, error) {
 		for wi, kg := range chunk {
@@ -882,9 +881,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 				slot := base + i
 				if f.Function == "" {
 					tk := entry.keyAt(groupCount, groupPos[cols[i]])
-					if needKinds {
-						kindsArena = append(kindsArena, tk.kind)
-					}
+					kindsArena = append(kindsArena, tk.kind)
 					if tk.kind == '0' {
 						continue
 					}
@@ -903,9 +900,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 				} else {
 					av := rowAggs[fieldAgg[i]]
 					if av.ok {
-						if needKinds {
-							kindsArena = append(kindsArena, 'n')
-						}
+						kindsArena = append(kindsArena, 'n')
 						if av.text != "" {
 							valPool[slot] = av.text
 							ptrPool[slot] = &valPool[slot]
@@ -922,7 +917,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 							ptrPool[slot] = &valPool[slot]
 							budget -= int(end-start) + 32
 						}
-					} else if needKinds {
+					} else {
 						kindsArena = append(kindsArena, '0')
 					}
 				}
@@ -944,10 +939,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 		ptrPool := make([]*string, allocRows*nCols)
 		numArena := make([]byte, 0, allocRows*max(1, nCols)*12)
 		spans := make([]sqlArenaSpan, 0, allocRows*nCols)
-		var kindsArena []byte
-		if needKinds {
-			kindsArena = make([]byte, 0, allocRows*nCols)
-		}
+		kindsArena := make([]byte, 0, allocRows*nCols)
 		for start := 0; start < len(window); start += chunkSize {
 			chunk := window[start:min(start+chunkSize, len(window))]
 			clear(ptrPool[:len(chunk)*nCols])
@@ -965,16 +957,11 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 					valPool[sp.slot] = arenaStr[sp.start:sp.end]
 				}
 			}
-			var kindsStr string
-			if needKinds && len(kindsArena) > 0 {
-				kindsStr = string(kindsArena)
-			}
+			kindsStr := string(kindsArena)
 			for wi := range chunk {
 				base := wi * nCols
 				row := sqlResultRow{Values: ptrPool[base : base+nCols]}
-				if needKinds {
-					row.kinds = kindsStr[base : base+nCols]
-				}
+				row.Kinds = kindsStr[base : base+nCols]
 				if err := s.sink(row); err != nil {
 					return err
 				}
@@ -994,10 +981,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 	ptrPool := make([]*string, emitCount*nCols)
 	numArena := make([]byte, 0, emitCount*max(1, nCols)*12)
 	spans := make([]sqlArenaSpan, 0, emitCount*nCols)
-	var kindsArena []byte
-	if needKinds {
-		kindsArena = make([]byte, 0, emitCount*nCols)
-	}
+	kindsArena := make([]byte, 0, emitCount*nCols)
 	var fmtErr error
 	numArena, spans, kindsArena, _, fmtErr = formatChunk(window[:emitCount], valPool, ptrPool, numArena, spans, kindsArena, true, s.resultBytes())
 	if fmtErr != nil {
@@ -1009,19 +993,14 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 			valPool[sp.slot] = arenaStr[sp.start:sp.end]
 		}
 	}
-	var kindsStr string
-	if needKinds && len(kindsArena) > 0 {
-		kindsStr = string(kindsArena)
-	}
+	kindsStr := string(kindsArena)
 	if cap(out.Rows) < emitCount {
 		out.Rows = make([]sqlResultRow, 0, emitCount)
 	}
 	for wi := 0; wi < emitCount; wi++ {
 		base := wi * nCols
 		row := sqlResultRow{Values: ptrPool[base : base+nCols]}
-		if needKinds {
-			row.kinds = kindsStr[base : base+nCols]
-		}
+		row.Kinds = kindsStr[base : base+nCols]
 		if err := s.emitResult(out, row); err != nil {
 			return err
 		}

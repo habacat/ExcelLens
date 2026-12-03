@@ -1,6 +1,9 @@
 package analysis
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"math/bits"
@@ -408,4 +411,36 @@ func (s *Sheet) validateKinds() error {
 		}
 	}
 	return nil
+}
+
+// SQLResultDigest hashes the header JSON line, then one {kinds,values} JSON
+// line per row. The Encoder holds at most a row of transient JSON data.
+func (s *Sheet) SQLResultDigest() (string, error) {
+	if !s.SQLResult || len(s.Kinds) != len(s.Rows) {
+		return "", errors.New("inconsistent SQL result types")
+	}
+	digest := sha256.New()
+	enc := json.NewEncoder(digest)
+	if err := enc.Encode(s.Columns); err != nil {
+		return "", err
+	}
+	var item struct {
+		Kinds  string   `json:"kinds"`
+		Values []string `json:"values"`
+	}
+	for i, row := range s.Rows {
+		if len(row) != len(s.Columns) || len(s.Kinds[i]) != len(row) {
+			return "", errors.New("inconsistent SQL result row")
+		}
+		item.Kinds, item.Values = s.Kinds[i], row
+		if err := enc.Encode(&item); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (s *Sheet) validLineage() bool {
+	l := s.Lineage
+	return l == nil || s.SQLResult && l.SQL != "" && l.Engine != "" && l.Version != "" && l.ExecutedAt != "" && len(l.Sources) > 0 && len(l.ResultSHA256) == sha256.Size*2
 }

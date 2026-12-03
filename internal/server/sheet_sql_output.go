@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"excellens/internal/analysis"
 	"excellens/internal/workbook"
@@ -29,14 +27,20 @@ func sqlOutputSheet(out sheetSQLResult, name string) (analysis.Sheet, error) {
 		}
 	}
 	for _, row := range out.Rows {
-		if len(row.kinds) != len(out.Columns) || len(row.Values) != len(out.Columns) {
+		if len(row.Kinds) != len(out.Columns) || len(row.Values) != len(out.Columns) {
 			return sheet, errors.New("inconsistent SQL result schema")
 		}
 		values := make([]string, len(row.Values))
-		kinds := []byte(row.kinds)
+		kinds := row.Kinds
+		var corrected []byte
 		for i, v := range row.Values {
 			if v == nil {
-				kinds[i] = '0'
+				if kinds[i] != '0' {
+					if corrected == nil {
+						corrected = []byte(kinds)
+					}
+					corrected[i] = '0'
+				}
 				continue
 			}
 			if !analysis.ValidCellText(*v) {
@@ -45,36 +49,14 @@ func sqlOutputSheet(out sheetSQLResult, name string) (analysis.Sheet, error) {
 			values[i] = *v
 		}
 		sheet.Rows = append(sheet.Rows, values)
-		sheet.Kinds = append(sheet.Kinds, string(kinds))
+		if corrected != nil {
+			kinds = string(corrected)
+		}
+		sheet.Kinds = append(sheet.Kinds, kinds)
 	}
 	return sheet, nil
 }
 
-func sqlXLSX(sheet analysis.Sheet) ([]byte, error) {
-	// OOXML disallows these control characters. Report them before the existing
-	// report writer's display sanitization can change the user's data.
-	valid := func(s string) bool {
-		return utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return r < 32 && r != 9 && r != 10 && r != 13 || r == 0xfffe || r == 0xffff }) < 0
-	}
-	for _, c := range sheet.Columns {
-		if !valid(c) {
-			return nil, errors.New("a header cannot be represented in XLSX")
-		}
-	}
-	grid := analysis.PivotTable{Headers: sheet.Columns, Rows: sheet.Rows, SQLKinds: sheet.Kinds}
-	for i, row := range sheet.Rows {
-		for _, raw := range row {
-			if !valid(raw) {
-				return nil, fmt.Errorf("cell in result row %d cannot be represented in XLSX", i+1)
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := analysis.ExportPivotXLSX(&buf, grid); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
 func (a *App) useSQLResult(w http.ResponseWriter, r *http.Request, wb *workbook.Workbook, req sheetSQLRequest, out sheetSQLResult) {
 	if wb != nil && wb.SourceInfo.Incomplete && r.URL.Path == "/api/sheet/sql" {
 		writeFailure(w, 409, errors.New("the workbook source is incomplete"))
@@ -85,27 +67,31 @@ func (a *App) useSQLResult(w http.ResponseWriter, r *http.Request, wb *workbook.
 		writeFailure(w, 400, err)
 		return
 	}
-	if req.Output == "xlsx" {
-		body, err := sqlXLSX(sheet)
-		if err != nil {
-			writeFailure(w, 400, err)
-			return
-		}
-		if r.Context().Err() != nil {
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-		w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-SQL.xlsx"`)
-		_, _ = w.Write(body)
-		return
-	}
 	if !analysis.NameValid(sheet.Name) {
 		writeFailure(w, 400, errors.New("enter a result name of 1–80 characters"))
 		return
 	}
+	content, err := sheet.SQLResultDigest()
+	if err != nil {
+		writeFailure(w, 400, err)
+		return
+	}
+	key := struct {
+		Name, Content string
+		Origin        *analysis.SQLLineage
+	}{Name: sheet.Name, Content: content}
+	if out.lineage != nil {
+		lineage := *out.lineage
+		lineage.ResultSHA256 = key.Content
+		sheet.Lineage = &lineage
+		origin := lineage
+		if origin.Engine == "worksheet" {
+			origin.ExecutedAt = ""
+		}
+		key.Origin = &origin
+	}
 	digest := sha256.New()
-	if err := json.NewEncoder(digest).Encode(sheet); err != nil {
+	if err := json.NewEncoder(digest).Encode(key); err != nil {
 		writeFailure(w, 400, err)
 		return
 	}

@@ -1394,6 +1394,7 @@
         <div id="sqlEditorPane" class="sql-editor-pane">
           <div class="sql-editor-bar" role="toolbar" aria-label="{{.T `html.sql.editorToolbar`}}">
             <button id="sqlRun" class="primary-button" type="button" title="Ctrl+Enter"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span>{{.T `ui.sql.run`}}</span></button>
+            <button id="sqlFreeze" class="mini-button" type="button" hidden>{{.T `ui.sql.freezeQuery`}}</button>
             <button id="sqlRunSelected" class="mini-button" type="button" disabled>{{.T `html.sql.runSelected`}}</button>
             <button id="sqlStop" class="mini-button danger" type="button" hidden><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-stop"/></svg><span>{{.T `html.sql.stop`}}</span></button>
             <span class="sql-bar-sep" aria-hidden="true"></span>

@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"excellens/internal/analysis"
+	"excellens/internal/buildinfo"
 	"excellens/internal/checkpoint"
+	"excellens/internal/formats"
 	"excellens/internal/onlinedb"
 	"excellens/internal/sheetsql"
 )
@@ -18,7 +20,7 @@ import (
 const sqlResultBytes = 4 << 20
 
 type sqlResultRow struct {
-	kinds    string
+	Kinds    string    `json:"kinds,omitempty"`
 	Number   int       `json:"number,omitempty"`
 	Uncached []int     `json:"uncached,omitempty"`
 	Values   []*string `json:"values"`
@@ -41,22 +43,33 @@ func sanitizeLiveSQLValueKind(v onlinedb.Value, reuse bool) byte {
 	return kind
 }
 
+type databaseSQLRequest struct {
+	Snapshot    string              `json:"snapshot,omitempty"`
+	KeepPreview bool                `json:"keepPreview,omitempty"`
+	Connection  onlinedb.Config     `json:"connection"`
+	Output      string              `json:"output,omitempty"`
+	Name        string              `json:"name,omitempty"`
+	Book        string              `json:"book,omitempty"`
+	Tables      []onlinedb.TableRef `json:"tables,omitempty"`
+	Table       onlinedb.TableRef   `json:"table"`
+	SQL         string              `json:"sql"`
+	Page        int                 `json:"page"`
+}
+
 func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
 		return
 	}
-	var in struct {
-		Connection onlinedb.Config     `json:"connection"`
-		Output     string              `json:"output,omitempty"`
-		Name       string              `json:"name,omitempty"`
-		Book       string              `json:"book,omitempty"`
-		Tables     []onlinedb.TableRef `json:"tables,omitempty"`
-		Table      onlinedb.TableRef   `json:"table"`
-		SQL        string              `json:"sql"`
-		Page       int                 `json:"page"`
+	var in databaseSQLRequest
+	if !decodeDatabaseRequest(w, r, &in) {
+		return
 	}
-	if !decodeDatabaseRequest(w, r, &in) || !takeDatabaseSlot(w) {
+	if in.Snapshot != "" {
+		a.serveCapturedSQL(w, r, in)
+		return
+	}
+	if !takeDatabaseSlot(w) {
 		return
 	}
 	defer func() { <-databaseSlots }()
@@ -90,7 +103,8 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 	expected := a.currentWorkbook()
 	explain := in.Output == "plan"
 	reuse := in.Output == "analysis" || in.Output == "xlsx"
-	if in.Output != "" && (query.Command() != "SELECT" || !explain && (!reuse || in.Page != 0)) {
+	capture := in.Output == "capture"
+	if in.Output != "" && (query.Command() != "SELECT" || !explain && ((!reuse && !capture) || in.Page != 0)) {
 		writeFailure(w, 400, errors.New("invalid result action"))
 		return
 	}
@@ -122,66 +136,109 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, sheetSQLResult{sqlPage: out, Command: query.Command(), Plan: plan})
 		return
 	}
-	budget := sqlResultBytes
-	limit := sheetsql.PageSize
-	if reuse {
-		limit = analysis.MaxSheetRows
-		budget = analysis.MaxWorkspaceBytes
+	started := time.Now()
+	live := &sqlCapture{table: in.Table, source: conn.Source(), canExplain: plan.CanExplain}
+	live.lineage = analysis.SQLLineage{SQL: in.SQL, Version: buildinfo.Version, Engine: live.source.Engine, Host: live.source.Host, Port: live.source.Port, Database: live.source.Database, Protocol: live.source.Protocol, ExecutedAt: started.UTC().Format(time.RFC3339Nano)}
+	for _, ref := range query.Sources() {
+		live.lineage.Sources = append(live.lineage.Sources, analysis.SQLSource{Name: ref.Name, Schema: ref.Schema})
 	}
-	var definition onlinedb.ReadDefinition
-	begin := func(def onlinedb.ReadDefinition) error {
-		definition = def
-		if reuse && len(def.Columns) > analysis.MaxSheetCols {
-			return fmt.Errorf("query result exceeds %d columns; narrow the projection", analysis.MaxSheetCols)
+	stream := func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		readDef := func(def onlinedb.ReadDefinition) error {
+			if len(def.Columns) > sheetsql.MaxFields {
+				return errors.New("use DESCRIBE sheet to list fields, then SELECT up to 128 columns")
+			}
+			live.read = def
+			live.lineage.NativeSQL = def.Query
+			live.lineage.Parameters = def.Parameters
+			for _, c := range def.Columns {
+				live.columns = append(live.columns, c.Name)
+			}
+			return begin(live.columns)
 		}
-		if len(def.Columns) > sheetsql.MaxFields {
-			return errors.New("use DESCRIBE sheet to list fields, then SELECT up to 128 columns")
+		row := func(values []onlinedb.Value) error {
+			cells := make([]*string, len(values))
+			var kinds strings.Builder
+			kinds.Grow(len(values))
+			for i, v := range values {
+				kind := sanitizeLiveSQLValueKind(v, reuse || capture || in.KeepPreview)
+				kinds.WriteByte(kind)
+				if kind != onlinedb.Null {
+					raw := v.Raw
+					cells[i] = &raw
+				}
+			}
+			return emit(sqlResultRow{Values: cells, Kinds: kinds.String()})
 		}
-		for _, c := range def.Columns {
-			out.Columns = append(out.Columns, c.Name)
+		switch {
+		case capture || in.Output == "xlsx":
+			return conn.QueryResult(ctx, query, formats.ExcelRows-1, readDef, row)
+		case reuse:
+			return conn.QueryResult(ctx, query, analysis.MaxSheetRows, readDef, row)
+		default:
+			return conn.QueryTable(ctx, query, in.Page, readDef, row)
+		}
+	}
+	if in.Output == "xlsx" {
+		serveSQLXLSX(w, r, stream)
+		return
+	}
+	if capture {
+		if err := live.freeze(ctx, stream); err != nil {
+			writeFailure(w, 400, err)
+			return
+		}
+		live.elapsedMs = float64(time.Since(started).Microseconds()) / 1000
+		first, err := live.page(ctx, 0)
+		if err != nil {
+			live.dispose()
+			writeFailure(w, 400, err)
+			return
+		}
+		first.Snapshot = a.liveResults.add(live)
+		if first.Snapshot == "" {
+			writeFailure(w, 409, checkpoint.ErrConflict)
+			return
+		}
+		writeJSON(w, first)
+		return
+	}
+	limit, budget := sheetsql.PageSize, sqlResultBytes
+	if reuse {
+		limit, budget = analysis.MaxSheetRows, analysis.MaxWorkspaceBytes
+	}
+	err = stream(func(cols []string) error {
+		out.Columns = cols
+		if reuse && len(cols) > analysis.MaxSheetCols {
+			return fmt.Errorf("query result exceeds %d columns", analysis.MaxSheetCols)
 		}
 		return nil
-	}
-	emit := func(values []onlinedb.Value) error {
+	}, func(row sqlResultRow) error {
 		if len(out.Rows) == limit {
 			out.More = true
 			return nil
 		}
-		cells := make([]*string, len(values))
-		var kinds strings.Builder
-		for i, v := range values {
-			if reuse && !analysis.ValidCellText(v.Raw) {
-				return errors.New("SQL result cell exceeds worksheet limits")
-			}
-			kind := sanitizeLiveSQLValueKind(v, reuse)
-			kinds.WriteByte(kind)
-			budget -= len(v.Raw) + 32
-			if budget < 0 {
-				return errors.New("result exceeds the response memory budget; narrow the projection or filter")
-			}
-			if kind != onlinedb.Null {
-				raw := v.Raw
-				cells[i] = &raw
-			}
+		budget -= sqlRowBytes(row)
+		if budget < 0 {
+			return errors.New("SQL result exceeds memory budget; narrow the projection or filter")
 		}
-		out.Rows = append(out.Rows, sqlResultRow{Values: cells, kinds: kinds.String()})
+		out.Rows = append(out.Rows, row)
 		return nil
-	}
-	started := time.Now()
-	if reuse {
-		err = conn.QueryResult(ctx, query, limit, begin, emit)
-	} else {
-		err = conn.QueryTable(ctx, query, in.Page, begin, emit)
-	}
+	})
 	if err != nil {
 		writeFailure(w, 400, err)
 		return
 	}
+	live.elapsedMs = math.Round(float64(time.Since(started).Microseconds())/10) / 100
 	plan.Returned = len(out.Rows)
-	plan.ElapsedMs = math.Round(float64(time.Since(started).Microseconds())/10.0) / 100.0
+	plan.ElapsedMs = live.elapsedMs
 	out.OrderRequired = out.More && query.RequiresOrderForPaging()
-	result := sheetSQLResult{sqlPage: out, Command: query.Command(), Plan: plan}
+	result := sheetSQLResult{sqlPage: out, Command: query.Command(), Plan: plan, ExecutedAt: live.lineage.ExecutedAt, lineage: &live.lineage}
 	if !reuse {
+		if in.KeepPreview && in.Page == 0 && !out.More && query.Command() == "SELECT" {
+			live.memory = out.Rows
+			live.count = len(out.Rows)
+			result.Snapshot = a.liveResults.add(live)
+		}
 		writeJSON(w, result)
 		return
 	}
@@ -189,9 +246,27 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, 400, errors.New("query result exceeds 10,000 rows; narrow the query or add LIMIT"))
 		return
 	}
-	if in.Output == "analysis" && expected == nil {
-		a.openLiveSQLResult(w, r, conn, in.Table, in.Name, definition, result)
+	if expected == nil {
+		for _, row := range out.Rows {
+			for _, v := range row.Values {
+				if v != nil && !analysis.ValidCellText(*v) {
+					writeFailure(w, 400, errors.New("SQL result cell exceeds worksheet limits"))
+					return
+				}
+			}
+		}
+		a.openLiveSQLResult(w, r, live.source, in.Table, in.Name, live.read, result)
 		return
 	}
 	a.useSQLResult(w, r, expected, sheetSQLRequest{Output: in.Output, Name: in.Name}, result)
+}
+
+func sqlRowBytes(row sqlResultRow) int {
+	n := 32 * len(row.Values)
+	for _, v := range row.Values {
+		if v != nil {
+			n += len(*v)
+		}
+	}
+	return n
 }

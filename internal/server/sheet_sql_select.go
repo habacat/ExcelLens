@@ -21,22 +21,33 @@ type sqlSortValue struct {
 	kind int // 0=NULL, 1=number, 2=boolean, 3=text/other
 }
 
-func sqlSortCellPtr(c *sqlCell, exists, textAmounts bool) sqlSortValue {
+// Write into reusable probe storage. The discriminator selects the live field.
+func (v *sqlSortValue) setCell(c *sqlCell, exists, textAmounts bool) {
+	v.text = ""
+	v.num = analysis.ExactNum{}
 	if !exists {
-		return sqlSortValue{}
+		v.kind = 0
+		return
 	}
 	if c.typ == "b" {
+		v.kind = 2
 		if c.raw == "1" || strings.EqualFold(c.raw, "true") {
-			return sqlSortValue{text: "1", kind: 2}
+			v.text = "1"
+		} else {
+			v.text = "0"
 		}
-		return sqlSortValue{text: "0", kind: 2}
+		return
 	}
-	if x, ok := sqlCellExactPtr(textAmounts, c); ok {
-		return sqlSortValue{num: x, kind: 1, text: c.raw}
+	if n, ok := sqlCellExactPtr(textAmounts, c); ok {
+		v.kind = 1
+		v.num = n
+		return
 	}
-	return sqlSortValue{text: c.raw, kind: 3}
+	v.kind = 3
+	v.text = c.raw
 }
-func (a sqlSortValue) cmp(b sqlSortValue) int {
+
+func (a *sqlSortValue) cmp(b *sqlSortValue) int {
 	if a.kind != b.kind {
 		return cmp.Compare(a.kind, b.kind)
 	}
@@ -61,9 +72,9 @@ type sqlHeap struct {
 	order []sheetsql.Sort
 }
 
-func (h sqlHeap) compareKeys(keys []sqlSortValue, rowNum int, b sqlOrderedRow) int {
-	for i, k := range keys {
-		v := k.cmp(b.keys[i])
+func (h *sqlHeap) compareKeys(keys []sqlSortValue, rowNum int, b *sqlOrderedRow) int {
+	for i := range keys {
+		v := keys[i].cmp(&b.keys[i])
 		if v != 0 {
 			if h.order[i].Desc {
 				return -v
@@ -73,55 +84,55 @@ func (h sqlHeap) compareKeys(keys []sqlSortValue, rowNum int, b sqlOrderedRow) i
 	}
 	return cmp.Compare(rowNum, b.row.Number)
 }
-func (h sqlHeap) compare(a, b sqlOrderedRow) int {
-	return h.compareKeys(a.keys, a.row.Number, b)
+func (h *sqlHeap) compare(a, b sqlOrderedRow) int {
+	return h.compareKeys(a.keys, a.row.Number, &b)
 }
 func (h *sqlHeap) pushRow(row sqlOrderedRow) {
 	h.rows = append(h.rows, row)
 	h.siftUp(len(h.rows) - 1)
 }
 func (h *sqlHeap) siftUp(i int) {
+	row := h.rows[i]
 	for i > 0 {
-		parent := (i - 1) >> 1
-		if h.compare(h.rows[i], h.rows[parent]) <= 0 {
+		parent := (i - 1) / 2
+		if h.compareKeys(row.keys, row.row.Number, &h.rows[parent]) <= 0 {
 			break
 		}
-		h.rows[i], h.rows[parent] = h.rows[parent], h.rows[i]
+		h.rows[i] = h.rows[parent]
 		i = parent
 	}
+	h.rows[i] = row
 }
 func (h *sqlHeap) siftDown(i int) {
-	n := len(h.rows)
+	row := h.rows[i]
 	for {
-		left := (i << 1) + 1
-		if left >= n {
+		left := 2*i + 1
+		if left >= len(h.rows) {
 			break
 		}
 		best := left
-		if right := left + 1; right < n && h.compare(h.rows[right], h.rows[left]) > 0 {
+		if right := left + 1; right < len(h.rows) && h.compareKeys(h.rows[right].keys, h.rows[right].row.Number, &h.rows[left]) > 0 {
 			best = right
 		}
-		if h.compare(h.rows[best], h.rows[i]) <= 0 {
+		if h.compareKeys(h.rows[best].keys, h.rows[best].row.Number, &row) <= 0 {
 			break
 		}
-		h.rows[i], h.rows[best] = h.rows[best], h.rows[i]
+		h.rows[i] = h.rows[best]
 		i = best
 	}
+	h.rows[i] = row
 }
 
 func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []int, tests []sqlTest, off, n int, out *sheetSQLResult) error {
 	var keys []int
 	for _, o := range st.Order {
 		name := o.Field
-		foundAlias := false
-		for _, f := range st.Fields {
-			if o.Field.Position == 0 && o.Field.Qualifier == "" && f.Alias != "" && !f.ImplicitAlias && o.Field.Matches(f.Alias) {
-				if foundAlias {
-					return fmt.Errorf("ambiguous ORDER BY %s", o.Field.Text)
-				}
-				name = f.Identifier
-				foundAlias = true
-			}
+		alias, err := sqlOrderAlias(st.Fields, o.Field)
+		if err != nil {
+			return err
+		}
+		if alias >= 0 {
+			name = st.Fields[alias].Identifier
 		}
 		c, e := s.resolve(name)
 		if e != nil {
@@ -153,6 +164,11 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 	var slabKeys []sqlSortValue
 	slabUsed := 0
 	slabCap := 0
+	var streamRow sqlOrderedRow
+	if s.sink != nil && len(keys) == 0 {
+		streamRow.vals = make([]string, len(cols))
+		streamRow.row.Values = make([]*string, len(cols))
+	}
 	if len(keys) > 0 {
 		slabCap = min(topK, 256)
 		h.rows = make([]sqlOrderedRow, 0, slabCap)
@@ -165,6 +181,9 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 		}
 	} else if s.sink == nil {
 		preCap := min(n, s.rowLimit(), 256)
+		slabCap = preCap
+		slabVals = make([]string, slabCap*len(cols))
+		slabPtrs = make([]*string, slabCap*len(cols))
 		if cap(out.Rows) < preCap {
 			out.Rows = make([]sqlResultRow, 0, preCap)
 		}
@@ -188,11 +207,8 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 
 	probeKeys := make([]sqlSortValue, len(keys))
 	order0Desc := len(st.Order) > 0 && st.Order[0].Desc
-	needKinds := s.limitRows > 0 || s.sink != nil
-	var kindsBuf []byte
-	if needKinds {
-		kindsBuf = make([]byte, len(cols))
-	}
+	kindsBuf := make([]byte, len(cols))
+	lastKinds := ""
 	isSQLite := s.wb.Format == "sqlite"
 	size, whereMatched, emittedMatched := 0, 0, 0
 
@@ -282,9 +298,10 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 			if c.cacheMissing {
 				return fmt.Errorf("missing formula value in ORDER BY at %s", s.cellLocation(keys[0], r))
 			}
-			kv := sqlSortCellPtr(c, ok, s.textAmounts)
+			kv := &probeKeys[0]
+			kv.setCell(c, ok, s.textAmounts)
 			if len(h.rows) == topK {
-				v := kv.cmp(h.rows[0].keys[0])
+				v := kv.cmp(&h.rows[0].keys[0])
 				if order0Desc {
 					v = -v
 				}
@@ -292,7 +309,6 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 					return nil
 				}
 			}
-			probeKeys[0] = kv
 			keyBytes = len(c.raw) + 64
 		} else if len(keys) > 1 {
 			for i, k := range keys {
@@ -310,10 +326,10 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 				if c.cacheMissing {
 					return fmt.Errorf("missing formula value in ORDER BY at %s", s.cellLocation(k, r))
 				}
-				probeKeys[i] = sqlSortCellPtr(c, ok, s.textAmounts)
+				probeKeys[i].setCell(c, ok, s.textAmounts)
 				keyBytes += len(c.raw) + 64
 			}
-			if len(h.rows) == topK && h.compareKeys(probeKeys, r.row, h.rows[0]) >= 0 {
+			if len(h.rows) == topK && h.compareKeys(probeKeys, r.row, &h.rows[0]) >= 0 {
 				return nil
 			}
 		}
@@ -331,7 +347,12 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 			}
 			clear(row.row.Values)
 			copy(row.keys, probeKeys)
-		} else if len(keys) > 0 && slabUsed < slabCap {
+		} else if s.sink != nil && len(keys) == 0 {
+			row = streamRow
+			row.row.Number = r.row
+			row.bytes = 64 + len(cols)*32
+			clear(row.row.Values)
+		} else if slabUsed < slabCap {
 			cBase := slabUsed * len(cols)
 			kBase := slabUsed * len(keys)
 			slabUsed++
@@ -364,12 +385,10 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 			if c == nil {
 				c, ok = r.cellPtrSlow(col, &cellScratch)
 			}
-			if s.limitRows > 0 && isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+			if (s.limitRows > 0 || s.strictOutput) && isSQLite && ambiguousSQLitePlaceholder(c.raw) {
 				return errors.New("SQLite retained an ambiguous NULL/BLOB marker in the result column")
 			}
-			if needKinds {
-				kindsBuf[i] = sqlCellKindPtr(c, ok, s.textAmounts)
-			}
+			kindsBuf[i] = sqlCellKindPtr(c, ok, s.textAmounts)
 			if c.cacheMissing {
 				row.row.Uncached = append(row.row.Uncached, i)
 			}
@@ -379,9 +398,10 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 				row.bytes += len(c.raw)
 			}
 		}
-		if needKinds {
-			row.row.kinds = string(kindsBuf)
+		if string(kindsBuf) != lastKinds {
+			lastKinds = string(kindsBuf)
 		}
+		row.row.Kinds = lastKinds
 
 		if evicting {
 			h.rows[0] = row
@@ -426,7 +446,12 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 				out.More = true
 				break
 			}
-			size += r.bytes
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if s.sink == nil {
+				size += r.bytes
+			}
 			if size > s.resultBytes() {
 				return fmt.Errorf("SQL result exceeds %s", formatSQLByteLimit(s.resultBytes()))
 			}

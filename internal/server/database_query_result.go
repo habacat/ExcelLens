@@ -11,13 +11,12 @@ import (
 
 // Only the explicit analysis/chart action on the home screen installs a new
 // workbook. Ordinary live SELECTs never create a local file.
-func (a *App) openLiveSQLResult(w http.ResponseWriter, r *http.Request, conn *onlinedb.Connection, table onlinedb.TableRef, name string, read onlinedb.ReadDefinition, out sheetSQLResult) {
+func (a *App) openLiveSQLResult(w http.ResponseWriter, r *http.Request, source onlinedb.Source, table onlinedb.TableRef, name string, read onlinedb.ReadDefinition, out sheetSQLResult) {
 	if a.currentWorkbook() != nil {
 		writeFailure(w, 409, checkpoint.ErrConflict)
 		return
 	}
 	ctx := r.Context()
-	source := conn.Source()
 	a.archiveMu.Lock()
 	archive := a.archiveView
 	a.archiveMu.Unlock()
@@ -33,6 +32,15 @@ func (a *App) openLiveSQLResult(w http.ResponseWriter, r *http.Request, conn *on
 	defer snapshot.Discard()
 	err = snapshot.WriteTable(ctx, func(begin func(workbook.DatabaseTableDefinition) error, emit func([]workbook.DatabaseCell) error) error {
 		def := workbook.DatabaseTableDefinition{Query: read.Query, Ordering: "unspecified"}
+		if l := out.lineage; l != nil {
+			def.OriginalSQL = l.SQL
+			def.Parameters = l.Parameters
+			def.EngineVersion = l.Version
+			def.ExecutedAt = l.ExecutedAt
+			for _, src := range l.Sources {
+				def.Sources = append(def.Sources, workbook.DatabaseQuerySource{Schema: src.Schema, Name: src.Name})
+			}
+		}
 		for _, c := range read.Columns {
 			def.Columns = append(def.Columns, workbook.DatabaseColumn{Name: c.Name, Type: c.Type, Nullable: c.Nullable, Precision: c.Precision, Scale: c.Scale})
 		}
@@ -42,7 +50,7 @@ func (a *App) openLiveSQLResult(w http.ResponseWriter, r *http.Request, conn *on
 		values := make([]workbook.DatabaseCell, len(def.Columns))
 		for _, row := range out.Rows {
 			for j, v := range row.Values {
-				values[j] = workbook.DatabaseCell{Kind: row.kinds[j]}
+				values[j] = workbook.DatabaseCell{Kind: row.Kinds[j]}
 				if v != nil {
 					values[j].Raw = *v
 				}

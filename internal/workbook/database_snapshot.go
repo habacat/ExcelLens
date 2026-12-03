@@ -38,10 +38,19 @@ type DatabaseColumn struct {
 	Scale     *int64 `json:"scale,omitempty"`
 }
 
+type DatabaseQuerySource struct {
+	Schema string `json:"schema,omitempty"`
+	Name   string `json:"name"`
+}
 type DatabaseTableDefinition struct {
-	Query    string           `json:"query"`
-	Ordering string           `json:"ordering"`
-	Columns  []DatabaseColumn `json:"columns"`
+	OriginalSQL   string                `json:"originalSQL,omitempty"`
+	Parameters    []string              `json:"parameters,omitempty"`
+	EngineVersion string                `json:"engineVersion,omitempty"`
+	ExecutedAt    string                `json:"executedAt,omitempty"`
+	Sources       []DatabaseQuerySource `json:"sources,omitempty"`
+	Query         string                `json:"query"`
+	Ordering      string                `json:"ordering"`
+	Columns       []DatabaseColumn      `json:"columns"`
 }
 
 type databasePart struct {

@@ -22,15 +22,24 @@ type sqlReadStep struct {
 	TotalRows    int      `json:"totalRows,omitempty"`
 	Scanned      int      `json:"scanned"`
 }
+type sqlPlanBranch struct {
+	Sources   []string       `json:"sources"`
+	Reads     []*sqlReadStep `json:"reads"`
+	Operators []string       `json:"operators"`
+	Executed  bool           `json:"executed"`
+	Returned  int            `json:"returned"`
+	ElapsedMs float64        `json:"elapsedMs"`
+}
 type sqlExecutionPlan struct {
-	CanExplain bool           `json:"canExplain,omitempty"`
-	Native     string         `json:"native,omitempty"`
-	Reads      []*sqlReadStep `json:"reads"`
-	Operators  []string       `json:"operators"`
-	Matched    int            `json:"matched,omitempty"`
-	Returned   int            `json:"returned,omitempty"`
-	BuildRows  int            `json:"buildRows,omitempty"`
-	ElapsedMs  float64        `json:"elapsedMs,omitempty"`
+	Branches   []sqlPlanBranch `json:"branches,omitempty"`
+	CanExplain bool            `json:"canExplain,omitempty"`
+	Native     string          `json:"native,omitempty"`
+	Reads      []*sqlReadStep  `json:"reads"`
+	Operators  []string        `json:"operators"`
+	Matched    int             `json:"matched,omitempty"`
+	Returned   int             `json:"returned,omitempty"`
+	BuildRows  int             `json:"buildRows,omitempty"`
+	ElapsedMs  float64         `json:"elapsedMs,omitempty"`
 }
 
 type sqlJoinMeta struct {

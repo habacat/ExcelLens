@@ -1,4 +1,4 @@
-# ExcelLens 1.25.0
+# ExcelLens 1.25.1
 
 [![Release](https://img.shields.io/github/v/release/habacat/ExcelLens?style=flat-square&color=1f6feb)](https://github.com/habacat/ExcelLens/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4?style=flat-square)](https://github.com/habacat/ExcelLens/releases/latest)
@@ -89,6 +89,8 @@ LIMIT 50;
 ## 性能基准与对比矩阵
 
 下表展示同机实测结果，**粗体**标出 ExcelLens 同时优于 Microsoft Excel 与 WPS 表格的可比项目，斜线两侧数值分别比较。
+
+下表为 1.25.0 的同机 Excel / WPS 对照。本次修订的配对测量见[1.25.1 验证记录](docs/releases/1.25.1.md)。
 
 | 典型场景（耗时，ms） | ExcelLens 1.25.0 | Microsoft Excel | WPS 表格 |
 | --- | --- | --- | --- |
@@ -317,7 +319,7 @@ go run ./tools/project check -race
 ```
 
 更多工程规范、包依赖边界与功能文档请参阅：
-- [用户文档总览](docs/README.md) · [1.25.0 版本说明](docs/releases/1.25.0.md) · [更新日志](docs/CHANGELOG.md)
+- [用户文档总览](docs/README.md) · [1.25.1 版本说明](docs/releases/1.25.1.md) · [更新日志](docs/CHANGELOG.md)
 - [贡献与验证指南](CONTRIBUTING.md) · [架构与包职责说明](docs/development/architecture.md) · [安全说明](SECURITY.md)
 
 ---

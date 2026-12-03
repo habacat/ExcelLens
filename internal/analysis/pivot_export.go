@@ -407,115 +407,10 @@ func ExportPivotXLSX(w io.Writer, grid PivotTable) error {
 	if len(grid.PercentValues) != 0 && len(grid.PercentValues) != len(grid.Rows) {
 		return fmt.Errorf("导出数值类型或百分比行数不匹配")
 	}
-	zw := zip.NewWriter(w)
-	const contentType = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`
-	if err := zipWrite(zw, "[Content_Types].xml", contentType); err != nil {
-		return err
-	}
-	if err := zipWrite(zw, "_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`); err != nil {
-		return err
-	}
-	if err := zipWrite(zw, "xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`); err != nil {
-		return err
-	}
-	sheetName := "透视结果"
-	if grid.SQLKinds != nil {
-		sheetName = "SQL"
-	}
-	if err := zipWrite(zw, "xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="`+sheetName+`" sheetId="1" r:id="rId1"/></sheets><calcPr calcMode="manual"/></workbook>`); err != nil {
-		return err
-	}
-	percentFormat := "0"
-	if precision > 0 {
-		percentFormat += "." + strings.Repeat("0", precision)
-	}
-	styles := `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="` + percentFormat + `%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Aptos"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Aptos"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF294C61"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`
-	if err := zipWrite(zw, "xl/styles.xml", styles); err != nil {
-		return err
-	}
-	sheet, err := zw.Create("xl/worksheets/sheet1.xml")
+	x, err := newTableXLSXWriter(w, grid.Headers, precision, grid.SQLKinds != nil)
 	if err != nil {
 		return err
 	}
-	colLetters := make([]string, len(grid.Headers))
-	for i := range colLetters {
-		colLetters[i] = xlsxCol(i + 1)
-	}
-	buf := make([]byte, 0, 256<<10)
-	var rowStrBuf [20]byte
-	flush := func() error {
-		if len(buf) == 0 {
-			return nil
-		}
-		_, e := sheet.Write(buf)
-		buf = buf[:0]
-		return e
-	}
-	buf = append(buf, `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData>`...)
-	writeRow := func(rowNo int, values []string, numeric, percentages []bool, header bool) {
-		rowStr := strconv.AppendInt(rowStrBuf[:0], int64(rowNo), 10)
-		buf = append(buf, `<row r="`...)
-		buf = append(buf, rowStr...)
-		buf = append(buf, `">`...)
-		for i, v := range values {
-			kind := byte(0)
-			if !header && grid.SQLKinds != nil {
-				kind = grid.SQLKinds[rowNo-2][i]
-			}
-			if kind == '0' || v == "" && kind != 't' {
-				continue
-			}
-			col := colLetters[i]
-			if kind == 'b' {
-				buf = append(buf, `<c r="`...)
-				buf = append(buf, col...)
-				buf = append(buf, rowStr...)
-				if v == "1" || strings.EqualFold(v, "true") {
-					buf = append(buf, `" t="b"><v>1</v></c>`...)
-				} else {
-					buf = append(buf, `" t="b"><v>0</v></c>`...)
-				}
-			} else if kind == 'd' && excelISODateSafe(v) {
-				buf = append(buf, `<c r="`...)
-				buf = append(buf, col...)
-				buf = append(buf, rowStr...)
-				buf = append(buf, `" t="d"><v>`...)
-				buf = appendXMLValue(buf, v)
-				buf = append(buf, `</v></c>`...)
-			} else if kind == 'e' {
-				buf = append(buf, `<c r="`...)
-				buf = append(buf, col...)
-				buf = append(buf, rowStr...)
-				buf = append(buf, `" t="e"><v>`...)
-				buf = appendXMLValue(buf, v)
-				buf = append(buf, `</v></c>`...)
-			} else if !header && ((grid.SQLKinds != nil && len(numeric) == 0 && kind == 'n') || (i < len(numeric) && numeric[i])) && numericSafe(v) {
-				buf = append(buf, `<c r="`...)
-				buf = append(buf, col...)
-				buf = append(buf, rowStr...)
-				if i < len(percentages) && percentages[i] {
-					buf = append(buf, `" s="2"><v>`...)
-				} else {
-					buf = append(buf, `"><v>`...)
-				}
-				buf = append(buf, v...)
-				buf = append(buf, `</v></c>`...)
-			} else {
-				buf = append(buf, `<c r="`...)
-				buf = append(buf, col...)
-				buf = append(buf, rowStr...)
-				if header {
-					buf = append(buf, `" s="1" t="inlineStr"><is><t xml:space="preserve">`...)
-				} else {
-					buf = append(buf, `" t="inlineStr"><is><t xml:space="preserve">`...)
-				}
-				buf = appendXMLValue(buf, v)
-				buf = append(buf, `</t></is></c>`...)
-			}
-		}
-		buf = append(buf, `</row>`...)
-	}
-	writeRow(1, grid.Headers, nil, nil, true)
 	for i, row := range grid.Rows {
 		if grid.SQLKinds != nil && len(grid.SQLKinds[i]) != len(row) {
 			return fmt.Errorf("invalid SQL result row types")
@@ -536,23 +431,202 @@ func ExportPivotXLSX(w io.Writer, grid PivotTable) error {
 		if len(grid.PercentValues) > 0 {
 			percentages = grid.PercentValues[i]
 		}
-		writeRow(i+2, row, numeric, percentages, false)
-		if len(buf) > 256<<10 {
-			if err := flush(); err != nil {
-				return err
-			}
+		kinds := ""
+		if grid.SQLKinds != nil {
+			kinds = grid.SQLKinds[i]
+		}
+		if err := x.writeRow(row, kinds, numeric, percentages, false); err != nil {
+			return err
 		}
 	}
+	return x.Close()
+}
+
+// SQLXLSXWriter holds the current XML buffer and ZIP compressor. Rows can be
+// supplied directly by a query without building an analysis worksheet.
+type SQLXLSXWriter struct {
+	zip       *zip.Writer
+	sheet     io.Writer
+	cols      []string
+	rows      int
+	rowDigits [20]byte
+	buf       []byte
+}
+
+func NewSQLXLSXWriter(w io.Writer, headers []string) (*SQLXLSXWriter, error) {
+	if len(headers) == 0 || len(headers) > formats.ExcelColumns {
+		return nil, fmt.Errorf("invalid XLSX column count")
+	}
+	for i, h := range headers {
+		if !validSQLXLSXText(h) {
+			return nil, fmt.Errorf("header %d cannot be represented in XLSX", i+1)
+		}
+	}
+	return newTableXLSXWriter(w, headers, 0, true)
+}
+
+func validSQLXLSXText(s string) bool {
+	units := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 || r < 32 && r != 9 && r != 10 && r != 13 || r == 0xfffe || r == 0xffff {
+			return false
+		}
+		units++
+		if r > 0xffff {
+			units++
+		}
+		if units > formats.ExcelCellTextUnits {
+			return false
+		}
+		i += size
+	}
+	return !strings.Contains(s, "_") || !xlsxEscapedCode.MatchString(s)
+}
+
+var xlsxEscapedCode = regexp.MustCompile(`(?i)_x[[:xdigit:]]{4}_`)
+
+func (x *SQLXLSXWriter) WriteRow(values []string, kinds string) error {
+	if x.rows >= formats.ExcelRows {
+		return fmt.Errorf("SQL result exceeds %d data rows in one XLSX sheet", formats.ExcelRows-1)
+	}
+	if len(values) != len(x.cols) || len(kinds) != len(values) {
+		return fmt.Errorf("inconsistent SQL result schema")
+	}
+	for i, v := range values {
+		if !validSQLXLSXText(v) {
+			return fmt.Errorf("cell at result row %d, column %d cannot be represented in XLSX", x.rows, i+1)
+		}
+	}
+	return x.writeRow(values, kinds, nil, nil, false)
+}
+
+func newTableXLSXWriter(w io.Writer, headers []string, precision int, sqlTypes bool) (*SQLXLSXWriter, error) {
+	zw := zip.NewWriter(w)
+	const contentType = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`
+	if err := zipWrite(zw, "[Content_Types].xml", contentType); err != nil {
+		return nil, err
+	}
+	if err := zipWrite(zw, "_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`); err != nil {
+		return nil, err
+	}
+	if err := zipWrite(zw, "xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`); err != nil {
+		return nil, err
+	}
+	sheetName := "透视结果"
+	if sqlTypes {
+		sheetName = "SQL"
+	}
+	if err := zipWrite(zw, "xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="`+sheetName+`" sheetId="1" r:id="rId1"/></sheets><calcPr calcMode="manual"/></workbook>`); err != nil {
+		return nil, err
+	}
+	percentFormat := "0"
+	if precision > 0 {
+		percentFormat += "." + strings.Repeat("0", precision)
+	}
+	styles := `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="` + percentFormat + `%"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Aptos"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Aptos"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF294C61"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`
+	if err := zipWrite(zw, "xl/styles.xml", styles); err != nil {
+		return nil, err
+	}
+	sheet, err := zw.Create("xl/worksheets/sheet1.xml")
+	if err != nil {
+		return nil, err
+	}
+	x := &SQLXLSXWriter{zip: zw, sheet: sheet, cols: make([]string, len(headers)), buf: make([]byte, 0, 256<<10)}
+	for i := range x.cols {
+		x.cols[i] = xlsxCol(i + 1)
+	}
+	x.buf = append(x.buf, `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData>`...)
+	if err := x.writeRow(headers, "", nil, nil, true); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+func (x *SQLXLSXWriter) writeRow(values []string, kinds string, numeric, percentages []bool, header bool) error {
+	buf := x.buf
+	rowStr := strconv.AppendInt(x.rowDigits[:0], int64(x.rows+1), 10)
+	buf = append(buf, `<row r="`...)
+	buf = append(buf, rowStr...)
+	buf = append(buf, `">`...)
+	for i, v := range values {
+		kind := byte(0)
+		if !header && kinds != "" {
+			kind = kinds[i]
+		}
+		if kind == '0' || v == "" && kind != 't' {
+			continue
+		}
+		col := x.cols[i]
+		if kind == 'b' {
+			buf = append(buf, `<c r="`...)
+			buf = append(buf, col...)
+			buf = append(buf, rowStr...)
+			if v == "1" || strings.EqualFold(v, "true") {
+				buf = append(buf, `" t="b"><v>1</v></c>`...)
+			} else {
+				buf = append(buf, `" t="b"><v>0</v></c>`...)
+			}
+		} else if kind == 'd' && excelISODateSafe(v) {
+			buf = append(buf, `<c r="`...)
+			buf = append(buf, col...)
+			buf = append(buf, rowStr...)
+			buf = append(buf, `" t="d"><v>`...)
+			buf = appendXMLValue(buf, v)
+			buf = append(buf, `</v></c>`...)
+		} else if kind == 'e' {
+			buf = append(buf, `<c r="`...)
+			buf = append(buf, col...)
+			buf = append(buf, rowStr...)
+			buf = append(buf, `" t="e"><v>`...)
+			buf = appendXMLValue(buf, v)
+			buf = append(buf, `</v></c>`...)
+		} else if !header && ((len(numeric) == 0 && kind == 'n') || (i < len(numeric) && numeric[i])) && numericSafe(v) {
+			buf = append(buf, `<c r="`...)
+			buf = append(buf, col...)
+			buf = append(buf, rowStr...)
+			if i < len(percentages) && percentages[i] {
+				buf = append(buf, `" s="2"><v>`...)
+			} else {
+				buf = append(buf, `"><v>`...)
+			}
+			buf = append(buf, v...)
+			buf = append(buf, `</v></c>`...)
+		} else {
+			buf = append(buf, `<c r="`...)
+			buf = append(buf, col...)
+			buf = append(buf, rowStr...)
+			if header {
+				buf = append(buf, `" s="1" t="inlineStr"><is><t xml:space="preserve">`...)
+			} else {
+				buf = append(buf, `" t="inlineStr"><is><t xml:space="preserve">`...)
+			}
+			buf = appendXMLValue(buf, v)
+			buf = append(buf, `</t></is></c>`...)
+		}
+	}
+	buf = append(buf, `</row>`...)
+	x.rows++
+	if len(buf) >= 256<<10 {
+		if _, err := x.sheet.Write(buf); err != nil {
+			return err
+		}
+		buf = buf[:0]
+	}
+	x.buf = buf
+	return nil
+}
+func (x *SQLXLSXWriter) Close() error {
+	buf := x.buf
 	buf = append(buf, `</sheetData>`...)
-	if len(grid.Headers) <= formats.ExcelColumns && len(grid.Rows) > 0 {
+	if x.rows > 1 {
 		buf = append(buf, `<autoFilter ref="A1:`...)
-		buf = append(buf, colLetters[len(grid.Headers)-1]...)
-		buf = strconv.AppendInt(buf, int64(len(grid.Rows)+1), 10)
+		buf = append(buf, x.cols[len(x.cols)-1]...)
+		buf = strconv.AppendInt(buf, int64(x.rows), 10)
 		buf = append(buf, `"/>`...)
 	}
 	buf = append(buf, `</worksheet>`...)
-	if err := flush(); err != nil {
+	if _, err := x.sheet.Write(buf); err != nil {
 		return err
 	}
-	return zw.Close()
+	return x.zip.Close()
 }

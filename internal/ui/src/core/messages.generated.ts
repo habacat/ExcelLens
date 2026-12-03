@@ -2566,6 +2566,7 @@ export interface MessageArguments {
   'ui.sql.apply': [];
   'ui.sql.autoFitColumn': [];
   'ui.sql.backToSheet': [];
+  'ui.sql.branchSkipped': [];
   'ui.sql.changed': [];
   'ui.sql.chart': [];
   'ui.sql.closeTab': [];
@@ -2584,6 +2585,8 @@ export interface MessageArguments {
   'ui.sql.export': [];
   'ui.sql.exportDone': [];
   'ui.sql.filter': [];
+  'ui.sql.freezeForReuse': [];
+  'ui.sql.freezeQuery': [];
   'ui.sql.group': [];
   'ui.sql.havingOp': [];
   'ui.sql.header': [];

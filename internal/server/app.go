@@ -33,6 +33,7 @@ type App struct {
 	workAdmission
 	queryController
 	workbookSession
+	liveResults sqlCaptureStore
 	databaseImportController
 	archiveController
 	sourcePinController
@@ -250,6 +251,7 @@ func (a *App) Close() {
 	a.cacheResetMu.Lock()
 	defer a.cacheResetMu.Unlock()
 	a.closeDatabaseImport()
+	a.liveResults.close()
 	a.closeBrowserSessions()
 	a.replaceWorkbook(nil)
 }

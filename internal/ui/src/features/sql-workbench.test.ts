@@ -262,6 +262,22 @@ test('isNumericCellText keeps leading-zero identifiers as text while matching re
   assert.equal(isNumericCellText(''), false);
 });
 
+test('SQL page sorting preserves source types and exact order across permutations', () => {
+  const cmp = (a: string, b: string): number => compareSQLCellValues(a, b, 'asc');
+  for (const input of [['2', '10', '11a'], ['11a', '2', '10'], ['10', '11a', '2']]) {
+    assert.deepEqual(input.sort(cmp), ['2', '10', '11a']);
+  }
+  assert.ok(cmp('9.007199254740992e15', '9.007199254740993e15') < 0);
+  assert.ok(cmp('1/3', '1/2') < 0);
+  assert.equal(cmp('-0.0', '0.0'), 0);
+  assert.ok(cmp('9'.repeat(41), '1' + '0'.repeat(41)) < 0);
+  assert.ok(compareSQLCellValues('2', '10', 'asc', 't', 't') > 0);
+  assert.ok(compareSQLCellValues('(1,000)', '-2', 'asc', 'a', 'n') < 0);
+  assert.ok(compareSQLCellValues('001', '10', 'asc', 't', 'n') > 0);
+  assert.ok(compareSQLCellValues('2026-01-01', '001', 'asc', 'd', 't') < 0);
+  assert.ok(compareSQLCellValues('#REF!', 'FFFF', 'asc', 'e', 'x') < 0);
+});
+
 test('computeColumnWidths and formatTSV size columns properly and sanitize tabs/newlines', () => {
   const rows: readonly SQLRow[] = [
     { number: 2, values: ['A', '001', '9007199254740993.125', null] },
@@ -428,6 +444,14 @@ test('classifyAccess, formatNativePlan, planBadgeSummary and renderSQLPlan rende
     assert.equal(targets.explainButton.hidden, true);
     assert.equal(targets.nativePre.hidden, false);
     assert.match(targets.nativePre.textContent, /"Node Type": "Index Scan"/);
+    renderSQLPlan(targets, {
+      reads: [], operators: ['union-all', 'sort-top'],
+      branches: ['Jan', 'Feb'].map((source) => ({
+        sources: [source], reads: [], operators: ['aggregate'], executed: true, returned: 2, elapsedMs: 1,
+      })),
+    });
+    const union = targets.stepsHost.querySelector('[data-operator="union-all"]');
+    assert.equal(union?.querySelectorAll('[data-operator="aggregate"]').length, 2);
   } finally {
     dom.restore();
   }
@@ -826,6 +850,7 @@ test('SQLPanel handles live close label, syntax error gutter/caret jump, hidden-
 
     // 2. SQLPanel live mode with no local workbook -> #sqlClose shows 关闭, syntax error highlights gutter & jumps caret, hidden release/restore works
     let callCount = 0;
+    const requests: Record<string, unknown>[] = [];
     const panel = new SQLPanel({
       api: async <T = unknown>(_url: string, init?: { readonly body?: unknown }): Promise<T> => {
         const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
@@ -840,6 +865,7 @@ test('SQLPanel handles live close label, syntax error gutter/caret jump, hidden-
           };
           return schemaResp as T;
         }
+        requests.push(body);
         callCount++;
         if (typeof body.sql === 'string' && body.sql.includes('BROKEN')) {
           throw new Error('SQL at byte 17: expected FROM');
@@ -847,8 +873,9 @@ test('SQLPanel handles live close label, syntax error gutter/caret jump, hidden-
         const queryResp: unknown = {
           command: 'SELECT',
           columns: ['id'],
-          rows: [{ values: ['42'] }],
-          more: false,
+          rows: [{ values: [body.page === 1 ? 'frozen page two' : '42'] }],
+          ...(body.output === 'capture' || body.snapshot ? { snapshot: 'frozen' } : {}),
+          more: body.page !== 1,
           plan: { reads: [], operators: ['database'], returned: 1 },
         };
         return queryResp as T;
@@ -882,6 +909,17 @@ test('SQLPanel handles live close label, syntax error gutter/caret jump, hidden-
     assert.equal(document.getElementById('sqlClose')?.textContent, '关闭');
     assert.equal(document.getElementById('sqlSource')?.textContent, 'public.orders');
     assert.ok((document.getElementById('sqlResults')?.querySelectorAll('tbody tr').length ?? 0) === 1);
+
+    assert.equal((document.getElementById('sqlExport') as HTMLButtonElement).disabled, true);
+    document.getElementById('sqlFreeze')?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requests.at(-1)?.output, 'capture');
+    assert.equal((document.getElementById('sqlExport') as HTMLButtonElement).disabled, false);
+    document.getElementById('sqlNext')?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requests.at(-1)?.snapshot, 'frozen');
+    assert.equal(requests.at(-1)?.connection, undefined);
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /frozen page two/);
 
     // Hidden-tab release while open clears heavy grid & highlight DOM; restore rebuilds with 0 queries
     const beforeReleaseCalls = callCount;

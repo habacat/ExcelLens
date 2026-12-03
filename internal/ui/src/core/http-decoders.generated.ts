@@ -2814,10 +2814,19 @@ const isSQLReadStep = /* @__PURE__ */ object({
   totalColumns: numeric,
   totalRows: numeric,
 });
+const isSQLPlanBranch = /* @__PURE__ */ object({
+  sources: /* @__PURE__ */ array(text),
+  reads: /* @__PURE__ */ array(isSQLReadStep),
+  operators: /* @__PURE__ */ array(text),
+  executed: bool,
+  returned: numeric,
+  elapsedMs: numeric,
+}, {});
 const isSQLPlan = /* @__PURE__ */ object({
   reads: /* @__PURE__ */ array(isSQLReadStep),
   operators: /* @__PURE__ */ array(text),
 }, {
+  branches: /* @__PURE__ */ array(isSQLPlanBranch),
   canExplain: bool,
   native: text,
   matched: numeric,
@@ -2828,6 +2837,7 @@ const isSQLPlan = /* @__PURE__ */ object({
 const isSQLRow = /* @__PURE__ */ object({
   values: /* @__PURE__ */ array(/* @__PURE__ */ oneOf(nil, text)),
 }, {
+  kinds: text,
   uncached: /* @__PURE__ */ array(numeric),
   number: numeric,
 });
@@ -2877,6 +2887,8 @@ const isSheetSQLResponse = /* @__PURE__ */ object({
   rows: /* @__PURE__ */ array(isSQLRow),
   more: bool,
 }, {
+  snapshot: text,
+  executedAt: text,
   plan: isSQLPlan,
   sourceId: text,
   resultBook: text,

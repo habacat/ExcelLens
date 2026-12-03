@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"excellens/internal/analysis"
 	"excellens/internal/sheetsql"
@@ -18,6 +19,7 @@ type sqlBinder struct {
 	wb       *workbook.Workbook
 	req      sheetSQLRequest
 	plan     *sqlExecutionPlan
+	sources  []analysis.SQLSource
 	editProj *editGridProjection
 }
 
@@ -94,6 +96,10 @@ func (b *sqlBinder) physical(ctx context.Context, table sheetsql.Identifier, ali
 	if err := s.bindHeaders(ctx); err != nil {
 		return nil, err
 	}
+	source := analysis.SQLSource{Name: s.sheet, Header: s.header}
+	if !slices.Contains(b.sources, source) {
+		b.sources = append(b.sources, source)
+	}
 	return s, nil
 }
 
@@ -127,6 +133,9 @@ func sqlCellKindPtr(c *sqlCell, exists, textAmounts bool) byte {
 	}
 	switch c.typ {
 	case "", "n":
+		if _, ok := parseFastExactFixed(c.raw, false); ok {
+			return 'n'
+		}
 		if _, ok := analysis.ParseResultNumber(c.raw); ok {
 			return 'n'
 		}
@@ -154,7 +163,7 @@ func sqlOutputCell(row sqlResultRow, i int) (sqlCell, bool) {
 	if v == nil {
 		return sqlCell{}, false
 	}
-	kind := row.kinds[i]
+	kind := row.Kinds[i]
 	typ := "s"
 	switch kind {
 	case 'n':
@@ -181,6 +190,27 @@ type sqlBranch struct {
 	stmt sheetsql.Statement
 }
 
+// Explicit output aliases take precedence over source positions, provided
+// that no other selected field has the same output name.
+func sqlOrderAlias(fields []sheetsql.Field, id sheetsql.Identifier) (int, error) {
+	if id.Qualifier != "" || id.Position != 0 {
+		return -1, nil
+	}
+	alias, matches := -1, 0
+	for i, f := range fields {
+		if id.Matches(f.Label()) {
+			matches++
+			if f.Alias != "" && !f.ImplicitAlias {
+				alias = i
+			}
+		}
+	}
+	if alias >= 0 && matches > 1 {
+		return -1, fmt.Errorf("ambiguous ORDER BY %s", id.Text)
+	}
+	return alias, nil
+}
+
 func resolveUnionOrder(u *sqlSheet, firstFields []sheetsql.Field, id sheetsql.Identifier) (int, error) {
 	if id.Quoted {
 		found := 0
@@ -198,20 +228,12 @@ func resolveUnionOrder(u *sqlSheet, firstFields []sheetsql.Field, id sheetsql.Id
 		return 0, fmt.Errorf("unknown or ambiguous UNION ALL output %q", id.Text)
 	}
 	if len(firstFields) == u.lastCol {
-		found := 0
-		for j, f := range firstFields {
-			if f.Alias != "" && !f.ImplicitAlias && id.Matches(f.Alias) {
-				if found != 0 {
-					return 0, fmt.Errorf("unknown or ambiguous UNION ALL output %q", id.Text)
-				}
-				found = j + 1
-			}
+		alias, err := sqlOrderAlias(firstFields, id)
+		if err != nil {
+			return 0, err
 		}
-		if found > 0 {
-			if n, ok := u.names[strings.ToLower(id.Text)]; !ok || n != found {
-				return 0, fmt.Errorf("unknown or ambiguous UNION ALL output %q", id.Text)
-			}
-			return found, nil
+		if alias >= 0 {
+			return alias + 1, nil
 		}
 	}
 	if strings.EqualFold(id.Text, "_row") {
@@ -264,6 +286,15 @@ func (b *sqlBinder) bindUnion(ctx context.Context, st sheetsql.Statement) (*sqlS
 		}
 		branches = append(branches, sqlBranch{src, bound})
 	}
+	if u.plan != nil {
+		for _, arm := range branches {
+			names := []string{arm.src.sheet}
+			if join := arm.src.joinMeta; join != nil {
+				names = []string{join.leftSheet, join.rightSheet}
+			}
+			u.plan.Branches = append(u.plan.Branches, sqlPlanBranch{Sources: names, Reads: []*sqlReadStep{}, Operators: []string{}})
+		}
+	}
 	u.stream = func(ctx context.Context, columns []int, _ []sqlTest, visit func(sqlInput) error) error {
 		u.operator("union-all")
 		rowBuf := newSQLRowBuf(u.lastCol)
@@ -271,11 +302,23 @@ func (b *sqlBinder) bindUnion(ctx context.Context, st sheetsql.Statement) (*sqlS
 		// Distinguish the consumer's early stop from a branch's own LIMIT.
 		stopped := errors.New("union consumer stopped")
 		var consumerErr error
-		for _, arm := range branches {
+		for i, arm := range branches {
 			src := *arm.src
+			var branch *sqlPlanBranch
+			var started time.Time
+			if u.plan != nil {
+				branch = &u.plan.Branches[i]
+				branch.Executed = true
+				started = time.Now()
+				src.plan = &sqlExecutionPlan{Reads: []*sqlReadStep{}, Operators: []string{}}
+			}
 			src.limitBytes = u.limitBytes
 			src.limitRows = u.limitRows
+			src.strictOutput = u.strictOutput
 			src.sink = func(row sqlResultRow) error {
+				if branch != nil {
+					branch.Returned++
+				}
 				rowBuf.reset()
 				seq++
 				for _, c := range columns {
@@ -292,6 +335,12 @@ func (b *sqlBinder) bindUnion(ctx context.Context, st sheetsql.Statement) (*sqlS
 				return nil
 			}
 			_, err := src.execute(ctx, arm.stmt, 0)
+			if branch != nil {
+				branch.Reads, branch.Operators = src.plan.Reads, src.plan.Operators
+				branch.ElapsedMs = float64(time.Since(started).Microseconds()) / 1000
+				u.plan.Reads = append(u.plan.Reads, branch.Reads...)
+				u.plan.BuildRows += src.plan.BuildRows
+			}
 			if errors.Is(err, stopped) {
 				return consumerErr
 			}

@@ -4,10 +4,12 @@
  * and `_row` gutter, distinct NULL/missing-formula badges, cell selection with
  * arrow-key navigation & Ctrl+C copy, TSV export, and instant in-page filtering.
  */
+import { compareExactRationals, parseExactRational, type ExactRational } from '../core/exact-rational.ts';
 import { browserClipboard } from '../core/dom.ts';
 import { t } from '../core/i18n.ts';
 
 export interface SQLRow {
+  readonly kinds?: string;
   readonly uncached?: readonly number[];
   readonly values: readonly (string | null)[];
   readonly number?: number;
@@ -50,70 +52,53 @@ const DEFAULT_MAX_WIDTH = 320;
 const ROW_COL_MIN_WIDTH = 58;
 const ROW_COL_MAX_WIDTH = 96;
 
-// Matches numeric displays (signed int, decimal, scientific) while excluding
-// leading-zero text codes like "001" or "00123".
-const NUMERIC_DISPLAY_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-const INT_DISPLAY_RE = /^-?(?:0|[1-9]\d*)$/;
-const DECIMAL_DISPLAY_RE = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
-
+// Older responses and edit previews may omit kinds. Classify each value once
+// so comparison stays transitive even for those pages.
 export function isNumericCellText(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 40) return false;
-  return NUMERIC_DISPLAY_RE.test(trimmed);
+  const raw = value.trim();
+  return !/^[+-]?0\d/.test(raw) && parseExactRational(raw) !== null;
 }
 
-function compareExactNumeric(a: string, b: string): number {
-  const ta = a.trim();
-  const tb = b.trim();
-  if (INT_DISPLAY_RE.test(ta) && INT_DISPLAY_RE.test(tb)) {
-    const ba = BigInt(ta);
-    const bb = BigInt(tb);
-    return ba < bb ? -1 : ba > bb ? 1 : 0;
-  }
-  const ma = DECIMAL_DISPLAY_RE.exec(ta);
-  const mb = DECIMAL_DISPLAY_RE.exec(tb);
-  if (ma && mb) {
-    const negA = ma[1] === '-';
-    const negB = mb[1] === '-';
-    if (negA !== negB) return negA ? -1 : 1;
-    const intA = BigInt(ma[2] ?? '0');
-    const intB = BigInt(mb[2] ?? '0');
-    let cmp = intA < intB ? -1 : intA > intB ? 1 : 0;
-    if (cmp === 0) {
-      const fracA = ma[3] ?? '';
-      const fracB = mb[3] ?? '';
-      const maxLen = Math.max(fracA.length, fracB.length);
-      const fa = fracA.padEnd(maxLen, '0');
-      const fb = fracB.padEnd(maxLen, '0');
-      cmp = fa < fb ? -1 : fa > fb ? 1 : 0;
-    }
-    return negA ? -cmp : cmp;
-  }
-  const na = Number(ta);
-  const nb = Number(tb);
-  if (Number.isFinite(na) && Number.isFinite(nb)) {
-    return na < nb ? -1 : na > nb ? 1 : 0;
-  }
-  return ta.localeCompare(tb, undefined, { sensitivity: 'base' });
+interface SortKey {
+  readonly rank: number;
+  readonly text: string;
+  readonly exact?: ExactRational;
 }
 
-export function compareSQLCellValues(
-  a: string | null,
-  b: string | null,
-  dir: 'asc' | 'desc',
-): number {
-  if (a === null && b === null) return 0;
-  if (a === null) return dir === 'asc' ? 1 : -1;
-  if (b === null) return dir === 'asc' ? -1 : 1;
-  let cmp: number;
-  if (isNumericCellText(a) && isNumericCellText(b)) {
-    cmp = compareExactNumeric(a, b);
-  } else {
-    cmp = a.localeCompare(b, undefined, { sensitivity: 'base' });
-    if (cmp === 0 && a !== b) {
-      cmp = a < b ? -1 : 1;
+function sortKey(value: string | null, kind?: string, missing = false): SortKey {
+  if (missing) return { rank: 7, text: '' };
+  if (value === null) return { rank: 6, text: '' };
+  if (kind === 'n' || kind === 'a' || (kind === undefined && !/^[+-]?0\d/.test(value.trim()))) {
+    let raw = value;
+    if (kind === 'a') {
+      raw = raw.trim().replaceAll(',', '');
+      if (raw.startsWith('(') && raw.endsWith(')')) raw = '-' + raw.slice(1, -1).trim();
     }
+    const exact = parseExactRational(raw);
+    if (exact) return { rank: 0, text: '', exact };
   }
+  if (kind === 'b') {
+    return { rank: 1, text: value === '1' || value.toLowerCase() === 'true' ? '1' : '0' };
+  }
+  switch (kind) {
+    case 'd': return { rank: 2, text: value };
+    case 'e': return { rank: 4, text: value };
+    case 'x': return { rank: 5, text: value };
+    default: return { rank: 3, text: value };
+  }
+}
+
+const textOrder = new Intl.Collator(undefined, { sensitivity: 'base' });
+
+function compareKeys(a: SortKey, b: SortKey): number {
+  if (a.rank !== b.rank) return a.rank - b.rank;
+  if (a.exact && b.exact) return compareExactRationals(a.exact, b.exact);
+  if (a.text === b.text) return 0;
+  return textOrder.compare(a.text, b.text) || (a.text < b.text ? -1 : 1);
+}
+
+export function compareSQLCellValues(a: string | null, b: string | null, dir: 'asc' | 'desc', kindA?: string, kindB?: string): number {
+  const cmp = compareKeys(sortKey(a, kindA), sortKey(b, kindB));
   return dir === 'asc' ? cmp : -cmp;
 }
 
@@ -456,7 +441,7 @@ export class SQLResultGrid {
           searchParts.push('null');
         } else {
           td.textContent = val;
-          if (val && isNumericCellText(val)) {
+          if (row.kinds ? row.kinds[c] === 'n' || row.kinds[c] === 'a' : val && isNumericCellText(val)) {
             td.className = 'is-numeric';
           }
           searchParts.push(val);
@@ -492,16 +477,13 @@ export class SQLResultGrid {
       const isRowCol = this.showRowNumber && colIdx === 0;
       const dataCol = this.showRowNumber ? colIdx - 1 : colIdx;
       const keyed = this.originalRows.map((row, origIdx) => {
-        const value = isRowCol
-          ? row.number !== undefined
-            ? String(row.number)
-            : null
-          : row.uncached?.includes(dataCol)
-            ? null
-            : (row.values[dataCol] ?? null);
-        return { row, origIdx, value };
+        const missing = !isRowCol && Boolean(row.uncached?.includes(dataCol));
+        const value = isRowCol ? row.number?.toString() ?? null : row.values[dataCol] ?? null;
+        const kind = isRowCol ? 'n' : row.kinds?.[dataCol];
+        return { row, origIdx, key: sortKey(value, kind, missing) };
       });
-      keyed.sort((a, b) => compareSQLCellValues(a.value, b.value, dir) || a.origIdx - b.origIdx);
+      const sign = dir === 'asc' ? 1 : -1;
+      keyed.sort((a, b) => sign * compareKeys(a.key, b.key) || a.origIdx - b.origIdx);
       this.rows = keyed.map((entry) => entry.row);
     }
 
