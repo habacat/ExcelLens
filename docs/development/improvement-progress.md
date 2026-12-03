@@ -4,7 +4,7 @@
 
 ### 1.25.5 代码审计、性能与发行
 
-本轮修复分段下载、固化 SQL 解码、上传指纹和大型 CSV 错误行号。真实数据库、Chromium SQL 工作流及同机性能结果已写入[验证记录](../releases/1.25.5.md)。发行标签的完整构建、CI 和下载核验由后续交付收据记录。
+本轮修复分段下载、固化 SQL 解码、上传指纹和大型 CSV 错误行号。标签 d92354d 已发布，双包、空缓存复建、双平台 CI 和四件匿名下载均已核验。实测范围及边界见[版本说明](../releases/1.25.5.md)。[发行及下载](https://github.com/habacat/ExcelLens/releases/tag/v1.25.5) · [公开交付收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.5/github-release.json)
 
 ### 1.25.4 R14–R18 处置、全栈根因优化、职责拆分与发布前对抗审计
 
