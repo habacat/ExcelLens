@@ -1,0 +1,153 @@
+{
+  "version": "1.25.0",
+  "release": "https://github.com/habacat/ExcelLens/releases/tag/v1.25.0",
+  "releaseID": 467331318,
+  "publishedAt": "2026-12-03T06:18:25Z",
+  "tagCommit": "5616704f006977e6a4afc7cd10a3b65d4425cf1c",
+  "assets": [
+    {
+      "name": "ExcelLens_1.25.0_Performance.json",
+      "bytes": 63515,
+      "sha256": "b95b99cf185a0ffad3c9fbea6a178ba6e0f273307117e0873b6265e11595dc76"
+    },
+    {
+      "name": "ExcelLens_1.25.0_SHA256SUMS.txt",
+      "bytes": 303,
+      "sha256": "db696247522a9bde7be6f5155e65e4c4adae68b5ee46632f1538a3a4e8dced7d"
+    },
+    {
+      "name": "ExcelLens_1.25.0_Source_Full.zip",
+      "bytes": 17105948,
+      "sha256": "936d3913e2c9300692c6dfbe440d1da638bf5481b9164efe0357e63daa18796a"
+    },
+    {
+      "name": "ExcelLens_1.25.0_Windows_x64_Full.zip",
+      "bytes": 13122171,
+      "sha256": "4514e525ad869360865cf631e57252b02d00892ca86536eda3708ba89b77138f"
+    }
+  ],
+  "downloads": {
+    "result": "PASS",
+    "anonymous": true,
+    "manifestMatches": true,
+    "publicAssets": [
+      {
+        "name": "ExcelLens_1.25.0_Performance.json",
+        "bytes": 63515,
+        "sha256": "b95b99cf185a0ffad3c9fbea6a178ba6e0f273307117e0873b6265e11595dc76"
+      },
+      {
+        "name": "ExcelLens_1.25.0_SHA256SUMS.txt",
+        "bytes": 303,
+        "sha256": "db696247522a9bde7be6f5155e65e4c4adae68b5ee46632f1538a3a4e8dced7d"
+      },
+      {
+        "name": "ExcelLens_1.25.0_Source_Full.zip",
+        "bytes": 17105948,
+        "sha256": "936d3913e2c9300692c6dfbe440d1da638bf5481b9164efe0357e63daa18796a"
+      },
+      {
+        "name": "ExcelLens_1.25.0_Windows_x64_Full.zip",
+        "bytes": 13122171,
+        "sha256": "4514e525ad869360865cf631e57252b02d00892ca86536eda3708ba89b77138f"
+      }
+    ],
+    "url": "https://github.com/habacat/ExcelLens/releases/tag/v1.25.0",
+    "publishedAt": "2026-12-03T06:18:25Z",
+    "releaseId": 467331318
+  },
+  "package": {
+    "version": "1.25.0",
+    "result": "PASS",
+    "packagedFilesVerified": 126,
+    "exeBytes": 12651520,
+    "exeSHA256": "279659fff781c33e52a137b54fd5369b1ab25ea66827f5909adc552369bd5757",
+    "zipSHA256": "4514e525ad869360865cf631e57252b02d00892ca86536eda3708ba89b77138f",
+    "checks": [
+      "ZIP CRC",
+      "every file equals the release directory",
+      "EXE SHA-256 and PE header",
+      "version"
+    ]
+  },
+  "offlineRebuild": {
+    "result": "PASS",
+    "version": "ExcelLens 1.25.0",
+    "sha256": "279659fff781c33e52a137b54fd5369b1ab25ea66827f5909adc552369bd5757",
+    "bytes": 12651520,
+    "emptyBuildCache": true,
+    "emptyModuleCache": true,
+    "goProxy": "off",
+    "cgo": false,
+    "nodeModules": false
+  },
+  "releaseCI": {
+    "url": "https://github.com/habacat/ExcelLens/actions/runs/47048997345",
+    "id": 47048997345,
+    "commit": "5616704f006977e6a4afc7cd10a3b65d4425cf1c",
+    "ref": "v1.25.0",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "name": "check (ubuntu-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/47048997345/job/144055833567"
+      },
+      {
+        "name": "check (windows-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/47048997345/job/144055833933"
+      }
+    ]
+  },
+  "mainCI": {
+    "url": "https://github.com/habacat/ExcelLens/actions/runs/47048996963",
+    "id": 47048996963,
+    "commit": "5616704f006977e6a4afc7cd10a3b65d4425cf1c",
+    "ref": "main",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "name": "check (ubuntu-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/47048996963/job/144055832701"
+      },
+      {
+        "name": "check (windows-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/47048996963/job/144055833225"
+      }
+    ]
+  },
+  "tagReadme": {
+    "result": "PASS",
+    "blob": "5c905d9f59425488454b7116149901099fcb755f"
+  },
+  "performance": {
+    "result": "PASS",
+    "scrollFPS": 117.58824117589994,
+    "p95FrameMs": 14.099999999998545,
+    "emptyFrames": 0,
+    "tabs": 64,
+    "lifecycleRounds": 100,
+    "searchHits": 50000,
+    "cleanup": [
+      {
+        "scenario": "csv-1000000",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "tabs",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "lifecycle",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "edit",
+        "code": "EPERM"
+      }
+    ]
+  }
+}
