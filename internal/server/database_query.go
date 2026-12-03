@@ -102,7 +102,7 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	expected := a.currentWorkbook()
 	explain := in.Output == "plan"
-	reuse := in.Output == "analysis" || in.Output == "xlsx"
+	reuse := in.Output == "analysis" || isSQLXLSX(in.Output)
 	capture := in.Output == "capture"
 	if in.Output != "" && (query.Command() != "SELECT" || !explain && ((!reuse && !capture) || in.Page != 0)) {
 		writeFailure(w, 400, errors.New("invalid result action"))
@@ -170,7 +170,7 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 			return emit(sqlResultRow{Values: cells, Kinds: kinds.String()})
 		}
 		switch {
-		case capture || in.Output == "xlsx":
+		case capture || isSQLXLSX(in.Output):
 			return conn.QueryResult(ctx, query, formats.ExcelRows-1, readDef, row)
 		case reuse:
 			return conn.QueryResult(ctx, query, analysis.MaxSheetRows, readDef, row)
@@ -178,8 +178,8 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 			return conn.QueryTable(ctx, query, in.Page, readDef, row)
 		}
 	}
-	if in.Output == "xlsx" {
-		serveSQLXLSX(w, r, stream)
+	if isSQLXLSX(in.Output) {
+		a.serveSQLXLSX(w, r, in.Output, stream)
 		return
 	}
 	if capture {

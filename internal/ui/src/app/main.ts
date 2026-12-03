@@ -151,11 +151,6 @@ const WORKBOOK_COMMANDS: readonly string[] = [
   'transposeOpenBtn',
 ];
 
-const delay = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
 function requireBound<T>(value: T | null, name: string): T {
   if (value === null) {
     throw new Error(`Controller "${name}" accessed before initialization`);
@@ -1321,7 +1316,6 @@ function bootstrap(): void {
     state: S,
     api,
     toast,
-    delay,
     copyText: (val, msg) => gridClipboard.copyText(val, msg),
     navigateToCell: (sheet, ref) => nav.navigateToCell(sheet, ref),
     runSearch: (sheet) => sheetController.runSearch(sheet),

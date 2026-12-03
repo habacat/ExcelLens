@@ -112,7 +112,7 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, 409, errors.New("a complete editing copy is required"))
 		return
 	}
-	if req.Output != "" && (stmt.Command != "SELECT" || req.Page != 0 || (req.Output != "analysis" && req.Output != "xlsx")) {
+	if req.Output != "" && (stmt.Command != "SELECT" || req.Page != 0 || (req.Output != "analysis" && !isSQLXLSX(req.Output))) {
 		writeFailure(w, 400, errors.New("invalid SQL result action"))
 		return
 	}
@@ -128,12 +128,12 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if req.Output == "xlsx" {
+	if isSQLXLSX(req.Output) {
 		if wb.SourceInfo.Incomplete {
 			writeFailure(w, 409, errors.New("the workbook source is incomplete"))
 			return
 		}
-		serveSQLXLSX(w, r, func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		a.serveSQLXLSX(w, r, req.Output, func(begin func([]string) error, emit func(sqlResultRow) error) error {
 			src.begin, src.sink, src.strictOutput = begin, emit, true
 			src.limitBytes = int(formats.QuerySortMemoryBytes)
 			if _, err := src.execute(ctx, stmt, 0); err != nil {

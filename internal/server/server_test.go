@@ -2,7 +2,10 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -360,29 +363,70 @@ func writeMultiSheetWorkbook(t *testing.T, file string) {
 	}
 }
 
-func TestPersistUploadedDiskFileWithoutSecondCopy(t *testing.T) {
-	source, err := os.CreateTemp(t.TempDir(), "multipart-*.xlsx")
+func uploadTestRequest(t *testing.T, payload []byte, before bool) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("workbookKey", "primary-fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if before {
+		if err := writer.WriteField("reconcileSource", "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := writer.CreateFormFile("file", "book.xlsx")
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := []byte("local-test-payload")
-	if _, err := source.Write(payload); err != nil {
+	if _, err = part.Write(payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := source.Sync(); err != nil {
+	if err = writer.WriteField("primaryBook", "primary-id"); err != nil {
 		t.Fatal(err)
 	}
-	path, err := persistUploadedFile(source, ".xlsx", int64(len(payload)))
+	if !before {
+		if err = writer.WriteField("reconcileSource", "1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/open", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return req
+}
+
+func TestReceiveWorkbookUploadRetainsFileAndFields(t *testing.T) {
+	isolateTestStorage(t)
+	for _, before := range []bool{true, false} {
+		u, err := receiveWorkbookUpload(uploadTestRequest(t, []byte("local-test-payload"), before), newUploadFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(u.path)
+		if err != nil || string(raw) != "local-test-payload" || !u.reconcile || u.size != int64(len(raw)) ||
+			u.workbookKey != "primary-fingerprint" || u.primaryBook != "primary-id" {
+			t.Fatal(u, err)
+		}
+	}
+}
+
+func TestIncompleteUploadDestroysOnlyItsTempFile(t *testing.T) {
+	isolateTestStorage(t)
+	req := uploadTestRequest(t, []byte("data"), false)
+	body, err := io.ReadAll(req.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(path)
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	req.Body = io.NopCloser(bytes.NewReader(body[:len(body)-5]))
+	result, err := receiveWorkbookUpload(req, newUploadFile)
+	if err == nil || result.path == "" {
+		t.Fatal("incomplete form was accepted", err)
 	}
-	if string(got) != string(payload) {
-		t.Fatalf("payload mismatch: %q", got)
+	if _, err = os.Stat(result.path); !os.IsNotExist(err) {
+		t.Fatal("partial upload remains", err)
 	}
 }
 

@@ -39,6 +39,7 @@ func TestCSVUploadIndexSheetSearchExportAndRecent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/open", &buf)
 	req = localTestConnection(req)
 	req.Header.Set("X-ExcelLens-Token", app.token)
+	req.Header.Set("X-ExcelLens-Prewarm", "1")
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	response := httptest.NewRecorder()
 	app.Handler().ServeHTTP(response, req)
@@ -56,29 +57,38 @@ func TestCSVUploadIndexSheetSearchExportAndRecent(t *testing.T) {
 	if uploaded.Source.Format != "csv" || uploaded.FileName != "audit-ledger.csv" {
 		t.Fatalf("bad status: %+v", uploaded)
 	}
+	app.mu.RLock()
+	prewarmed := app.indexBySheet[app.wb.Sheets[0].Path] != ""
+	app.mu.RUnlock()
+	if !prewarmed {
+		t.Fatal("interactive upload did not start the active sheet index")
+	}
 	idxBegin := featureCall(t, app, "POST", "/api/index/start", `{"sheet":"数据"}`)
 	var begin struct {
+		Ready bool
 		JobID string `json:"jobId"`
 	}
 	if err = json.Unmarshal(idxBegin.Body.Bytes(), &begin); err != nil {
 		t.Fatal(err)
 	}
-	app.mu.RLock()
-	job := app.indexJobs[begin.JobID]
-	app.mu.RUnlock()
-	if job == nil {
-		t.Fatal("index not queued")
-	}
-	select {
-	case <-job.done:
-	case <-time.After(8 * time.Second):
-		t.Fatal("CSV index timed out")
-	}
-	job.mu.RLock()
-	status, indexError := job.Status, job.Error
-	job.mu.RUnlock()
-	if status != "done" {
-		t.Fatalf("index=%s error=%s", status, indexError)
+	if !begin.Ready {
+		app.mu.RLock()
+		job := app.indexJobs[begin.JobID]
+		app.mu.RUnlock()
+		if job == nil {
+			t.Fatal("index not queued")
+		}
+		select {
+		case <-job.done:
+		case <-time.After(8 * time.Second):
+			t.Fatal("CSV index timed out")
+		}
+		job.mu.RLock()
+		status, indexError := job.Status, job.Error
+		job.mu.RUnlock()
+		if status != "done" {
+			t.Fatalf("index=%s error=%s", status, indexError)
+		}
 	}
 	cell := featureCall(t, app, "GET", "/api/cell?sheet=%E6%95%B0%E6%8D%AE&ref=A2", "")
 	if !strings.Contains(cell.Body.String(), "00001") {

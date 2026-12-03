@@ -8,7 +8,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
+
+// os.File.WriteTo would bypass an explicit buffer. For large sources,
+// read full blocks into a reusable buffer rather than issuing a syscall per 32 KiB.
+var hashBuffers = sync.Pool{New: func() any { return new([512 << 10]byte) }}
+
+func hashFile(w io.Writer, f *os.File, size int64) error {
+	if size < 512<<10 {
+		_, err := io.Copy(w, f)
+		return err
+	}
+	b := hashBuffers.Get().(*[512 << 10]byte)
+	defer hashBuffers.Put(b)
+	_, err := io.CopyBuffer(w, struct{ io.Reader }{f}, b[:])
+	return err
+}
 
 func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 	f, stable, err := Open(path)
@@ -56,9 +72,7 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 	}
 	h := sha256.New()
 	_, _ = io.WriteString(h, "ExcelLens-external-source-v2:\x00"+ext+"\x00")
-	// os.File implements WriterTo, so CopyBuffer would allocate its supplied
-	// buffer and then bypass it. Copy still hashes every byte including the WAL.
-	if _, err := io.Copy(h, f); err != nil {
+	if err := hashFile(h, f, info.Size()); err != nil {
 		return "", nil, err
 	}
 	// A SQLite WAL can contain committed rows not yet checkpointed into DB.
@@ -84,7 +98,7 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 				walStamp, walStampOK = Revision(wf, wi)
 			}
 			_, _ = io.WriteString(h, "\x00WAL\x00")
-			if _, copyErr := io.Copy(h, wf); copyErr != nil {
+			if copyErr := hashFile(h, wf, wi.Size()); copyErr != nil {
 				return "", nil, copyErr
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {

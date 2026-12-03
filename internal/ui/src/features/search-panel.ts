@@ -78,7 +78,6 @@ export interface SearchPanelOptions {
   readonly state: WorkbookState;
   readonly api: ApiClient;
   readonly toast: ToastFn;
-  readonly delay: (ms: number) => Promise<void>;
   readonly copyText: (value: string, successMessage?: string) => Promise<boolean> | boolean | undefined;
   readonly navigateToCell: (sheet: string, ref: string) => Promise<unknown>;
   readonly runSearch: (sheet?: string | null) => Promise<void> | void;
@@ -89,7 +88,6 @@ export class SearchPanel {
   private readonly s: WorkbookState;
   private readonly api: ApiClient;
   private readonly toast: ToastFn;
-  private readonly delay: (ms: number) => Promise<void>;
   private readonly copyText: (
     value: string,
     successMessage?: string,
@@ -113,7 +111,6 @@ export class SearchPanel {
     this.s = options.state;
     this.api = options.api;
     this.toast = options.toast;
-    this.delay = options.delay;
     this.copyText = options.copyText;
     this.navigateToCell = options.navigateToCell;
     this.runSearch = options.runSearch;
@@ -495,11 +492,10 @@ export class SearchPanel {
     this.s.searchActivity = activity;
     try {
       while (this.s.searchJob === jobID && requestID === this.s.searchRequestID) {
-        if (!alreadyCached) await this.delay(350);
         let data: SearchStatusApiResponse;
         try {
           data = await this.api(
-            `/api/search/status?id=${encodeURIComponent(jobID)}`,
+            `/api/search/status?id=${encodeURIComponent(jobID)}&wait=1`,
             undefined,
             decodeSearchStatusApiResponse,
           );

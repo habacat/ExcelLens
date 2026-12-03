@@ -2660,6 +2660,9 @@ const isRowViewStatusResponse = /* @__PURE__ */ object({
   error: text,
   viewId: text,
 }, {});
+const isSQLDownloadResponse = /* @__PURE__ */ object({
+  downloadUrl: text,
+}, {});
 const isSQLSchemaSheet = /* @__PURE__ */ object({
   name: text,
 }, {
@@ -3223,6 +3226,7 @@ export const decodeRowViewGroupsResponse = /* @__PURE__ */ decoder("RowViewGroup
 export const decodeRowViewStartResponse = /* @__PURE__ */ decoder("RowViewStartResponse", isRowViewStartResponse);
 export const decodeRowViewState = /* @__PURE__ */ decoder("RowViewState", isRowViewState);
 export const decodeRowViewStatusResponse = /* @__PURE__ */ decoder("RowViewStatusResponse", isRowViewStatusResponse);
+export const decodeSQLDownloadResponse = /* @__PURE__ */ decoder("SQLDownloadResponse", isSQLDownloadResponse);
 export const decodeSQLSchemaResponse = /* @__PURE__ */ decoder("SQLSchemaResponse", isSQLSchemaResponse);
 export const decodeSQLViewsResponse = /* @__PURE__ */ decoder("SQLViewsResponse", isSQLViewsResponse);
 export const decodeSaveReportResponse = /* @__PURE__ */ decoder("SaveReportResponse", isSaveReportResponse);

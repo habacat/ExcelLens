@@ -1,0 +1,108 @@
+{
+  "version": "1.25.2",
+  "baseline": {
+    "tag": "v1.25.1",
+    "commit": "96b57cee7f58ac0ecd4a40d17b4f5c63ca75ea6c"
+  },
+  "postgresWideResult": {
+    "baselineSecondPageRejected": true,
+    "frozenPages": [
+      100,
+      68,
+      32
+    ],
+    "postCaptureSourceUpdate": true,
+    "allRowsAndXLSXValuesVerified": 200
+  },
+  "integrity": {
+    "normalOpen": true,
+    "backupFallback": true,
+    "sameLengthAndMtimeChangeRejected": true
+  },
+  "download": {
+    "nativeChromiumWithBlobDisabled": true,
+    "expiredFileRemoved": true,
+    "liveWriterProtected": true,
+    "killedWriterRecoveredAtStartup": true,
+    "concurrentClaimants": 6,
+    "successfulClaims": 1
+  },
+  "differential": {
+    "SQLSeeds": 12,
+    "queries": 60,
+    "typedFrontendSamples": 181,
+    "orderedFrontendComparisons": 65522,
+    "CSVRowsWithQuotedAndMultilineFields": 4200
+  },
+  "performance": [
+    "paired-http.json",
+    "paired-million.json",
+    "paired-xlsx.json",
+    "search-latency.json"
+  ],
+  "uploads": {
+    "metadataOnlyOpenAndInteractiveIndex": true,
+    "multipartWorkbookIdentityBeforeAndAfterFile": true,
+    "truncatedFormRemoved": true
+  },
+  "databaseConnections": {
+    "postgresqlTLSAndReadOnlyWorkflow": true,
+    "mariadbReadOnlyWorkflow": true,
+    "mysqlReadOnlyWorkflow": true
+  },
+  "staticAnalysis": {
+    "projectAnalyzers": 14,
+    "diagnostics": 0,
+    "extraErrcheck": {
+      "baseline": 704,
+      "candidate": 698,
+      "added": 0,
+      "removed": 6
+    }
+  },
+  "repeatMeasurementsBeforeReadOnlyCloseErrorHandling": {
+    "includingAggregateMsAndBrowserSearch": {
+      "paired-http": {
+        "medianBefore": 361.6524999999999,
+        "medianAfter": 301.54729999999927,
+        "medianPairedChangePct": -14.71,
+        "lowerPairs": 13
+      },
+      "paired-million": {
+        "medianBefore": 1475.2834999999998,
+        "medianAfter": 1017.1332,
+        "medianPairedChangePct": -35.35,
+        "lowerPairs": 7
+      },
+      "paired-xlsx": {
+        "medianBefore": 911.083699999999,
+        "medianAfter": 791.8538000000019,
+        "medianPairedChangePct": -9.6,
+        "lowerPairs": 7
+      },
+      "search-latency": {
+        "medianBefore": 375.6000000089407,
+        "medianAfter": 54.3999999910593,
+        "medianPairedChangePct": -85.46231961768412
+      }
+    }
+  },
+  "browserResources": {
+    "rows": 150000,
+    "dashboardCards": 18,
+    "backgroundTileBytes": 0,
+    "closedDashboardCanvasPixels": 0,
+    "closedAnalysisNodes": 0,
+    "extraQueriesOnResize": 0,
+    "cleanup": "EPERM",
+    "result": "PASS"
+  },
+  "quality": {
+    "projectSteps": 7,
+    "windowsRaceSteps": 8,
+    "frontendTests": 701,
+    "productionTypeScriptModules": 175,
+    "cycles": 0,
+    "httpResponseDecoders": 142
+  }
+}

@@ -333,6 +333,7 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 		w.source.delimiter != '"' && w.source.delimiter != '\r' && w.source.delimiter != '\n' &&
 		(w.Format != "txt" || w.source.delimiter != '|')
 	fastDelim := byte(w.source.delimiter)
+	var quotedScratch []byte
 	var fieldBytes [][]byte
 	var fieldStrings []string
 
@@ -405,9 +406,6 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 					return fmt.Errorf("CSV/TXT 单条记录超过 %d MB 安全上限", maxTextLine>>20)
 				}
 				contentEnd := pos + nl
-				if nextQuote < contentEnd {
-					break
-				}
 				if nextCR < contentEnd {
 					if nextCR == contentEnd-1 {
 						contentEnd--
@@ -421,16 +419,28 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 					}
 				}
 				content := peek[pos:contentEnd]
-				fieldBytes = fieldBytes[:0]
-				start := 0
-				for {
-					idx := bytes.IndexByte(content[start:], fastDelim)
-					if idx < 0 {
-						fieldBytes = append(fieldBytes, content[start:])
+				if nextQuote < contentEnd {
+					var ok bool
+					fieldBytes, quotedScratch, ok = splitQuotedCSVLine(content, fastDelim, fieldBytes[:0], quotedScratch[:0])
+					if !ok {
 						break
+					} // multiline, malformed and lazy-quote cases use encoding/csv
+					nextQuote = len(peek)
+					if rel := bytes.IndexByte(peek[lineEnd:], '"'); rel >= 0 {
+						nextQuote = lineEnd + rel
 					}
-					fieldBytes = append(fieldBytes, content[start:start+idx])
-					start += idx + 1
+				} else {
+					fieldBytes = fieldBytes[:0]
+					start := 0
+					for {
+						idx := bytes.IndexByte(content[start:], fastDelim)
+						if idx < 0 {
+							fieldBytes = append(fieldBytes, content[start:])
+							break
+						}
+						fieldBytes = append(fieldBytes, content[start:start+idx])
+						start += idx + 1
+					}
 				}
 				if validateUTF8 && lineEnd > validatedBytes {
 					for col, fb := range fieldBytes {
@@ -570,6 +580,55 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 			skipFastProbe = 256
 			consecutiveSlow = 0
 		}
+	}
+}
+
+// A complete physical line is eligible only when its quoting is unambiguous.
+// Ordinary fields borrow the input. Only doubled quotes need a decoded copy.
+func splitQuotedCSVLine(line []byte, delimiter byte, fields [][]byte, scratch []byte) ([][]byte, []byte, bool) {
+	for {
+		if len(line) == 0 || line[0] != '"' {
+			n := bytes.IndexByte(line, delimiter)
+			if n < 0 {
+				n = len(line)
+			}
+			field := line[:n]
+			if bytes.IndexByte(field, '"') >= 0 {
+				return fields, scratch, false
+			}
+			fields = append(fields, field)
+			line = line[n:]
+		} else {
+			line = line[1:]
+			start := len(scratch)
+			for {
+				q := bytes.IndexByte(line, '"')
+				if q < 0 {
+					return fields, scratch, false
+				}
+				chunk := line[:q]
+				line = line[q+1:]
+				if len(line) > 0 && line[0] == '"' {
+					scratch = append(scratch, chunk...)
+					scratch = append(scratch, '"')
+					line = line[1:]
+					continue
+				}
+				if len(line) > 0 && line[0] != delimiter {
+					return fields, scratch, false
+				}
+				if len(scratch) > start {
+					scratch = append(scratch, chunk...)
+					chunk = scratch[start:]
+				}
+				fields = append(fields, chunk)
+				break
+			}
+		}
+		if len(line) == 0 {
+			return fields, scratch, true
+		}
+		line = line[1:]
 	}
 }
 

@@ -9,18 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 
 	"excellens/internal/analysis"
 	"excellens/internal/checkpoint"
 	"excellens/internal/formats"
-	"excellens/internal/localstore"
 	"excellens/internal/onlinedb"
 	"excellens/internal/sheetsql"
-	"excellens/internal/workbook"
 )
 
 // A complete first page stays in memory. An explicit full capture uses private,
@@ -34,13 +30,18 @@ type sqlCapture struct {
 	lineage    analysis.SQLLineage
 	columns    []string
 	memory     []sqlResultRow
-	file       *os.File
-	cleanup    func() error
-	offsets    []int64
+	file       *sqlStageFile
+	pages      []capturePage
 	count      int
 	bytes      int64
 	canExplain bool
 	elapsedMs  float64
+}
+
+// Both coordinates refer to the first record of a frozen page.
+type capturePage struct {
+	row    int
+	offset int64
 }
 
 type captureWriter struct {
@@ -58,26 +59,18 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 }
 
 func (c *sqlCapture) freeze(ctx context.Context, stream sqlRowStream) (err error) {
-	root := workbook.DatabaseSnapshotRoot()
-	if err = os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	dir, cleanup, err := localstore.NewSnapshotStage(root)
+	c.file, err = newSQLStageFile("query.rows")
 	if err != nil {
 		return err
 	}
-	c.cleanup = cleanup
 	defer func() {
 		if err != nil {
 			c.dispose()
 		}
 	}()
-	c.file, err = os.OpenFile(filepath.Join(dir, "query.rows"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err != nil {
-		return err
-	}
 	w := &captureWriter{Writer: bufio.NewWriterSize(c.file, 64<<10)}
 	enc := json.NewEncoder(w)
+	pageRows, pageBytes := 0, 0
 	err = stream(func(cols []string) error { c.columns = cols; return nil }, func(row sqlResultRow) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -85,12 +78,16 @@ func (c *sqlCapture) freeze(ctx context.Context, stream sqlRowStream) (err error
 		if c.count >= formats.ExcelRows-1 {
 			return fmt.Errorf("frozen query exceeds %d rows; narrow the query", formats.ExcelRows-1)
 		}
-		if sqlRowBytes(row) > sqlResultBytes {
+		size := sqlRowBytes(row)
+		if size > sqlResultBytes {
 			return errors.New("query row exceeds page memory budget")
 		}
-		if c.count%sheetsql.PageSize == 0 {
-			c.offsets = append(c.offsets, w.size)
+		if pageRows == 0 || pageRows == sheetsql.PageSize || size > sqlResultBytes-pageBytes {
+			c.pages = append(c.pages, capturePage{row: c.count, offset: w.size})
+			pageRows, pageBytes = 0, 0
 		}
+		pageRows++
+		pageBytes += size
 		if err := enc.Encode(row); err != nil {
 			return err
 		}
@@ -104,21 +101,12 @@ func (c *sqlCapture) freeze(ctx context.Context, stream sqlRowStream) (err error
 	return w.Flush()
 }
 
-func (c *sqlCapture) visit(ctx context.Context, page, limit int, emit func(sqlResultRow) error) error {
-	if page < 0 || page > sheetsql.MaxOffset/sheetsql.PageSize {
-		return errors.New("invalid snapshot page")
-	}
-	start := page * sheetsql.PageSize
-	if start >= c.count {
-		return nil
-	}
-	end := min(start+limit, c.count)
+func (c *sqlCapture) visit(ctx context.Context, start capturePage, end int, emit func(sqlResultRow) error) error {
 	var dec *json.Decoder
 	if c.file != nil {
-		off := c.offsets[page]
-		dec = json.NewDecoder(io.NewSectionReader(c.file, off, c.bytes-off))
+		dec = json.NewDecoder(io.NewSectionReader(c.file, start.offset, c.bytes-start.offset))
 	}
-	for i := start; i < end; i++ {
+	for i := start.row; i < end; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -138,19 +126,31 @@ func (c *sqlCapture) visit(ctx context.Context, page, limit int, emit func(sqlRe
 }
 func (c *sqlCapture) page(ctx context.Context, page int) (sheetSQLResult, error) {
 	out := sheetSQLResult{sqlPage: sqlPage{Columns: c.columns, Rows: []sqlResultRow{}}, Snapshot: c.key, ExecutedAt: c.lineage.ExecutedAt, Command: "SELECT", Plan: &sqlExecutionPlan{Reads: []*sqlReadStep{}, Operators: []string{"database"}, CanExplain: c.canExplain, ElapsedMs: c.elapsedMs}}
-	budget := sqlResultBytes
-	err := c.visit(ctx, page, sheetsql.PageSize, func(row sqlResultRow) error {
-		budget -= sqlRowBytes(row)
-		if budget < 0 {
-			return errors.New("query page exceeds memory budget; narrow the projection")
+	if page < 0 || page > sheetsql.MaxOffset/sheetsql.PageSize {
+		return out, errors.New("invalid snapshot page")
+	}
+	start, end := capturePage{}, c.count
+	if c.file == nil {
+		// Only complete first pages are stored in memory.
+		if page != 0 {
+			start.row = end
 		}
+	} else if page >= len(c.pages) {
+		start.row = end
+	} else {
+		start = c.pages[page]
+		if page+1 < len(c.pages) {
+			end = c.pages[page+1].row
+		}
+	}
+	err := c.visit(ctx, start, end, func(row sqlResultRow) error {
 		out.Rows = append(out.Rows, row)
 		return nil
 	})
 	if err != nil {
 		return out, err
 	}
-	out.More = (page+1)*sheetsql.PageSize < c.count
+	out.More = end < c.count
 	out.Plan.Returned = len(out.Rows)
 	return out, nil
 }
@@ -158,10 +158,7 @@ func (c *sqlCapture) dispose() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.file != nil {
-		_ = c.file.Close()
-	}
-	if c.cleanup != nil {
-		_ = c.cleanup()
+		c.file.discard()
 	}
 }
 
@@ -251,16 +248,16 @@ func (a *App) serveCapturedSQL(w http.ResponseWriter, r *http.Request, in databa
 		writeJSON(w, out)
 		return
 	}
-	if in.Page != 0 || in.Output != "analysis" && in.Output != "xlsx" {
+	if in.Page != 0 || in.Output != "analysis" && !isSQLXLSX(in.Output) {
 		writeFailure(w, 400, errors.New("invalid frozen result action"))
 		return
 	}
-	if in.Output == "xlsx" {
-		serveSQLXLSX(w, r, func(begin func([]string) error, emit func(sqlResultRow) error) error {
+	if isSQLXLSX(in.Output) {
+		a.serveSQLXLSX(w, r, in.Output, func(begin func([]string) error, emit func(sqlResultRow) error) error {
 			if err := begin(c.columns); err != nil {
 				return err
 			}
-			return c.visit(r.Context(), 0, c.count, emit)
+			return c.visit(r.Context(), capturePage{}, c.count, emit)
 		})
 		return
 	}
@@ -279,7 +276,7 @@ func (a *App) serveCapturedSQL(w http.ResponseWriter, r *http.Request, in databa
 	}
 	out := sheetSQLResult{Command: "SELECT", lineage: &c.lineage, sqlPage: sqlPage{Columns: c.columns, Rows: make([]sqlResultRow, 0, c.count)}}
 	budget := analysis.MaxWorkspaceBytes
-	err := c.visit(r.Context(), 0, c.count, func(row sqlResultRow) error {
+	err := c.visit(r.Context(), capturePage{}, c.count, func(row sqlResultRow) error {
 		budget -= sqlRowBytes(row)
 		if budget < 0 {
 			return errors.New("query exceeds workspace memory limit")

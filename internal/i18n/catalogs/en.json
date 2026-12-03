@@ -5124,7 +5124,7 @@
   "ui.sql.examples": "Examples",
   "ui.sql.explain": "Show database plan",
   "ui.sql.export": "Export XLSX",
-  "ui.sql.exportDone": "Exported XLSX",
+  "ui.sql.exportDone": "XLSX download started",
   "ui.sql.filter": "Filter",
   "ui.sql.group": "Group and count",
   "ui.sql.havingOp": "Filter groups (HAVING)",

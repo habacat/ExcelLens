@@ -194,10 +194,11 @@ export class AsyncJobs<
       task.id = started.jobId;
       if (!this.current(task)) throw makeAbortError(this.label);
       for (let tick = 0; this.maxPolls === 0 || tick < this.maxPolls; tick++) {
-        await this.sleep(tick < 12 ? 240 : 420);
+        const waitsOnServer = this.endpoint === '/api/analysis/query';
+        if (!waitsOnServer) await this.sleep(tick < 12 ? 240 : 420);
         if (!this.current(task)) throw makeAbortError(this.label);
         const status = await this.api(
-          `${this.endpoint}/status?id=${encodeURIComponent(task.id)}`,
+          `${this.endpoint}/status?id=${encodeURIComponent(task.id)}${waitsOnServer ? '&wait=1' : ''}`,
           { signal: task.controller.signal },
           this.decodeStatus,
         );

@@ -389,6 +389,9 @@ func (a *App) handleAnalysisQueryStatus(w http.ResponseWriter, r *http.Request) 
 		writeMessage(w, 404, "service.analysisQueryJob.analysisTaskDoesNotExist")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	response := map[string]any{"status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "progress": job.Progress, "total": job.Total, "error": job.Error}
 	if job.Status == "done" {

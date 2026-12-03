@@ -242,14 +242,16 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 					Columns:        columns,
 				}
 				slotValues := make([]analysis.Value, len(neededFields))
+				memo := make([]analysisCellMemo, len(neededFields))
 				err = wb.VisitRowRangeWithOptionsContext(shardCtx, idx, start, end, opts, func(row workbook.RowData) error {
 					clear(slotValues)
-					for _, cell := range row.Cells {
+					for i := range row.Cells {
+						cell := &row.Cells[i]
 						slot := lookupAnalysisSlot(cell.Col, &colToSlot, colToSlotHigh)
 						if slot < 0 {
 							continue
 						}
-						slotValues[slot] = makeAnalysisValue(textAmounts, textClustering, cell)
+						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering)
 					}
 					return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
 				})

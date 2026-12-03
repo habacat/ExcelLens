@@ -5196,7 +5196,7 @@
   "ui.sql.examples": "Примеры",
   "ui.sql.explain": "Показать план базы данных",
   "ui.sql.export": "Экспорт в XLSX",
-  "ui.sql.exportDone": "Экспортировано в XLSX",
+  "ui.sql.exportDone": "Скачивание XLSX начато",
   "ui.sql.filter": "Отбор",
   "ui.sql.group": "Группировка",
   "ui.sql.havingOp": "Фильтрация групп (HAVING)",

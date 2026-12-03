@@ -98,6 +98,8 @@ func TestFrozenSQLReplaysPagesAndExportsWithoutRequery(t *testing.T) {
 }
 
 func TestSQLXLSXWideLongTextAndAtomicFailure(t *testing.T) {
+	isolateTestStorage(t)
+	a := &App{}
 	names := make([]string, 128)
 	raw := make([]string, 128)
 	pointers := make([]*string, 128)
@@ -109,7 +111,7 @@ func TestSQLXLSXWideLongTextAndAtomicFailure(t *testing.T) {
 	raw[0] = strings.Repeat("a", 5000)
 	run := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		serveSQLXLSX(w, httptest.NewRequest("POST", "/api/sheet/sql", nil), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		a.serveSQLXLSX(w, httptest.NewRequest("POST", "/api/sheet/sql", nil), "xlsx", func(begin func([]string) error, emit func(sqlResultRow) error) error {
 			if e := begin(names); e != nil {
 				return e
 			}
@@ -127,5 +129,52 @@ func TestSQLXLSXWideLongTextAndAtomicFailure(t *testing.T) {
 		if w.Code != 400 || w.Header().Get("Content-Disposition") != "" || strings.HasPrefix(w.Body.String(), "PK") {
 			t.Fatal("partial download", w.Code)
 		}
+	}
+}
+
+func TestFrozenSQLVariablePageBudget(t *testing.T) {
+	isolateTestStorage(t)
+	c := &sqlCapture{}
+	defer c.dispose()
+	small, large := strings.Repeat("a", 10<<10), strings.Repeat("b", 60<<10)
+	err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"id", "payload"}); err != nil {
+			return err
+		}
+		for i := range 200 {
+			id := strconv.Itoa(i)
+			v := small
+			if i >= 100 {
+				v = large
+			}
+			if err := emit(sqlResultRow{Values: []*string{&id, &v}, Kinds: "nt"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for page, want := range []int{100, 68, 32, 0} {
+		result, err := c.page(t.Context(), page)
+		if err != nil || len(result.Rows) != want || result.More != (page < 2) {
+			t.Fatalf("page %d: rows=%d more=%t error=%v", page, len(result.Rows), result.More, err)
+		}
+		bytes := 0
+		for _, r := range result.Rows {
+			bytes += sqlRowBytes(r)
+			if *r.Values[0] != strconv.Itoa(n) {
+				t.Fatal("skipped or duplicated row", n)
+			}
+			n++
+		}
+		if bytes > sqlResultBytes {
+			t.Fatalf("page %d bytes %d", page, bytes)
+		}
+	}
+	if n != 200 {
+		t.Fatalf("read %d rows", n)
 	}
 }

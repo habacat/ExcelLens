@@ -38,6 +38,7 @@ func (a *App) registerWorkbookRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/archive/list", a.handleArchiveList)
 	mux.HandleFunc("/api/archive/open", a.handleArchiveOpen)
 	mux.HandleFunc("/api/archive/job", a.handleArchiveJob)
+	mux.HandleFunc(sqlDownloadPath, a.handleSQLDownload)
 	mux.HandleFunc("/api/sheets", a.handleSheets)
 	mux.HandleFunc("/api/styles", a.handleStyles)
 	mux.HandleFunc("/api/images", a.handleImages)

@@ -5088,7 +5088,7 @@
   "ui.sql.examples": "範例",
   "ui.sql.explain": "檢視資料庫執行計畫",
   "ui.sql.export": "匯出 XLSX",
-  "ui.sql.exportDone": "已匯出 XLSX",
+  "ui.sql.exportDone": "已開始下載 XLSX",
   "ui.sql.filter": "篩選",
   "ui.sql.group": "群組統計",
   "ui.sql.havingOp": "分組後篩選",

@@ -333,6 +333,9 @@ func (a *App) handleFilterStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusNotFound, "service.filterHttp.filteringTaskDoesNotExist")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	out := map[string]any{"id": job.ID, "sheet": job.Sheet, "status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "progress": job.Progress, "scanned": job.Scanned, "durationMs": time.Since(job.Started).Milliseconds(), "total": job.Total, "error": job.Error, "filterId": job.ResultID}
 	out["taskId"] = job.TaskID

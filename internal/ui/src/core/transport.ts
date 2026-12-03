@@ -121,6 +121,7 @@ export function createTransport(deps: TransportDependencies = {}): TransportServ
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/open');
         xhr.setRequestHeader('X-ExcelLens-Token', token);
+        xhr.setRequestHeader('X-ExcelLens-Prewarm', '1');
         xhr.setRequestHeader(languageHeader, interfaceLocale());
         deps.session?.apply(new Headers()).forEach((value, name) => xhr.setRequestHeader(name, value));
         xhr.upload.onprogress = (event: ProgressEvent): void => {

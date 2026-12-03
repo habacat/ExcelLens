@@ -2068,11 +2068,9 @@ export class SheetController {
     const activity = initialActivity ?? beginActivity(localize('ui.common.filteringDataProgress'), { slot: 'filterActivity' });
     S.filterActivity = activity;
     try {
-      const wait = this.d.delay ?? delay;
       while (S.filterJob === jobID) {
-        await wait(350);
         const data = await api(
-          `/api/filter/status?id=${encodeURIComponent(jobID)}`,
+          `/api/filter/status?id=${encodeURIComponent(jobID)}&wait=1`,
           undefined,
           decodeFilterStatusResponse,
         );

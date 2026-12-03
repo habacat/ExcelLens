@@ -102,19 +102,19 @@ async function main() {
       'SELECT id FROM Ledger WHERE _row >= 203 UNION ALL SELECT branch FROM Labels ORDER BY id',
     );
     assert.equal(await p.evaluate('sqlResults.querySelectorAll("tbody tr").length'), 7);
+    const downloads = path.join(dir, 'downloads');
+    fs.mkdirSync(downloads);
+    await p.call('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
     await p.run(() => {
-      window.sqlWorkbookDownload = null;
-      const create = URL.createObjectURL.bind(URL);
-      URL.createObjectURL = (blob) => {
-        window.sqlWorkbookDownload = blob;
-        return create(blob);
-      };
+      Response.prototype.blob = () => { throw new Error('Unexpected Blob download'); };
     });
     await p.click('#sqlExport');
-    await p.wait('window.sqlWorkbookDownload instanceof Blob && !sqlExport.disabled');
-    const bytes = await p.evaluate(
-      'window.sqlWorkbookDownload.arrayBuffer().then(b=>Array.from(new Uint8Array(b)))',
-    );
+    const target = path.join(downloads, 'ExcelLens-SQL.xlsx');
+    const deadline = Date.now() + 30000;
+    while (!fs.existsSync(target) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const bytes = fs.readFileSync(target);
     const inspect = [
       'import io,json,sys,zipfile,xml.etree.ElementTree as ET',
       'with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:',
@@ -135,8 +135,7 @@ async function main() {
     try {
       if (h) await h.close();
     } finally {
-      fs.unlinkSync(file);
-      fs.rmdirSync(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 }

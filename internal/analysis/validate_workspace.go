@@ -11,16 +11,13 @@ func ValidateWorkspace(w Workspace) error {
 	if len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return fmt.Errorf("工作区格式或对象数量无效")
 	}
+	if err := verifySQLLineages(w.Sheets); err != nil {
+		return err
+	}
 	ids := make(map[string]bool, len(w.Sheets)+len(w.Reports))
 	for _, s := range w.Sheets {
 		if s.ID == "" || ids["sheet:"+s.ID] || !NameValid(s.Name) || len(s.Columns) < 1 || len(s.Columns) > MaxSheetCols || len(s.Rows) > MaxSheetRows || s.Revision < 0 {
 			return fmt.Errorf("备份编辑表名称、版本或尺寸无效")
-		}
-		if s.Lineage != nil {
-			digest, err := s.SQLResultDigest()
-			if err != nil || digest != s.Lineage.ResultSHA256 {
-				return fmt.Errorf("SQL result content differs from its recorded SHA-256")
-			}
 		}
 		ids["sheet:"+s.ID] = true
 		for _, c := range s.Columns {
@@ -128,6 +125,20 @@ func validateWorkspaceScopes(w Workspace) error {
 			if err := validateSourceScope(report.Query); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func verifySQLLineages(sheets []Sheet) error {
+	for i := range sheets {
+		s := &sheets[i]
+		if s.Lineage == nil {
+			continue
+		}
+		digest, err := s.SQLResultDigest()
+		if err != nil || digest != s.Lineage.ResultSHA256 {
+			return fmt.Errorf("SQL result content differs from its recorded SHA-256")
 		}
 	}
 	return nil

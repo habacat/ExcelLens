@@ -1,12 +1,15 @@
 package analysis
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -80,22 +83,15 @@ func WorkspacePath(root, fingerprint string) string {
 }
 func LoadWorkspace(path string) (Workspace, error) {
 	w := EmptyWorkspace()
-	info, err := os.Stat(path)
+	data, err := readWorkspaceFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// If a process terminated between the Windows swap steps, the
 		// previous durable checkpoint is still available.
-		if _, e := os.Stat(path + ".bak"); e == nil {
-			return LoadWorkspace(path + ".bak")
+		data, err = readWorkspaceFile(path + ".bak")
+		if errors.Is(err, os.ErrNotExist) {
+			return w, nil
 		}
-		return w, nil
 	}
-	if err != nil {
-		return w, err
-	}
-	if info.Size() > MaxWorkspaceBytes {
-		return w, fmt.Errorf("分析工作区文件超过安全上限")
-	}
-	data, err := os.ReadFile(path)
 	if err != nil {
 		return w, err
 	}
@@ -108,6 +104,9 @@ func LoadWorkspace(path string) (Workspace, error) {
 	if len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return EmptyWorkspace(), errors.New("分析工作区对象数量超限")
 	}
+	if err := verifyLoadedSQL(w.Sheets, data); err != nil {
+		return EmptyWorkspace(), err
+	}
 	if w.Sheets == nil {
 		w.Sheets = []Sheet{}
 	}
@@ -116,6 +115,74 @@ func LoadWorkspace(path string) (Workspace, error) {
 	}
 	return w, nil
 }
+
+// Close the handle before decoding or hashing a potentially large workspace,
+// so a concurrent atomic replacement does not have to wait for validation.
+func readWorkspaceFile(path string) (data []byte, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil && err == nil {
+			data, err = nil, closeErr
+		}
+	}()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > MaxWorkspaceBytes {
+		return nil, errors.New("分析工作区文件超过安全上限")
+	}
+	data = make([]byte, int(info.Size()))
+	if _, err = io.ReadFull(file, data); err != nil {
+		return nil, err
+	}
+	var extra [1]byte
+	if n, e := file.Read(extra[:]); n != 0 || e != io.EOF {
+		if e != nil && e != io.EOF {
+			return nil, e
+		}
+		return nil, errors.New("分析工作区读取期间发生变化，请重新打开")
+	}
+	return data, nil
+}
+
+// Cache only successful verification of these exact input bytes, never
+// path metadata or mutable workspace objects. A slot collision causes a recheck.
+var verifiedWorkspaces struct {
+	sync.Mutex
+	slots [64]struct {
+		valid bool
+		sum   [sha256.Size]byte
+	}
+}
+
+func verifyLoadedSQL(sheets []Sheet, data []byte) error {
+	for i := range sheets {
+		if sheets[i].Lineage == nil {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		verifiedWorkspaces.Lock()
+		slot := &verifiedWorkspaces.slots[int(sum[0])%len(verifiedWorkspaces.slots)]
+		found := slot.valid && slot.sum == sum
+		verifiedWorkspaces.Unlock()
+		if found {
+			return nil
+		}
+		if err := verifySQLLineages(sheets); err != nil {
+			return err
+		}
+		verifiedWorkspaces.Lock()
+		slot.sum, slot.valid = sum, true
+		verifiedWorkspaces.Unlock()
+		break
+	}
+	return nil
+}
+
 func SaveWorkspace(path string, w Workspace) error {
 	if w.Version < 1 || w.Version > maxWorkspaceVersion || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return errors.New("分析工作区内容无效")
@@ -194,6 +261,9 @@ func SaveWorkspace(path string, w Workspace) error {
 				}
 			}
 		}
+	}
+	if err := verifySQLLineages(w.Sheets); err != nil {
+		return err
 	}
 	data, err := json.Marshal(w)
 	if err != nil {

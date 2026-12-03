@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -141,6 +142,11 @@ func workbookDisplayName(wb *workbook.Workbook) string {
 	return filepath.Base(wb.Path)
 }
 
+type bufferedUploadBody struct {
+	io.Reader
+	io.Closer
+}
+
 func (a *App) handleOpen(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
@@ -148,48 +154,35 @@ func (a *App) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	const maxFileSize = formats.MaxUploadBytes
 	r.Body = http.MaxBytesReader(w, r.Body, maxFileSize+(64<<20))
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeMessage(w, http.StatusBadRequest, "service.handlers.fileReadingFailed", i18n.Args{"detail": err})
-		return
+	// multipart uses a 4 KiB lookahead. Coalesce socket reads independently of
+	// its record boundaries, especially on Windows loopback.
+	if r.ContentLength < 0 || r.ContentLength > 32<<10 {
+		r.Body = bufferedUploadBody{Reader: bufio.NewReaderSize(r.Body, 256<<10), Closer: r.Body}
 	}
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+	var releaseUpload func()
+	upload, err := receiveWorkbookUpload(r, func(ext string) (*os.File, error) {
+		a.cacheMu.RLock()
+		defer a.cacheMu.RUnlock()
+		file, err := newUploadFile(ext)
+		if err == nil {
+			releaseUpload = a.pinUploadPath(file.Name())
+		}
+		return file, err
+	})
+	if releaseUpload != nil {
+		defer releaseUpload()
 	}
-	f, h, err := r.FormFile("file")
 	if err != nil {
-		writeMessage(w, http.StatusBadRequest, "service.handlers.selectExcelCsvTxtOr")
+		writeMessage(w, upload.status, upload.message, i18n.Args{"detail": err})
 		return
 	}
-	defer f.Close()
-	if h.Size <= 0 {
-		writeMessage(w, http.StatusBadRequest, "service.handlers.fileEmpty")
+	tmpPath := upload.path
+	if upload.reconcile {
+		a.handleReconcileUploaded(w, upload)
 		return
 	}
-	if h.Size > maxFileSize {
-		writeMessage(w, http.StatusRequestEntityTooLarge, "service.handlers.fileExceedsTibUploadLimit")
-		return
-	}
-	ext := strings.ToLower(filepath.Ext(h.Filename))
-	if !workbook.SupportedExtensions(ext) {
-		writeMessage(w, http.StatusBadRequest, "service.handlers.selectSupportedDataFileOr")
-		return
-	}
-	a.cacheMu.RLock()
-	tmpPath, err := persistUploadedFile(f, ext, h.Size)
-	if err != nil {
-		a.cacheMu.RUnlock()
-		writeMessage(w, http.StatusInternalServerError, "service.handlers.failedSaveLocalTemporaryFiles", i18n.Args{"detail": err})
-		return
-	}
-	releaseUpload := a.pinUploadPath(tmpPath)
-	a.cacheMu.RUnlock()
-	defer releaseUpload()
-	if r.FormValue("reconcileSource") == "1" {
-		a.handleReconcileUploaded(w, r, tmpPath, filepath.Base(h.Filename))
-		return
-	}
-	if archives.IsPath(h.Filename) {
-		if err := a.openArchive(r.Context(), tmpPath, filepath.Base(h.Filename), 0); err != nil {
+	if archives.IsPath(upload.name) {
+		if err := a.openArchive(r.Context(), tmpPath, upload.name, 0); err != nil {
 			_ = os.Remove(tmpPath)
 			writeMessage(w, 400, "service.handlers.unableReadCompressedFiles", i18n.Args{"detail": err})
 			return
@@ -205,59 +198,13 @@ func (a *App) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseBook()
-	wb.SetDisplayName(filepath.Base(h.Filename))
+	wb.SetDisplayName(upload.name)
 	a.replaceWorkbook(wb)
+	if r.Header.Get("X-ExcelLens-Prewarm") == "1" {
+		a.prewarmActiveSheetIndex(r.Context())
+	}
 	a.recordRecent(wb)
-	writeJSON(w, openedWorkbook(wb, filepath.Base(h.Filename), h.Size))
-}
-
-func persistUploadedFile(src interface {
-	Read([]byte) (int, error)
-	Close() error
-}, ext string, expected int64) (string, error) {
-	if diskFile, ok := src.(*os.File); ok {
-		sourcePath := diskFile.Name()
-		_ = diskFile.Close()
-		if err := os.MkdirAll(workbook.UploadRoot(), 0700); err != nil {
-			return "", err
-		}
-		targetPath := filepath.Join(workbook.UploadRoot(), "ExcelLens-upload-"+randomID()+ext)
-		if err := os.Rename(sourcePath, targetPath); err == nil {
-			return targetPath, nil
-		}
-		reopened, err := os.Open(sourcePath)
-		if err != nil {
-			return "", err
-		}
-		src = reopened
-	}
-	defer src.Close()
-	if err := os.MkdirAll(workbook.UploadRoot(), 0700); err != nil {
-		return "", err
-	}
-	tmp, err := os.CreateTemp(workbook.UploadRoot(), "ExcelLens-upload-*"+ext)
-	if err != nil {
-		return "", err
-	}
-	tmpPath := tmp.Name()
-	buffer := make([]byte, 1<<20)
-	copied, copyErr := io.CopyBuffer(tmp, src, buffer)
-	syncErr := tmp.Sync()
-	closeErr := tmp.Close()
-	if copyErr != nil || syncErr != nil || closeErr != nil || copied != expected {
-		_ = os.Remove(tmpPath)
-		switch {
-		case copyErr != nil:
-			return "", copyErr
-		case syncErr != nil:
-			return "", syncErr
-		case closeErr != nil:
-			return "", closeErr
-		default:
-			return "", i18n.Error("service.handlers.fileCopyLengthInconsistentExpected", i18n.Args{"expected": expected, "copied": copied})
-		}
-	}
-	return tmpPath, nil
+	writeJSON(w, openedWorkbook(wb, upload.name, upload.size))
 }
 
 func (a *App) handleCache(w http.ResponseWriter, r *http.Request) {

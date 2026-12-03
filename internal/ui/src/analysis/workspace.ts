@@ -1290,9 +1290,8 @@ export class AnalysisWorkspace {
       if (data.ready) return;
       const deadline = Date.now() + 120000;
       while (Date.now() < deadline && current()) {
-        await sleep(350);
         const s = await this.api(
-          `/api/index/status?id=${encodeURIComponent(data.jobId)}`,
+          `/api/index/status?id=${encodeURIComponent(data.jobId)}&wait=1`,
           undefined,
           decodeIndexStatusResponse,
         );

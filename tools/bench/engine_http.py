@@ -3,6 +3,7 @@
 import argparse
 from decimal import Decimal
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,9 @@ import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, ProxyHandler, Request
+from zipfile import ZipFile
+
+from fixtures import NS, PKG, REL, TYPES, member
 
 
 def ledger(rows):
@@ -23,6 +27,35 @@ def ledger(rows):
         record = f'{i:08},Group{i % 4},Batch{i // 4 % 2},9007199254740993.125,"{memo}"\r\n'
         data.extend(record.encode())
     return bytes(data)
+
+
+def xlsx_ledger(rows):
+    """The same ledger, with native number cells and leading-zero text IDs."""
+    def text_cell(col, row, value):
+        return f'<c r="{col}{row}" t="inlineStr"><is><t>{value}</t></is></c>'
+
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        parts = {
+            "[Content_Types].xml": f'<Types xmlns="{TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+            "_rels/.rels": f'<Relationships xmlns="{PKG}"><Relationship Id="book" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+            "xl/workbook.xml": f'<workbook xmlns="{NS}" xmlns:r="{REL}"><sheets><sheet name="Ledger" sheetId="1" r:id="s1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{PKG}"><Relationship Id="s1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        }
+        for name, xml in parts.items():
+            archive.writestr(member(name), xml.encode())
+        with archive.open(member("xl/worksheets/sheet1.xml"), "w") as sheet:
+            headers = "".join(text_cell(col, 1, title) for col, title in zip("ABCDE", ("id", "group", "batch", "amount", "memo")))
+            sheet.write(f'<worksheet xmlns="{NS}"><dimension ref="A1:E{rows+1}"/><sheetData><row r="1">{headers}</row>'.encode())
+            for i in range(rows):
+                r = i + 2
+                memo = "审计" if i == rows - 1 else '费用报销,Ledger "entry"'
+                cells = (text_cell("A", r, f"{i:08}") + text_cell("B", r, f"Group{i % 4}") +
+                         text_cell("C", r, f"Batch{i // 4 % 2}") + f'<c r="D{r}"><v>9007199254740993.125</v></c>' +
+                         text_cell("E", r, memo))
+                sheet.write(f'<row r="{r}">{cells}</row>'.encode())
+            sheet.write(b'</sheetData></worksheet>')
+    return output.getvalue()
 
 
 def check_aggregates(job, sheet, rows):
@@ -52,7 +85,7 @@ def check_aggregates(job, sheet, rows):
             check(bucket, rows // 8)
 
 
-def measure(probe, source, rows, root, aggregate=False):
+def measure(probe, source, rows, root, aggregate=False, source_format="csv"):
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with subprocess.Popen([str(probe), "-duration", "4m", "-storage", root], stdout=subprocess.PIPE,
                           creationflags=hidden, env=dict(os.environ, GOMAXPROCS="4")) as child:
@@ -68,6 +101,8 @@ def measure(probe, source, rows, root, aggregate=False):
                 if isinstance(data, dict):
                     data = json.dumps(data).encode()
                 headers = {"X-ExcelLens-Token": token, "Content-Type": content_type}
+                if route == "/api/open":
+                    headers["X-ExcelLens-Prewarm"] = "1"
                 with http.open(Request(base + route, data=data, headers=headers), timeout=120) as response:
                     return json.load(response)
 
@@ -87,7 +122,7 @@ def measure(probe, source, rows, root, aggregate=False):
                 raise TimeoutError(kind)
 
             boundary = "excellens-ledger-benchmark"
-            upload = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="ledger.csv"\r\n\r\n'.encode()
+            upload = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="ledger.{source_format}"\r\n\r\n'.encode()
                       + source + f'\r\n--{boundary}--\r\n'.encode())
             start = time.perf_counter()
             book = api("/api/open", upload, "multipart/form-data; boundary=" + boundary)
@@ -137,14 +172,17 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--rows", type=int, default=100000)
     parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--format", choices=("csv", "xlsx"), default="csv")
     parser.add_argument("--aggregate", action="store_true", help="also check six exact measures across all ledger groups and totals")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.rows < 8 or args.rows % 8 or args.pairs < 1:
         parser.error("use a positive multiple of eight rows and at least one pair")
-    source = ledger(args.rows)
+    if args.format == "xlsx" and args.rows >= 1048576:
+        parser.error("XLSX data and header must fit on one sheet")
+    source = xlsx_ledger(args.rows) if args.format == "xlsx" else ledger(args.rows)
     probes = {"before": args.before.resolve(), "after": args.after.resolve()}
-    report = {"rows": args.rows, "sourceBytes": len(source), "sourceSHA256": hashlib.sha256(source).hexdigest(),
+    report = {"format": args.format, "rows": args.rows, "sourceBytes": len(source), "sourceSHA256": hashlib.sha256(source).hexdigest(),
               "probeSHA256": {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in probes.items()},
               "GOMAXPROCS": 4, "pollMs": 5, "pairs": []}
     if args.aggregate:
@@ -154,7 +192,7 @@ def main():
         pair = {"order": order}
         for key in order:
             with tempfile.TemporaryDirectory(prefix="excellens-ui-qa-") as root:
-                pair[key] = measure(probes[key], source, args.rows, root, args.aggregate)
+                pair[key] = measure(probes[key], source, args.rows, root, args.aggregate, args.format)
         report["pairs"].append(pair)
     summary = {}
     for metric in report["pairs"][0]["before"]:

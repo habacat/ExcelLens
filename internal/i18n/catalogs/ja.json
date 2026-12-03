@@ -5088,7 +5088,7 @@
   "ui.sql.examples": "例",
   "ui.sql.explain": "データベースの実行計画を表示",
   "ui.sql.export": "XLSX に出力",
-  "ui.sql.exportDone": "XLSX をエクスポートしました",
+  "ui.sql.exportDone": "XLSX のダウンロードを開始しました",
   "ui.sql.filter": "絞り込み",
   "ui.sql.group": "グループ集計",
   "ui.sql.havingOp": "グループ後フィルタ (HAVING)",

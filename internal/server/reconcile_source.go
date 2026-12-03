@@ -97,30 +97,30 @@ func (a *App) handleReconcileSources(w http.ResponseWriter, r *http.Request) {
 
 // The normal upload handler owns the single extension/size/persistence path.
 // A sidecar upload attaches a source, without replacing the current workbook.
-func (a *App) handleReconcileUploaded(w http.ResponseWriter, r *http.Request, path, name string) {
+func (a *App) handleReconcileUploaded(w http.ResponseWriter, upload workbookUpload) {
 	accepted := false
 	defer func() {
 		if !accepted {
-			_ = os.Remove(path)
+			_ = os.Remove(upload.path)
 		}
 	}()
-	if archives.IsPath(name) {
+	if archives.IsPath(upload.name) {
 		writeMessage(w, 400, "service.reconcileSource.compressedPackagesOpenRequiredMembers")
 		return
 	}
 	a.cacheMu.RLock()
 	defer a.cacheMu.RUnlock()
 	primary := a.currentWorkbook()
-	if primary == nil || primary.Fingerprint != r.FormValue("workbookKey") || sourceBookID(primary) != r.FormValue("primaryBook") {
+	if primary == nil || primary.Fingerprint != upload.workbookKey || sourceBookID(primary) != upload.primaryBook {
 		writeMessage(w, 409, "service.reconcileSource.currentWorkbookSwitchedReAdd")
 		return
 	}
-	book, err := workbook.OpenWorkbook(path)
+	book, err := workbook.OpenWorkbook(upload.path)
 	if err != nil {
 		writeMessage(w, 400, "service.reconcileSource.unableOpenVerificationSource", i18n.Args{"detail": err})
 		return
 	}
-	book.SetDisplayName(name)
+	book.SetDisplayName(upload.name)
 	id := sourceBookID(book)
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -136,7 +136,7 @@ func (a *App) handleReconcileUploaded(w http.ResponseWriter, r *http.Request, pa
 	}
 	a.reconcileBooks[id] = &reconcileAttachment{book: book, release: a.pinWorkbooks(book)}
 	accepted = true
-	writeJSON(w, map[string]any{"book": id, "name": name, "sheets": book.Sheets})
+	writeJSON(w, map[string]any{"book": id, "name": upload.name, "sheets": book.Sheets})
 }
 
 func (a *App) handleReconcileRemoveSource(w http.ResponseWriter, r *http.Request) {

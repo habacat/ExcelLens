@@ -278,6 +278,54 @@ test('SQL page sorting preserves source types and exact order across permutation
   assert.ok(compareSQLCellValues('#REF!', 'FFFF', 'asc', 'e', 'x') < 0);
 });
 
+test('seeded SQL page orders agree with independent type ranks and exact cross products', () => {
+  interface Sample {
+    kind: string;
+    raw: string | null;
+    rank: number;
+    n: bigint;
+    d: bigint;
+    text: string;
+  }
+  const examples: Sample[] = [];
+  let seed = 271828;
+  const pick = (n: number): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  for (let i = 0; i < 180; i++) {
+    const x = BigInt(pick(2_000_000)) - 1_000_000n;
+    const power = pick(48);
+    const den = BigInt(1 + pick(23));
+    const kind = i % 8;
+    if (kind < 3) {
+      const raw = kind === 0 ? String(x) + 'e' + String(power) : kind === 1 ? String(x) + '/' + String(den) : '(' + String(x < 0n ? -x : x) + ')';
+      const n = kind === 0 ? x * 10n ** BigInt(power) : kind === 1 ? x : x < 0n ? x : -x;
+      examples.push({ kind: kind === 2 ? 'a' : 'n', raw, rank: 0, n, d: kind === 1 ? den : 1n, text: '' });
+    } else {
+      const types = ['b', 'd', 't', 'e', 'x'] as const;
+      const k = types[kind - 3] ?? 't';
+      const text = k === 'b' ? String(pick(2)) : String(pick(250)).padStart(4, '0');
+      examples.push({ kind: k, raw: text, rank: kind - 2, n: 0n, d: 1n, text });
+    }
+  }
+  examples.push({ kind: '0', raw: null, rank: 6, n: 0n, d: 1n, text: '' });
+  const reference = (a: Sample, b: Sample): number => {
+    if (a.rank !== b.rank) return Math.sign(a.rank - b.rank);
+    if (a.rank !== 0) return a.text < b.text ? -1 : a.text > b.text ? 1 : 0;
+    const diff = a.n * b.d - b.n * a.d;
+    return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+  };
+  for (const direction of ['asc', 'desc'] as const) {
+    const sign = direction === 'asc' ? 1 : -1;
+    const actual = (a: Sample, b: Sample): number => compareSQLCellValues(a.raw, b.raw, direction, a.kind, b.kind);
+    for (const a of examples) for (const b of examples) {
+      assert.equal(Math.sign(actual(a, b)) || 0, (sign * reference(a, b)) || 0);
+    }
+    assert.deepEqual([...examples].sort(actual), [...examples].sort((a, b) => sign * reference(a, b)));
+  }
+});
+
 test('computeColumnWidths and formatTSV size columns properly and sanitize tabs/newlines', () => {
   const rows: readonly SQLRow[] = [
     { number: 2, values: ['A', '001', '9007199254740993.125', null] },

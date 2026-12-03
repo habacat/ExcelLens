@@ -33,7 +33,7 @@ function setupSearchPanel() {
     state,
     api: makeNoopApi(),
     toast: () => undefined,
-    delay: async () => undefined,
+
     copyText: () => true,
     navigateToCell: async (sheet, ref) => {
       navigated.push(`${sheet}!${ref}`);
@@ -151,7 +151,7 @@ test('search advanced field chips refresh when switching workbooks that share th
       state,
       api,
       toast: () => undefined,
-      delay: async () => undefined,
+
       copyText: () => true,
       navigateToCell: async () => undefined,
       runSearch: () => undefined,

@@ -26,6 +26,7 @@ const (
 	DatabaseCatalogueEntries        = 5000
 	DatabaseSelectedTables          = 32
 	DatabaseQueryCaptureBytes int64 = 256 << 20
+	SQLPendingDownloads             = 8
 	DatabaseQueryCaptures           = 8
 	DatabaseSnapshotBytes     int64 = 8 << 30
 	DatabaseCellBytes               = 8 << 20

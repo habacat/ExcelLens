@@ -5088,7 +5088,7 @@
   "ui.sql.examples": "예제",
   "ui.sql.explain": "데이터베이스 실행 계획 보기",
   "ui.sql.export": "XLSX 내보내기",
-  "ui.sql.exportDone": "XLSX로 내보냈습니다",
+  "ui.sql.exportDone": "XLSX 다운로드 시작",
   "ui.sql.filter": "필터",
   "ui.sql.group": "그룹 집계",
   "ui.sql.havingOp": "그룹 후 필터 (HAVING)",

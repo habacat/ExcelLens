@@ -33,7 +33,8 @@ type App struct {
 	workAdmission
 	queryController
 	workbookSession
-	liveResults sqlCaptureStore
+	liveResults  sqlCaptureStore
+	sqlDownloads sqlDownloadStore
 	databaseImportController
 	archiveController
 	sourcePinController
@@ -252,6 +253,7 @@ func (a *App) Close() {
 	defer a.cacheResetMu.Unlock()
 	a.closeDatabaseImport()
 	a.liveResults.close()
+	a.sqlDownloads.close()
 	a.closeBrowserSessions()
 	a.replaceWorkbook(nil)
 }
@@ -311,7 +313,7 @@ func tokensEqual(candidate, expected string) bool {
 }
 
 func isTicketDownloadRoute(path string) bool {
-	return path == "/api/search/export" || path == "/api/export/download" || path == "/api/image/content" || path == "/api/edits/download"
+	return path == sqlDownloadPath || path == "/api/search/export" || path == "/api/export/download" || path == "/api/image/content" || path == "/api/edits/download"
 }
 
 func (a *App) securityHeaders(next http.Handler) http.Handler {

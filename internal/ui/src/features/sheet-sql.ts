@@ -19,6 +19,7 @@ import {
 import { errorMessage } from '../core/display-format.ts';
 import { interfaceLocale, t } from '../core/i18n.ts';
 import {
+  decodeSQLDownloadResponse,
   decodeSheetSQLResponse,
   decodeSQLSchemaResponse,
   decodeSQLViewsResponse,
@@ -53,6 +54,11 @@ import {
   type SQLRow,
   type SQLSelectedCell,
 } from './sql-result-grid.ts';
+
+/** @httpResponse SQLDownloadResponse */
+export interface SQLDownloadResponse {
+  readonly downloadUrl: string;
+}
 
 /** @httpResponse SheetSQLResponse */
 export interface SheetSQLResponse {
@@ -1752,21 +1758,19 @@ export class SQLPanel {
         }),
         sql: sqlText,
         header: tab.lastRanHeader || this.headerInput.valueAsNumber,
-        output: action === 'xlsx' ? 'xlsx' : 'analysis',
+        output: action === 'xlsx' ? 'xlsx-download' : 'analysis',
         name: requireInput('sqlResultName').value.trim(),
       }),
     };
     const url = this.live ? '/api/database/query' : '/api/sheet/sql';
     try {
       if (action === 'xlsx') {
-        const blob = await this.opts.api(url, options, 'blob');
+        const result = await this.opts.api(url, options, decodeSQLDownloadResponse);
         if (this.active !== controller || !this.current(local ?? null)) return;
-        const objectURL = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        a.href = objectURL;
+        a.href = result.downloadUrl;
         a.download = 'ExcelLens-SQL.xlsx';
         a.click();
-        setTimeout(() => URL.revokeObjectURL(objectURL), 1000);
         this.setStatus(t('ui.sql.exportDone'), 'ok');
         this.pushMessage('ok', t('ui.sql.exportDone'));
       } else {

@@ -149,7 +149,7 @@ func (a *App) createIndexJobLocked(meta workbook.SheetMeta) *IndexJob {
 }
 
 // prewarmActiveSheetIndex kicks off indexing for the workbook's active sheet
-// immediately after launch OpenPath succeeds, reusing the standard index job
+// immediately after a native or uploaded workbook opens, reusing the standard index job
 // registry so the first POST /api/index/start attaches seamlessly.
 func (a *App) prewarmActiveSheetIndex(ctx context.Context) {
 	if ctx.Err() != nil {
@@ -235,6 +235,29 @@ func (a *App) runIndex(wb *workbook.Workbook, meta workbook.SheetMeta, job *Inde
 	job.Stage = "stage.task.indexComplete"
 }
 
+// Opt-in status requests wake as soon as work completes, or periodically
+// return progress for a long-running task.
+func waitJobStatus(r *http.Request, done <-chan struct{}) bool {
+	if done == nil || r.URL.Query().Get("wait") != "1" {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
 func (a *App) handleIndexStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w)
@@ -248,21 +271,8 @@ func (a *App) handleIndexStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusNotFound, "service.sheetHttp.indexTaskDoesNotExist")
 		return
 	}
-	if r.URL.Query().Get("wait") == "1" && job.done != nil {
-		job.mu.RLock()
-		active := job.Status == "queued" || job.Status == "running"
-		job.mu.RUnlock()
-		if active {
-			timer := time.NewTimer(200 * time.Millisecond)
-			select {
-			case <-job.done:
-				timer.Stop()
-			case <-r.Context().Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-		}
+	if !waitJobStatus(r, job.done) {
+		return
 	}
 	job.mu.RLock()
 	out := map[string]any{

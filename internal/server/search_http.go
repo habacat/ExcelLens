@@ -268,6 +268,9 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusNotFound, "service.searchHttp.taskDoesNotExistOr")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	data := map[string]any{
 		"id": job.ID, "sheet": job.Sheet, "query": job.Query, "mode": job.Mode, "scope": job.Scope,

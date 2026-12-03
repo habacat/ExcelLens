@@ -542,8 +542,8 @@ func detectTextLayout(sample, format string) (rune, *fixedColumns) {
 	if format == "tsv" {
 		return '\t', nil
 	}
-	lines := strings.Split(strings.ReplaceAll(sample, "\r\n", "\n"), "\n")
 	if format == "txt" {
+		lines := strings.SplitN(strings.ReplaceAll(sample, "\r\n", "\n"), "\n", 16)
 		for i := 1; i < len(lines) && i < 15; i++ {
 			rule := parseOracleRule(strings.TrimRight(lines[i], "\r"))
 			if rule == nil {
@@ -561,6 +561,9 @@ func detectTextLayout(sample, format string) (rune, *fixedColumns) {
 	best := rune(0)
 	bestScore := -1e9
 	for _, d := range []rune{'\t', '|', ',', ';', '@'} {
+		if strings.IndexByte(sample, byte(d)) < 0 {
+			continue
+		} // An absent delimiter cannot create a multi-field record.
 		reader := csv.NewReader(strings.NewReader(sample))
 		reader.Comma = d
 		reader.FieldsPerRecord = -1

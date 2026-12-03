@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-
 	"iter"
 	"sort"
 	"strconv"
@@ -31,6 +30,24 @@ func makeAnalysisValue(textAmounts, textClustering bool, cell workbook.CellData)
 	}
 	if numeric {
 		v.SetExact(ex)
+	}
+	return v
+}
+
+// A column often repeats a label or amount for several consecutive rows.
+type analysisCellMemo struct {
+	raw, display, kind, source string
+	missing, valid             bool
+	value                      analysis.Value
+}
+
+func (m *analysisCellMemo) read(cell *workbook.CellData, amounts, clustering bool) analysis.Value {
+	if m.valid && m.raw == cell.Raw && m.display == cell.Display && m.kind == cell.Type && m.source == cell.SourceType && m.missing == cell.CacheMissing {
+		return m.value
+	}
+	v := makeAnalysisValue(amounts, clustering, *cell)
+	if len(cell.Raw)+len(cell.Display) <= 256 {
+		*m = analysisCellMemo{raw: cell.Raw, display: cell.Display, kind: cell.Type, source: cell.SourceType, missing: cell.CacheMissing, valid: true, value: v}
 	}
 	return v
 }
@@ -245,14 +262,16 @@ func (a *App) sourceQuery(ctx context.Context, wb *workbook.Workbook, q analysis
 					Columns:        columns,
 				}
 				slotValues := make([]analysis.Value, len(neededFields))
+				memo := make([]analysisCellMemo, len(neededFields))
 				err = wb.VisitRowsByReferencesWithOptionsContext(shardCtx, snapshot.data.index, snapshot.rowsAfter(headerRow), columns[0], columns[len(columns)-1], opts, func(row workbook.RowData) error {
 					clear(slotValues)
-					for _, cell := range row.Cells {
+					for i := range row.Cells {
+						cell := &row.Cells[i]
 						slot := lookupAnalysisSlot(cell.Col, &colToSlot, colToSlotHigh)
 						if slot < 0 {
 							continue
 						}
-						slotValues[slot] = makeAnalysisValue(textAmounts, textClustering, cell)
+						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering)
 					}
 					return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
 				})

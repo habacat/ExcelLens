@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -93,7 +92,8 @@ func TestUploadCopiesOnlyManuallyRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uploaded, err := persistUploadedFile(io.NopCloser(bytes.NewReader(data)), ".xlsx", int64(len(data)))
+	upload, err := receiveWorkbookUpload(uploadTestRequest(t, data, false), newUploadFile)
+	uploaded := upload.path
 	if err != nil {
 		t.Fatal(err)
 	}
