@@ -1,0 +1,12 @@
+{
+  "result": "PASS",
+  "version": "1.25.1",
+  "commit": "96b57cee7f58ac0ecd4a40d17b4f5c63ca75ea6c",
+  "initiallyEmptyCaches": true,
+  "GOPROXY": "off",
+  "vendor": true,
+  "unpackedBytes": 60256256,
+  "packedBytes": 12672000,
+  "sha256": "89bad417b1df7049847168b9cd4d1552247500f103290c6988db556e29e7ca9f",
+  "identicalToWindowsPackage": true
+}
