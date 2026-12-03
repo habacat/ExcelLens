@@ -3,7 +3,7 @@ const fs = require('node:fs'),
   os = require('node:os'),
   path = require('node:path'),
   assert = require('node:assert/strict');
-const { launch, pause } = require('../qa/browser_harness.cjs');
+const { launch, pause, isProfileCleanupError } = require('../qa/browser_harness.cjs');
 
 async function main() {
   const [exe, output, mode] = process.argv.slice(2);
@@ -208,7 +208,7 @@ async function main() {
     try {
       if (h) await h.close();
     } catch (e) {
-      if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(e.code)) throw e;
+      if (!isProfileCleanupError(e, h.storage)) throw e;
       report.cleanup = e.code;
     }
     fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n');

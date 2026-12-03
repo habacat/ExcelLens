@@ -5,7 +5,7 @@ const {spawn,execFileSync}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const {performance}=require('node:perf_hooks');
 const assert=require('node:assert/strict');
-const {launch,pause}=require('../qa/browser_harness.cjs');
+const {launch,pause,isProfileCleanupError}=require('../qa/browser_harness.cjs');
 const config=require('../qa/project_config.cjs');
 const {compareBaseline}=require('./compare.cjs');
 const root=path.resolve(__dirname,'../..');
@@ -88,7 +88,7 @@ async function withService(label,work){
   }finally{
     try{await m.close();}catch{}
     try{await h.close();}
-    catch(error){if(!['EPERM','EBUSY','ENOTEMPTY'].includes(error.code))throw error;report.cleanup.push({scenario:label,code:error.code,temporaryProfile:path.basename(h.storage)});save();}
+    catch(error){if(!isProfileCleanupError(error,h.storage))throw error;report.cleanup.push({scenario:label,code:error.code,temporaryProfile:path.basename(h.storage)});save();}
   }
 }
 async function waitFor(test,description,ms=900000){
@@ -96,15 +96,25 @@ async function waitFor(test,description,ms=900000){
   while(Date.now()<end){if(await test())return;await pause(25);}
   throw Error('Timeout: '+description);
 }
-async function open(page,file,rows){
+async function open(page,file,rows,measureIndex=false){
   await page.run(()=>{
     if(!window.benchFetch){
       const actual=window.fetch;window.benchFetch=true;
       window.fetch=async(...args)=>{
         const route=String(args[0]),sample=window.benchOpen;
-        if(sample&&route==='/api/index/start')sample.indexStart=performance.now();
+        const isIndexStart = route === '/api/index/start';
+        const isIndexStatus = route.startsWith('/api/index/status?');
+        if (sample && isIndexStart) sample.indexStart = performance.now();
         const res=await actual(...args);
-        if(sample&&route.startsWith('/api/index/status?')&&res.ok){const v=await res.clone().json();if(v.status==='done'&&!sample.indexDone){sample.indexDone=performance.now();sample.rows=v.totalRows;}}
+        if (sample && res.ok && (isIndexStart || isIndexStatus)) {
+          const response = await res.clone().json();
+          const ready = isIndexStart ? response.ready === true : response.status === 'done';
+          if (ready && !sample.indexDone) {
+            sample.indexDone = performance.now();
+            sample.indexReadyResponse = isIndexStart ? 'start' : 'status';
+            sample.rows = response.totalRows;
+          }
+        }
         return res;
       };
     }
@@ -123,10 +133,13 @@ async function open(page,file,rows){
     },{once:true});
   });
   await page.file('#fileInput',file);
-  await waitFor(()=>page.evaluate('!!window.benchOpen.ready'),path.basename(file));
+  const ready = measureIndex
+    ? '!!window.benchOpen.ready && !!window.benchOpen.indexDone'
+    : '!!window.benchOpen.ready';
+  await waitFor(()=>page.evaluate(ready),path.basename(file));
   const time=await page.evaluate('window.benchOpen');
   const status=await page.api('/api/status');assert.equal(status.fileName,path.basename(file));
-  if(time.rows!=null)assert.equal(time.rows,rows);
+  if(measureIndex||time.rows!=null)assert.equal(time.rows,rows);
   return {status,time};
 }
 async function searchCase(h,book,rows){
@@ -158,10 +171,10 @@ async function readingCases(){
     const file=await fixture(kind,rows);
     await withService(kind+'-'+rows,async(h,m)=>{
       const start=await m.sample('start');
-      const {status,time}=await open(h.page,file,rows);
+      const {status,time}=await open(h.page,file,rows,true);
       const met=await m.sample();
       assert.ok(time.indexDone>=time.indexStart,'missing real index response');
-      const result={format:kind,rows,firstVisibleMs:time.first-time.start,indexRequestToReadyMs:time.indexDone-time.indexStart,
+      const result={format:kind,rows,firstVisibleMs:time.first-time.start,indexRequestToReadyMs:time.indexDone-time.indexStart,indexReadyResponse:time.indexReadyResponse,
         visibleCoverageMs:time.ready-time.start,peakServiceRSSBytes:met.current.processPeakRSSBytes,sampledPeakServiceRSSBytes:met.peak.rssBytes,initialServiceRSSBytes:start.current.rssBytes};
       report.readings.push(result);save();console.log(kind,rows,Math.round(result.visibleCoverageMs)+' ms');
       if(kind==='csv'&&(smoke||rows===5000000))await searchCase(h,status,rows);

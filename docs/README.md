@@ -6,6 +6,7 @@
 | --- | --- |
 | [user/sql.md](user/sql.md) | 工作表查询、编辑副本和在线浏览 |
 | [releases/1.25.2.md](releases/1.25.2.md) | 固化分页、工作区校验、原生下载和综合性能 |
+| [releases/1.25.3.md](releases/1.25.3.md) | SQL 完整性、工作簿速度和最终交付验证 |
 | [releases/1.25.1.md](releases/1.25.1.md) | SQL 审计、在线结果固化与流式导出 |
 | [releases/1.25.0.md](releases/1.25.0.md) | 跨表 SQL 工作台与性能实测 |
 | [releases/1.24.1.md](releases/1.24.1.md) | SQL 与浏览性能实测 |

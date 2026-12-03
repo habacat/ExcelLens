@@ -10,7 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
-const { launch, pause } = require('./browser_harness.cjs');
+const { launch, pause, isProfileCleanupError } = require('./browser_harness.cjs');
 const { complexConditionalFixture, baseColors, cfColors, border } = require('./conditional_scroll_fixture.cjs');
 
 const hash = buf => crypto.createHash('sha256').update(buf).digest('hex');
@@ -596,8 +596,7 @@ async function measureConditionalScroll(cfg, { exe, meter } = {}) {
       await harness.close();
       report.profileCleanup = 'complete';
     } catch (error) {
-      const profile = path.resolve(harness.storage, 'chrome') + path.sep;
-      if (!error.path?.startsWith(profile) || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error;
+      if (!isProfileCleanupError(error, harness.storage)) throw error;
       report.profileCleanup = error.code;
     }
   }

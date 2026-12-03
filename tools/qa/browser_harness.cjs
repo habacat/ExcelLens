@@ -2,6 +2,25 @@
 // desktop app or user data is reused. This is not manual desktop acceptance.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+function isProfileCleanupError(error, storage) {
+  if (typeof error.path !== 'string' || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) return false;
+  const profile = path.resolve(storage, 'chrome');
+  const target = path.resolve(error.path);
+  return target === profile || target.startsWith(profile + path.sep);
+}
+
+async function removeTemporaryPath(target) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.promises.rm(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt === 8 || !['EBUSY', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
+      await pause(300 * (attempt + 1));
+    }
+  }
+}
 class Client{
   constructor(socket,errors){this.socket=socket;this.pending=new Map();this.seq=0;socket.addEventListener('message',event=>{const data=JSON.parse(event.data),item=this.pending.get(data.id);if(item){this.pending.delete(data.id);clearTimeout(item.timer);data.error?item.reject(Error(JSON.stringify(data.error))):item.resolve(data.result);}else if(data.method==='Runtime.exceptionThrown')errors.push(data.params.exceptionDetails);});}
   call(method,params={}){return new Promise((resolve,reject)=>{const id=++this.seq,timer=setTimeout(()=>{this.pending.delete(id);reject(Error(method+' timeout'));},30000);this.pending.set(id,{resolve,reject,timer});this.socket.send(JSON.stringify({id,method,params}));});}
@@ -52,14 +71,20 @@ async function launch({errors=[],duration='8m',exe=process.env.QA_UIPROBE||path.
     await stop(server);
     const resolved = path.resolve(storage);
     if (path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith('excellens-ui-qa-')) {
-      // Retry the whole profile, so a locked file cannot trigger nested retries at every directory level.
-      for (let attempt = 0; ; attempt++) {
-        try { await fs.promises.rm(resolved, {recursive:true, force:true}); break; }
-        catch (error) {
-          if (attempt === 8 || !['EBUSY','ENOTEMPTY','EPERM'].includes(error.code)) throw error;
-          await pause(300 * (attempt + 1));
-        }
+      // Windows may report the root passed to rm when a Chromium cache is
+      // locked. Reclaim application data first so its cleanup is independently checked.
+      let entries;
+      try {
+        entries = await fs.promises.readdir(resolved);
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
       }
+      for (const entry of entries) {
+        if (entry !== 'chrome') await removeTemporaryPath(path.join(resolved, entry));
+      }
+      await removeTemporaryPath(profile);
+      await removeTemporaryPath(resolved);
     }
   }
   const harness={storage,close,get servicePID(){return server.pid},get debugEndpoint(){return 'http://127.0.0.1:'+port},async tabs(){return(await fetch('http://127.0.0.1:'+port+'/json/list')).json();},async connect(tab){const socket=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});const c=new Client(socket,errors);clients.push(c);await c.call('Runtime.enable');await c.call('Page.enable');return c;}};
@@ -123,4 +148,4 @@ async function reopenRange(harness,file,start,end){
     return {status:await page.api('/api/status'),workspace,range:await page.api('/api/range?'+new URLSearchParams({sheet,start,end,format:'json'}))};
   }finally{await harness.page.call('Target.closeTarget',{targetId:target.targetId});}
 }
-module.exports={launch,pause,reopenRange};
+module.exports={launch,pause,reopenRange,isProfileCleanupError};
