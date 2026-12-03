@@ -18,6 +18,7 @@ func (p *Relation) sort(ctx context.Context, dir string, side int, progress Prog
 	source := p.sources[side]
 	columns := relationColumns(p.query, side == 1, true)
 	h := sha256.New()
+	var hashScratch [12]byte
 	scanned := 0
 	lastReport := time.Now()
 	order, err := workbook.BuildRowOrder(ctx, dir, source.SourceRows, func(ctx context.Context, add func(int) error) error {
@@ -26,7 +27,7 @@ func (p *Relation) sort(ctx context.Context, dir string, side int, progress Prog
 				if record.Position < 0 || record.Position >= source.SourceRows {
 					return errors.New("关联源位置无效")
 				}
-				key, _, err := relationKey(projectRelationRecord(record, columns), p.query.Keys, side == 1)
+				key, _, err := relationKeyProjected(record, columns, p.query.Keys, side == 1)
 				if err != nil {
 					return err
 				}
@@ -49,7 +50,7 @@ func (p *Relation) sort(ctx context.Context, dir string, side int, progress Prog
 			}
 			return err
 		}, func(record workbook.KeyRecord) error {
-			relationHash(h, record.Position, record.Key)
+			relationHash(h, &hashScratch, record.Position, record.Key)
 			return add(record.Position)
 		}, func(stage string, done, total int) {
 			if progress != nil {
@@ -80,6 +81,7 @@ type relationGroup struct {
 func (p *Relation) heads(ctx context.Context, order *workbook.RowOrder, side int) iter.Seq2[relationHead, error] {
 	return func(yield func(relationHead, error) bool) {
 		source, h := p.sources[side], sha256.New()
+		var hashScratch [12]byte
 		columns := relationColumns(p.query, side == 1, true)
 		expected, read, previous := -1, 0, ""
 		positions := func(emit func(int) bool) {
@@ -94,7 +96,7 @@ func (p *Relation) heads(ctx context.Context, order *workbook.RowOrder, side int
 			if record.Position != expected {
 				return errors.New("关联源位置与排序行序不一致")
 			}
-			key, reason, err := relationKey(projectRelationRecord(record, columns), p.query.Keys, side == 1)
+			key, reason, err := relationKeyProjected(record, columns, p.query.Keys, side == 1)
 			if err != nil {
 				return err
 			}
@@ -102,7 +104,7 @@ func (p *Relation) heads(ctx context.Context, order *workbook.RowOrder, side int
 				return errors.New("关联键在预检后发生变化，请重新运行")
 			}
 			previous = key
-			relationHash(h, record.Position, key)
+			relationHash(h, &hashScratch, record.Position, key)
 			head := relationHead{key: key, reason: reason, index: read}
 			read++
 			if !yield(head, nil) {

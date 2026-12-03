@@ -44,6 +44,7 @@ type externalCell struct {
 type externalRowWriter struct {
 	rawOut     io.Writer
 	buf        []byte
+	pooledBuf  *[]byte
 	count      int64
 	offsets    rowindex.RowOffsetBuilder
 	direct     *directIndexBuilder
@@ -56,11 +57,17 @@ func newExternalRowWriter(f *os.File) (*externalRowWriter, error) {
 }
 
 func newExternalRowWriterDirect(f *os.File, dimLenHint func() int) (*externalRowWriter, error) {
-	d := newDirectIndexBuilder(filepath.Dir(f.Name()), 4096, dimLenHint)
+	return newExternalRowWriterDirectWithCap(f, 4096, dimLenHint)
+}
+
+func newExternalRowWriterDirectWithCap(f *os.File, initialCap int, dimLenHint func() int) (*externalRowWriter, error) {
+	d := newDirectIndexBuilder(filepath.Dir(f.Name()), initialCap, dimLenHint)
+	bp := ioBuf1MPool.Get().(*[]byte)
 	w := &externalRowWriter{
-		rawOut: f,
-		buf:    make([]byte, 0, externalRowBufSize),
-		direct: &d,
+		rawOut:    f,
+		buf:       (*bp)[:0],
+		pooledBuf: bp,
+		direct:    &d,
 	}
 	w.buf = append(w.buf, nativeRowMagic...)
 	w.count = int64(len(nativeRowMagic))
@@ -68,17 +75,32 @@ func newExternalRowWriterDirect(f *os.File, dimLenHint func() int) (*externalRow
 }
 
 func newExternalRowWriterTo(out io.Writer, dir string) (*externalRowWriter, error) {
+	bp := ioBuf1MPool.Get().(*[]byte)
 	w := &externalRowWriter{
-		rawOut:  out,
-		buf:     make([]byte, 0, externalRowBufSize),
-		offsets: rowindex.NewRowOffsetBuilder(dir, 4096),
+		rawOut:    out,
+		buf:       (*bp)[:0],
+		pooledBuf: bp,
+		offsets:   rowindex.NewRowOffsetBuilder(dir, 4096),
 	}
 	w.buf = append(w.buf, nativeRowMagic...)
 	w.count = int64(len(nativeRowMagic))
 	return w, nil
 }
 
+func (w *externalRowWriter) releaseBuf() {
+	if w.pooledBuf != nil {
+		bp := w.pooledBuf
+		w.pooledBuf = nil
+		w.buf = nil
+		if cap(*bp) == externalRowBufSize {
+			*bp = (*bp)[:externalRowBufSize]
+			ioBuf1MPool.Put(bp)
+		}
+	}
+}
+
 func (w *externalRowWriter) closeOffsets() {
+	w.releaseBuf()
 	if w.direct != nil {
 		w.direct.Close()
 	}
@@ -143,6 +165,80 @@ func appendUvarintFast(dst []byte, v uint64) []byte {
 func appendDenseRowHeader(dst []byte, trimmed int) []byte {
 	v := denseTextRowFlag | uint64(trimmed)
 	return append(dst, byte(v)|0x80, byte(v>>7)|0x80, byte(v>>14))
+}
+
+func appendEncodedTextRowBytes(buf []byte, fields [][]byte, trimmed, count int, dense bool) []byte {
+	if dense {
+		buf = appendDenseRowHeader(buf, trimmed)
+		for col := 0; col < trimmed; col++ {
+			s := fields[col]
+			if len(s) < 0x80 {
+				buf = append(buf, byte(len(s)))
+			} else {
+				buf = binary.AppendUvarint(buf, uint64(len(s)))
+			}
+			buf = append(buf, s...)
+		}
+		return buf
+	}
+	buf = appendUvarintFast(buf, uint64(count))
+	for col := 0; col < trimmed; col++ {
+		s := fields[col]
+		if len(s) == 0 {
+			continue
+		}
+		buf = appendUvarintFast(buf, uint64(col+1))
+		buf = append(buf, 's', 0, 0)
+		buf = appendUvarintFast(buf, uint64(len(s)))
+		buf = append(buf, s...)
+	}
+	return buf
+}
+
+func (w *externalRowWriter) appendEncodedChunk(encoded []byte, rowLens []uint32, maxCols int, offsetScratch *[]RowOffset) error {
+	if len(rowLens) == 0 {
+		return nil
+	}
+	if w.rows+len(rowLens) > maxExternalRows {
+		return fmt.Errorf("数据超过 %d 行的索引安全上限，请分批查看", maxExternalRows)
+	}
+	startOffset := w.count
+	if len(encoded) > 0 {
+		if len(w.buf)+len(encoded) <= cap(w.buf) {
+			w.buf = append(w.buf, encoded...)
+			w.count += int64(len(encoded))
+		} else if err := w.writeDirect(encoded); err != nil {
+			return err
+		}
+	}
+	offs := (*offsetScratch)[:0]
+	if cap(offs) < len(rowLens) {
+		offs = make([]RowOffset, len(rowLens))
+	} else {
+		offs = offs[:len(rowLens)]
+	}
+	cur := startOffset
+	rowNum := w.rows
+	for i, n := range rowLens {
+		rowNum++
+		next := cur + int64(n)
+		offs[i] = RowOffset{Number: rowNum, Start: cur, End: next}
+		cur = next
+	}
+	*offsetScratch = offs
+	w.rows = rowNum
+	if maxCols > w.cols {
+		w.cols = maxCols
+	}
+	if w.direct != nil {
+		return w.direct.AppendBatch(offs)
+	}
+	for _, off := range offs {
+		if err := w.offsets.Append(off); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *externalRowWriter) row(fields []string) error {
@@ -288,31 +384,7 @@ func (w *externalRowWriter) rowBytes(fields [][]byte) error {
 			}
 		}
 		rowStart := len(w.buf)
-		buf := w.buf
-		if dense {
-			buf = appendDenseRowHeader(buf, trimmed)
-			for col := 0; col < trimmed; col++ {
-				s := fields[col]
-				if len(s) < 0x80 {
-					buf = append(buf, byte(len(s)))
-				} else {
-					buf = binary.AppendUvarint(buf, uint64(len(s)))
-				}
-				buf = append(buf, s...)
-			}
-		} else {
-			buf = appendUvarintFast(buf, uint64(count))
-			for col := 0; col < trimmed; col++ {
-				s := fields[col]
-				if len(s) == 0 {
-					continue
-				}
-				buf = appendUvarintFast(buf, uint64(col+1))
-				buf = append(buf, 's', 0, 0)
-				buf = appendUvarintFast(buf, uint64(len(s)))
-				buf = append(buf, s...)
-			}
-		}
+		buf := appendEncodedTextRowBytes(w.buf, fields, trimmed, count, dense)
 		w.buf = buf
 		w.count += int64(len(buf) - rowStart)
 	} else {
@@ -514,8 +586,10 @@ func (w *externalRowWriter) cellsWithStyle(cells []externalCell, cols, style int
 }
 func (w *externalRowWriter) finish() error {
 	if err := w.flushBuf(); err != nil {
+		w.releaseBuf()
 		return err
 	}
+	w.releaseBuf()
 	if w.direct != nil {
 		return w.direct.Finish()
 	}
@@ -634,7 +708,7 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 			if options.nativeValueQuery != nil && !options.nativeValueQuery.contains(string(rawBytes)) {
 				continue
 			}
-			raw := internFastBytes(options.stringIntern, rawBytes)
+			raw := internFastBytesState(options.internState, options.stringIntern, rawBytes)
 			var ref string
 			if !options.OmitRef {
 				if rowSuffix == "" {
@@ -755,7 +829,7 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 		}
 		var raw string
 		if kind == 's' || kind == 't' || kind == 'S' || kind == 'F' {
-			raw = internFastBytes(options.stringIntern, rawBytes)
+			raw = internFastBytesState(options.internState, options.stringIntern, rawBytes)
 		} else {
 			raw = string(rawBytes)
 		}

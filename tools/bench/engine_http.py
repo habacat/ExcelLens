@@ -3,18 +3,20 @@
 import argparse
 from decimal import Decimal
 import hashlib
+import http.client
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import re
+import socket
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
-from urllib.request import build_opener, ProxyHandler, Request
 from zipfile import ZipFile
 
 from fixtures import NS, PKG, REL, TYPES, member
@@ -85,40 +87,92 @@ def check_aggregates(job, sheet, rows):
             check(bucket, rows // 8)
 
 
-def measure(probe, source, rows, root, aggregate=False, source_format="csv"):
+class _NoDelayHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        if self.sock is not None:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+def parse_poll_ms(value):
+    num = float(value)
+    if not math.isfinite(num) or num < 0:
+        raise argparse.ArgumentTypeError("must be a non-negative finite number")
+    return int(num) if num.is_integer() else num
+
+
+def measure(probe, source, rows, root, aggregate=False, source_format="csv", wait=True, poll_ms=1):
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with subprocess.Popen([str(probe), "-duration", "4m", "-storage", root], stdout=subprocess.PIPE,
                           creationflags=hidden, env=dict(os.environ, GOMAXPROCS="4")) as child:
+        conn = None
         try:
             base = json.loads(child.stdout.readline())["url"].rstrip("/")
-            if urlsplit(base).hostname != "127.0.0.1":
+            parsed = urlsplit(base)
+            if parsed.hostname != "127.0.0.1" or parsed.port is None:
                 raise RuntimeError("expected a loopback probe")
-            http = build_opener(ProxyHandler({}))
-            with http.open(base, timeout=30) as response:
-                token = re.search(r'<meta name="app-token" content="([a-z0-9]+)"', response.read().decode())[1]
+            host, port = parsed.hostname, parsed.port
+            base_path = parsed.path.rstrip("/")
+            conn = _NoDelayHTTPConnection(host, port, timeout=120)
+
+            def request_bytes(method, route, body=None, headers=None):
+                nonlocal conn
+                path = base_path + route
+                req_headers = {"Connection": "keep-alive"}
+                if headers:
+                    req_headers.update(headers)
+                max_attempts = 2 if method.upper() == "GET" else 1
+                for attempt in range(max_attempts):
+                    try:
+                        conn.request(method, path, body=body, headers=req_headers)
+                        response = conn.getresponse()
+                        payload = response.read()
+                    except (http.client.RemoteDisconnected, http.client.BadStatusLine,
+                            http.client.CannotSendRequest, http.client.ResponseNotReady,
+                            BrokenPipeError, ConnectionResetError):
+                        conn.close()
+                        conn = _NoDelayHTTPConnection(host, port, timeout=120)
+                        if attempt + 1 < max_attempts:
+                            continue
+                        raise
+                    if response.will_close:
+                        conn.close()
+                        conn = _NoDelayHTTPConnection(host, port, timeout=120)
+                    if response.status < 200 or response.status >= 300:
+                        detail = payload.decode("utf-8", errors="replace")
+                        raise RuntimeError(f"HTTP {response.status} on {method} {path}: {detail}")
+                    return payload
+
+            index_html = request_bytes("GET", "/").decode("utf-8")
+            token = re.search(r'<meta name="app-token" content="([a-z0-9]+)"', index_html)[1]
 
             def api(route, data=None, content_type="application/json"):
                 if isinstance(data, dict):
-                    data = json.dumps(data).encode()
+                    data = json.dumps(data).encode("utf-8")
                 headers = {"X-ExcelLens-Token": token, "Content-Type": content_type}
                 if route == "/api/open":
                     headers["X-ExcelLens-Prewarm"] = "1"
-                with http.open(Request(base + route, data=data, headers=headers), timeout=120) as response:
-                    return json.load(response)
+                method = "GET" if data is None else "POST"
+                return json.loads(request_bytes(method, route, body=data, headers=headers))
 
             def job(kind, payload):
                 started = api(f"/api/{kind}/start", payload)
                 if started.get("ready"):
                     return started
-                route = f"/api/{kind}/status?" + urlencode({"id": started["jobId"]})
+                params = {"id": started["jobId"]}
+                if wait:
+                    params["wait"] = "1"
+                route = f"/api/{kind}/status?" + urlencode(params)
                 deadline = time.monotonic() + 120
                 while time.monotonic() < deadline:
+                    poll_start = time.monotonic()
                     status = api(route)
                     if status["status"] == "done":
                         return status
                     if status["status"] in ("cancelled", "error"):
                         raise RuntimeError(status.get("error", status["status"]))
-                    time.sleep(.005)
+                    if poll_ms > 0 and (not wait or (time.monotonic() - poll_start) < 0.02):
+                        time.sleep(poll_ms / 1000.0)
                 raise TimeoutError(kind)
 
             boundary = "excellens-ledger-benchmark"
@@ -162,6 +216,8 @@ def measure(probe, source, rows, root, aggregate=False, source_format="csv"):
                         searchMs=(searched-indexed)*1000, coldFilterReadMs=(ends[0]-searched)*1000,
                         warmFilterReadMs=(ends[1]-ends[0])*1000, processPeakRSSBytes=peak, **extra)
         finally:
+            if conn is not None:
+                conn.close()
             child.terminate()
             child.wait(timeout=10)
 
@@ -174,6 +230,14 @@ def main():
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--format", choices=("csv", "xlsx"), default="csv")
     parser.add_argument("--aggregate", action="store_true", help="also check six exact measures across all ledger groups and totals")
+    wait_group = parser.add_mutually_exclusive_group()
+    wait_group.add_argument("--wait", dest="wait", action="store_true",
+                            help="use long-poll status waiting (&wait=1) matching browser UI (default)")
+    wait_group.add_argument("--no-wait", dest="wait", action="store_false",
+                            help="poll job status without &wait=1")
+    parser.set_defaults(wait=True)
+    parser.add_argument("--poll-ms", type=parse_poll_ms, default=1,
+                        help="fallback sleep in milliseconds between non-blocking status polls (default: 1)")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.rows < 8 or args.rows % 8 or args.pairs < 1:
@@ -184,7 +248,7 @@ def main():
     probes = {"before": args.before.resolve(), "after": args.after.resolve()}
     report = {"format": args.format, "rows": args.rows, "sourceBytes": len(source), "sourceSHA256": hashlib.sha256(source).hexdigest(),
               "probeSHA256": {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in probes.items()},
-              "GOMAXPROCS": 4, "pollMs": 5, "pairs": []}
+              "GOMAXPROCS": 4, "wait": args.wait, "pollMs": args.poll_ms, "keepAlive": True, "pairs": []}
     if args.aggregate:
         report["aggregate"] = {"groups": 4, "columns": 2, "metrics": ["sum", "average", "min", "max", "count", "distinct"]}
     for i in range(args.pairs):
@@ -192,7 +256,8 @@ def main():
         pair = {"order": order}
         for key in order:
             with tempfile.TemporaryDirectory(prefix="excellens-ui-qa-") as root:
-                pair[key] = measure(probes[key], source, args.rows, root, args.aggregate, args.format)
+                pair[key] = measure(probes[key], source, args.rows, root, args.aggregate, args.format,
+                                    wait=args.wait, poll_ms=args.poll_ms)
         report["pairs"].append(pair)
     summary = {}
     for metric in report["pairs"][0]["before"]:
@@ -203,6 +268,7 @@ def main():
                                medianPairedChangePct=round((statistics.median(ratios)-1)*100, 2),
                                lowerPairs=sum(r < 1 for r in ratios))
     report["summary"] = summary
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary), flush=True)
 

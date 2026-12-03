@@ -189,12 +189,21 @@ func Write(ctx context.Context, dst io.Writer, wb *workbook.Workbook, selections
 	return errors.New("unknown format")
 }
 
-// forEachRow streams with one source descriptor. Sparse gaps remain blank
-// output rows; filtered/sorted records retain their exact supplied order.
-func forEachRow(ctx context.Context, wb *workbook.Workbook, s Selection, emit func(original, output int, row workbook.RowData) error, report Tick) error {
-	return forEachRowWithOptions(ctx, wb, s, workbook.RowReadOptions{FormatValue: true, IncludeFormula: true}, emit, report)
+func exportReadOptions(opts Options) workbook.RowReadOptions {
+	ro := workbook.RowReadOptions{
+		FormatValue:    opts.Mode == "display" || (opts.Format == "html" && opts.Styles),
+		IncludeFormula: true,
+		OmitRef:        opts.Format != "jsonl",
+	}
+	if opts.Format == "xlsx" || opts.Format == "html" {
+		ro.RichText = opts.Styles
+		ro.ConditionalFormats = opts.Styles
+	}
+	return ro
 }
 
+// forEachRowWithOptions streams with one source descriptor. Sparse gaps remain
+// blank output rows; filtered/sorted records retain their exact supplied order.
 func forEachRowWithOptions(ctx context.Context, wb *workbook.Workbook, s Selection, options workbook.RowReadOptions, emit func(original, output int, row workbook.RowData) error, report Tick) error {
 	total := s.RowCount()
 	var done, pending int64
@@ -432,7 +441,7 @@ func writeSeparated(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 		return err
 	}
 	emit := separatedRowWriter(out, s, opts)
-	if err := forEachRow(ctx, wb, s, emit, report); err != nil {
+	if err := forEachRowWithOptions(ctx, wb, s, exportReadOptions(opts), emit, report); err != nil {
 		return err
 	}
 	return out.Flush()
@@ -471,7 +480,7 @@ func writeJSONL(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s Sel
 	out := bufio.NewWriterSize(dst, 256<<10)
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
-	if err := forEachRow(ctx, wb, s, jsonlRowWriter(enc, s, opts), report); err != nil {
+	if err := forEachRowWithOptions(ctx, wb, s, exportReadOptions(opts), jsonlRowWriter(enc, s, opts), report); err != nil {
 		return err
 	}
 	return out.Flush()
@@ -482,7 +491,7 @@ func writeHTML(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s Sele
 		return err
 	}
 	var incomplete int64
-	err := forEachRowWithOptions(ctx, wb, s, workbook.RowReadOptions{FormatValue: true, IncludeFormula: true, RichText: opts.Styles, ConditionalFormats: opts.Styles}, func(_ int, outRow int, row workbook.RowData) error {
+	err := forEachRowWithOptions(ctx, wb, s, exportReadOptions(opts), func(_ int, outRow int, row workbook.RowData) error {
 		count, err := writeHTMLRow(out, wb, s, opts, outRow, row)
 		incomplete += int64(count)
 		return err
@@ -509,6 +518,7 @@ func cssColor(s string) string {
 
 func writeCSVArchive(ctx context.Context, dst io.Writer, wb *workbook.Workbook, selections []Selection, opts Options, report Tick) error {
 	zw := zip.NewWriter(dst)
+	registerFastDeflate(zw)
 	names := csvArchiveNames(selections)
 	for i, s := range selections {
 		if err := ctx.Err(); err != nil {

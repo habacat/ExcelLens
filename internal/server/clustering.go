@@ -187,24 +187,12 @@ func (a *App) pruneClustersLocked(keep string, history int) {
 }
 
 func (a *App) handleClusterStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	a.mu.RLock()
-	job := a.clusterJobs[r.URL.Query().Get("id")]
-	if job == nil || a.wb != job.Workbook || job.discarded {
-		a.mu.RUnlock()
-		writeMessage(w, 404, "service.clustering.suspectedDuplicateTasksHaveInvalidated")
-		return
-	}
-	payload := metadataTaskPayload(responseLocale(w), job)
-	if job.Snapshot != nil {
-		payload["counts"] = job.Snapshot.Result.Counts
-		payload["groups"] = len(job.Snapshot.Result.Groups)
-	}
-	a.mu.RUnlock()
-	writeJSON(w, payload)
+	serveMetadataTaskStatus(a, w, r, a.clusterJobs, "service.clustering.suspectedDuplicateTasksHaveInvalidated", func(payload map[string]any, job *clusterTask) {
+		if job.Snapshot != nil {
+			payload["counts"] = job.Snapshot.Result.Counts
+			payload["groups"] = len(job.Snapshot.Result.Groups)
+		}
+	})
 }
 
 func (a *App) clusterAction(w http.ResponseWriter, r *http.Request, clear bool) {

@@ -26,17 +26,47 @@ let externalVisibilityControl = false;
 let resizeFrame = 0;
 let hiddenReleaseTimer: ReturnType<typeof setTimeout> | undefined;
 
+interface CachedChartTheme {
+  readonly doc: Document;
+  readonly key: string;
+  readonly theme: ChartTheme;
+}
+
+interface PendingChartRepaint {
+  readonly canvas: HTMLCanvasElement;
+  readonly saved: ChartRenderSnapshot;
+  readonly bounds: DOMRect;
+}
+
+let cachedChartTheme: CachedChartTheme | null = null;
+
+function chartThemeCacheKey(doc: Document): string {
+  const root = doc.documentElement;
+  return `${root.hasAttribute('data-reading-preset') ? '1' : '0'}|${root.dataset.readingPreset ?? ''}|${root.dataset.readingTone ?? ''}|${root.dataset.theme ?? ''}|${root.style.colorScheme}`;
+}
+
+export function invalidateChartThemeCache(): void {
+  cachedChartTheme = null;
+}
+
 export function chartThemeFor(canvas: Element): ChartTheme {
-  const style = getComputedStyle(canvas);
-  const get = (key: string, fallback: string): string => style.getPropertyValue(key).trim() || fallback;
-  return {
-    themed: document.documentElement.hasAttribute('data-reading-preset'),
+  const doc = canvas.ownerDocument;
+  const key = chartThemeCacheKey(doc);
+  if (cachedChartTheme?.doc === doc && cachedChartTheme.key === key) {
+    return cachedChartTheme.theme;
+  }
+  const style = getComputedStyle(doc.documentElement);
+  const get = (prop: string, fallback: string): string => style.getPropertyValue(prop).trim() || fallback;
+  const theme: ChartTheme = {
+    themed: doc.documentElement.hasAttribute('data-reading-preset'),
     paper: get('--surface', '#fff'),
     ink: get('--ink', '#2c4852'),
     muted: get('--muted', '#768a97'),
     grid: get('--line-soft', '#e8eef1'),
     error: get('--danger', '#b16f72'),
   };
+  cachedChartTheme = { doc, key, theme };
+  return theme;
 }
 
 function hasHiddenAncestor(el: Element): boolean {
@@ -98,9 +128,33 @@ export function repaintActiveCharts(): void {
   if (typeof document === 'undefined' || document.hidden) return;
   const root = document.getElementById('analysisRoot');
   if (!root || root.hidden) return;
+  // Phase 1 (READS): inspect visibility, bounding rects, and theme before any canvas writes.
+  const pending: PendingChartRepaint[] = [];
   for (const canvas of root.querySelectorAll<HTMLCanvasElement>('canvas')) {
-    repaintCanvas(canvas);
+    const saved = rendered.get(canvas);
+    if (!saved || hasHiddenAncestor(canvas) || !canvas.getClientRects().length) continue;
+    pending.push({ canvas, saved, bounds: canvas.getBoundingClientRect() });
   }
+  const first = pending[0];
+  if (!first) return;
+  const theme = chartThemeFor(first.canvas);
+  // Phase 2 (WRITES): resize backing stores and repaint all charts without interleaved layout reads.
+  for (const item of pending) {
+    drawChartWithLayout(
+      item.canvas,
+      item.saved.result,
+      item.saved.mode,
+      item.saved.onPick,
+      item.saved.options,
+      item.bounds,
+      theme,
+    );
+  }
+}
+
+function handleReadingChange(): void {
+  invalidateChartThemeCache();
+  repaintActiveCharts();
 }
 
 function handleVisibilityChange(): void {
@@ -163,11 +217,12 @@ export function resumeObservers(): void {
 export function resetChartListeners(): void {
   observersSuspended = false;
   externalVisibilityControl = false;
+  invalidateChartThemeCache();
   clearHiddenReleaseTimer();
   observer?.disconnect();
   observer = undefined;
   boundDocument?.removeEventListener('visibilitychange', handleVisibilityChange);
-  boundDocument?.removeEventListener('excellens:readingchange', repaintActiveCharts);
+  boundDocument?.removeEventListener('excellens:readingchange', handleReadingChange);
   boundDocument?.removeEventListener('excellens:analysisnumberchange', repaintActiveCharts);
   boundDocument = undefined;
   if (resizeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeFrame);
@@ -192,24 +247,24 @@ export function initChartsListeners(): void {
   if (!externalVisibilityControl) {
     document.addEventListener('visibilitychange', handleVisibilityChange);
   }
-  document.addEventListener('excellens:readingchange', repaintActiveCharts);
+  document.addEventListener('excellens:readingchange', handleReadingChange);
   document.addEventListener('excellens:analysisnumberchange', repaintActiveCharts);
 }
 
-export function drawChart(
-  canvas: HTMLCanvasElement | null | undefined,
+function drawChartWithLayout(
+  canvas: HTMLCanvasElement,
   result: ChartResultLike | null | undefined,
-  mode = 'bar',
-  onPick?: ChartPickHandler,
-  options?: ChartRenderOptions,
+  mode: string,
+  onPick: ChartPickHandler | undefined,
+  options: ChartRenderOptions | undefined,
+  bounds: DOMRect,
+  theme: ChartTheme,
 ): (e: MouseEvent) => ChartHitBox | null {
-  if (!canvas) return () => null;
   initChartsListeners();
   if (!observersSuspended && !observer && typeof ResizeObserver !== 'undefined') {
     resumeObservers();
   }
   const validMode: ChartMode = isChartMode(mode) ? mode : 'bar';
-  const theme = chartThemeFor(canvas);
   const numberSettings = getAnalysisNumberOptions();
   const prevHover = rendered.get(canvas)?.hoverFrame;
   if (prevHover && typeof cancelAnimationFrame === 'function') {
@@ -227,7 +282,6 @@ export function drawChart(
   rendered.set(canvas, entry);
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const bounds = canvas.getBoundingClientRect();
   const w = Math.max(140, Math.floor(bounds.width));
   const h = Math.max(140, Math.floor(bounds.height));
   const width = Math.floor(w * dpr), height = Math.floor(h * dpr);
@@ -253,6 +307,19 @@ export function drawChart(
     if (!hiddenSeries.delete(index)) hiddenSeries.add(index);
     drawChart(canvas, result, validMode, onPick, { ...options, hiddenSeries });
   });
+}
+
+export function drawChart(
+  canvas: HTMLCanvasElement | null | undefined,
+  result: ChartResultLike | null | undefined,
+  mode = 'bar',
+  onPick?: ChartPickHandler,
+  options?: ChartRenderOptions,
+): (e: MouseEvent) => ChartHitBox | null {
+  if (!canvas) return () => null;
+  const theme = chartThemeFor(canvas);
+  const bounds = canvas.getBoundingClientRect();
+  return drawChartWithLayout(canvas, result, mode, onPick, options, bounds, theme);
 }
 
 /**

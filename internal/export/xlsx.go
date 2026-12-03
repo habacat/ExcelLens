@@ -10,11 +10,53 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"excellens/internal/formats"
 	"excellens/internal/workbook"
+
+	"github.com/klauspost/compress/flate"
 )
+
+var xlsxFlatePool = sync.Pool{
+	New: func() any {
+		fw, err := flate.NewWriter(io.Discard, flate.BestSpeed)
+		if err != nil {
+			panic(err)
+		}
+		return fw
+	},
+}
+
+type pooledFlateWriter struct {
+	fw *flate.Writer
+}
+
+func (p *pooledFlateWriter) Write(b []byte) (int, error) {
+	return p.fw.Write(b)
+}
+
+func (p *pooledFlateWriter) Close() error {
+	fw := p.fw
+	if fw == nil {
+		return nil
+	}
+	p.fw = nil
+	err := fw.Close()
+	fw.Reset(io.Discard)
+	xlsxFlatePool.Put(fw)
+	return err
+}
+
+func registerFastDeflate(zw *zip.Writer) {
+	zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
+		fw := xlsxFlatePool.Get().(*flate.Writer)
+		fw.Reset(out)
+		return &pooledFlateWriter{fw: fw}, nil
+	})
+}
 
 // XLSX output is a new, macro-free, read-only snapshot assembled with the Go
 // standard library. Original style records and theme retain their source IDs;
@@ -25,6 +67,7 @@ func writeXLSX(ctx context.Context, dst io.Writer, wb *workbook.Workbook, select
 		return err
 	}
 	zw := zip.NewWriter(dst)
+	registerFastDeflate(zw)
 	if err := writeXLSXMetadata(zw, wb, selections, prepared.theme); err != nil {
 		return err
 	}
@@ -216,26 +259,132 @@ func xmlAttr(s string) string {
 	xml.EscapeText(&b, []byte(s))
 	return strings.ReplaceAll(strings.ReplaceAll(b.String(), `"`, `&quot;`), `'`, `&apos;`)
 }
-func xmlText(s string) string {
-	var b strings.Builder
-	xml.EscapeText(&b, []byte(s))
-	return b.String()
+func isValidXMLChar(r rune) bool {
+	return r == 0x09 || r == 0x0A || r == 0x0D ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
 }
+
+func appendXMLText(dst []byte, s string) []byte {
+	last := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x80 {
+			var esc string
+			switch c {
+			case '"':
+				esc = "&#34;"
+			case '\'':
+				esc = "&#39;"
+			case '&':
+				esc = "&amp;"
+			case '<':
+				esc = "&lt;"
+			case '>':
+				esc = "&gt;"
+			default:
+				i++
+				continue
+			}
+			dst = append(dst, s[last:i]...)
+			dst = append(dst, esc...)
+			i++
+			last = i
+			continue
+		}
+		if c < 0x20 {
+			var esc string
+			switch c {
+			case '\t':
+				esc = "&#x9;"
+			case '\n':
+				esc = "&#xA;"
+			case '\r':
+				esc = "&#xD;"
+			default:
+				esc = "\uFFFD"
+			}
+			dst = append(dst, s[last:i]...)
+			dst = append(dst, esc...)
+			i++
+			last = i
+			continue
+		}
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && width == 1) || !isValidXMLChar(r) {
+			dst = append(dst, s[last:i]...)
+			dst = append(dst, "\uFFFD"...)
+			i += width
+			last = i
+			continue
+		}
+		i += width
+	}
+	return append(dst, s[last:]...)
+}
+
+func xmlText(s string) string {
+	return string(appendXMLText(make([]byte, 0, len(s)), s))
+}
+
+func appendColumnName(dst []byte, col int) []byte {
+	if col <= 0 {
+		return dst
+	}
+	if col <= 26 {
+		return append(dst, byte('A'+col-1))
+	}
+	var tmp [8]byte
+	i := len(tmp)
+	for col > 0 {
+		col--
+		i--
+		tmp[i] = byte('A' + col%26)
+		col /= 26
+	}
+	return append(dst, tmp[i:]...)
+}
+
+func appendXLSXCellOpen(dst []byte, col int, rowNum []byte, hasStyle bool, styleID int) []byte {
+	dst = append(dst, `<c r="`...)
+	dst = appendColumnName(dst, col)
+	dst = append(dst, rowNum...)
+	dst = append(dst, '"')
+	if hasStyle {
+		dst = append(dst, ` s="`...)
+		dst = strconv.AppendInt(dst, int64(styleID), 10)
+		dst = append(dst, '"')
+	}
+	return dst
+}
+
+func cellRef(c workbook.CellData, rowNum int) string {
+	if c.Ref != "" {
+		return c.Ref
+	}
+	return workbook.ColumnName(c.Col) + strconv.Itoa(rowNum)
+}
+
 func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s Selection, opts Options, report Tick, palette *xlsxStylePalette) error {
 	out := bufio.NewWriterSize(dst, 256<<10)
 	if _, err := io.WriteString(out, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`); err != nil {
 		return err
 	}
-	err := forEachRowWithOptions(ctx, wb, s, workbook.RowReadOptions{FormatValue: true, IncludeFormula: true, RichText: opts.Styles, ConditionalFormats: opts.Styles}, func(_ int, outRow int, row workbook.RowData) error {
+	maxStyleCount := max(len(wb.Styles), len(wb.VisualStyles))
+	rowBuf := make([]byte, 0, 4096)
+	var rowNumScratch [24]byte
+	err := forEachRowWithOptions(ctx, wb, s, exportReadOptions(opts), func(_ int, outRow int, row workbook.RowData) error {
 		if row.PresentationNotice != "" {
 			return fmt.Errorf("%s!%d：%s；可关闭原始格式后导出", s.Sheet.Name, row.Number, row.PresentationNotice)
 		}
 		if len(row.Cells) == 0 {
 			return nil
 		} // sparse rows in XLSX do not need explicit blanks
-		if _, err := fmt.Fprintf(out, `<row r="%d">`, outRow); err != nil {
-			return err
-		}
+		rowNumBytes := strconv.AppendInt(rowNumScratch[:0], int64(outRow), 10)
+		rowBuf = append(rowBuf[:0], `<row r="`...)
+		rowBuf = append(rowBuf, rowNumBytes...)
+		rowBuf = append(rowBuf, `">`...)
 		for _, c := range row.Cells {
 			col := c.Col
 			if s.Compact {
@@ -244,21 +393,17 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 			if col < 1 || col > formats.ExcelColumns {
 				continue
 			}
-			ref := workbook.ColumnName(col) + strconv.Itoa(outRow)
-			style := ""
 			styleID := c.Style
 			derived := false
 			if opts.Styles && c.Conditional != nil {
 				var err error
 				styleID, err = palette.styleID(c)
 				if err != nil {
-					return fmt.Errorf("%s!%s：%w；可关闭原始格式后导出", s.Sheet.Name, c.Ref, err)
+					return fmt.Errorf("%s!%s：%w；可关闭原始格式后导出", s.Sheet.Name, cellRef(c, row.Number), err)
 				}
 				derived = c.Conditional.Visual != nil
 			}
-			if opts.Styles && styleID > 0 && (derived || styleID < max(len(wb.Styles), len(wb.VisualStyles))) {
-				style = ` s="` + strconv.Itoa(styleID) + `"`
-			}
+			hasStyle := opts.Styles && styleID > 0 && (derived || styleID < maxStyleCount)
 			value := c.Raw
 			if opts.Mode == "display" {
 				value = c.Display
@@ -268,11 +413,14 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 			}
 			if opts.Styles && c.RichText != nil {
 				if err := validateRichSnapshot(c, value); err != nil {
-					return fmt.Errorf("%s!%s：%w；可关闭原始格式后导出", s.Sheet.Name, c.Ref, err)
+					return fmt.Errorf("%s!%s：%w；可关闭原始格式后导出", s.Sheet.Name, cellRef(c, row.Number), err)
 				}
-				if _, err := fmt.Fprintf(out, `<c r="%s"%s t="inlineStr"><is>`, ref, style); err != nil {
+				rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+				rowBuf = append(rowBuf, ` t="inlineStr"><is>`...)
+				if _, err := out.Write(rowBuf); err != nil {
 					return err
 				}
+				rowBuf = rowBuf[:0]
 				font := workbook.RichFont{}
 				if c.Conditional != nil {
 					font = c.Conditional.Style.Font
@@ -280,22 +428,19 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 				if err := writeRichXLSX(out, value, c.RichText, font); err != nil {
 					return err
 				}
-				if _, err := io.WriteString(out, `</is></c>`); err != nil {
-					return err
-				}
+				rowBuf = append(rowBuf, `</is></c>`...)
 				continue
 			}
 			if opts.Mode == "formula" && c.HasFormula && !c.ArrayFormulaMember {
 				if !strings.HasPrefix(c.Formula, "=") || strings.TrimSpace(strings.TrimPrefix(c.Formula, "=")) == "" {
-					return fmt.Errorf("%s!%s 的公式原文无法可靠还原，请改用缓存值导出", s.Sheet.Name, c.Ref)
+					return fmt.Errorf("%s!%s 的公式原文无法可靠还原，请改用缓存值导出", s.Sheet.Name, cellRef(c, row.Number))
 				}
 				f := strings.TrimPrefix(c.Formula, "=")
-				formulaAttrs := ""
-				if array := c.ArrayFormula; array != nil {
+				array := c.ArrayFormula
+				if array != nil {
 					if row.Number != outRow || col != c.Col || array.EndRow > s.LastRow || array.EndRow > formats.ExcelRows || array.EndCol > s.LastCol || s.Filtered {
-						return fmt.Errorf("%s!%s 的数组范围超出导出区域，请改用缓存值导出", s.Sheet.Name, c.Ref)
+						return fmt.Errorf("%s!%s 的数组范围超出导出区域，请改用缓存值导出", s.Sheet.Name, cellRef(c, row.Number))
 					}
-					formulaAttrs = fmt.Sprintf(` t="array" ref="%s:%s%d"`, ref, workbook.ColumnName(array.EndCol), array.EndRow)
 				}
 				kind := ""
 				cache := c.Raw
@@ -311,65 +456,122 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 				case "str", "s", "inlineStr":
 					kind = ` t="str"`
 				}
-				if _, err := fmt.Fprintf(out, `<c r="%s"%s%s><f%s>%s</f>`, ref, style, kind, formulaAttrs, xmlText(f)); err != nil {
-					return err
+				rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+				rowBuf = append(rowBuf, kind...)
+				rowBuf = append(rowBuf, `><f`...)
+				if array != nil {
+					rowBuf = append(rowBuf, ` t="array" ref="`...)
+					rowBuf = appendColumnName(rowBuf, col)
+					rowBuf = append(rowBuf, rowNumBytes...)
+					rowBuf = append(rowBuf, ':')
+					rowBuf = appendColumnName(rowBuf, array.EndCol)
+					rowBuf = strconv.AppendInt(rowBuf, int64(array.EndRow), 10)
+					rowBuf = append(rowBuf, '"')
 				}
+				rowBuf = append(rowBuf, '>')
+				rowBuf = appendXMLText(rowBuf, f)
+				rowBuf = append(rowBuf, `</f>`...)
 				if !c.CacheMissing {
-					if _, err := io.WriteString(out, "<v>"+xmlText(cache)+"</v>"); err != nil {
+					rowBuf = append(rowBuf, `<v>`...)
+					rowBuf = appendXMLText(rowBuf, cache)
+					rowBuf = append(rowBuf, `</v>`...)
+				}
+				rowBuf = append(rowBuf, `</c>`...)
+				if len(rowBuf) >= 64<<10 {
+					if _, err := out.Write(rowBuf); err != nil {
 						return err
 					}
-				}
-				if _, err := io.WriteString(out, `</c>`); err != nil {
-					return err
+					rowBuf = rowBuf[:0]
 				}
 				continue
 			}
 			if s.Index.SourceFormat == "ods" && c.HasFormula && c.CacheMissing && opts.Mode == "values" {
-				return fmt.Errorf("%s!%s 缺少 ODS 公式缓存，无法导出数值。可用 JSONL 保留缺缓存状态", s.Sheet.Name, c.Ref)
+				return fmt.Errorf("%s!%s 缺少 ODS 公式缓存，无法导出数值。可用 JSONL 保留缺缓存状态", s.Sheet.Name, cellRef(c, row.Number))
 			}
 			if value == "" && !c.HasFormula && c.SourceType != "string" { // preserve intentionally styled blank cells
-				if style != "" {
-					if _, err := fmt.Fprintf(out, `<c r="%s"%s/>`, ref, style); err != nil {
-						return err
+				if hasStyle {
+					rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, true, styleID)
+					rowBuf = append(rowBuf, `/>`...)
+					if len(rowBuf) >= 64<<10 {
+						if _, err := out.Write(rowBuf); err != nil {
+							return err
+						}
+						rowBuf = rowBuf[:0]
 					}
 				}
 				continue
 			}
 			if opts.Mode != "display" {
 				if c.Type == "d" {
-					if _, err := fmt.Fprintf(out, `<c r="%s"%s t="d"><v>%s</v></c>`, ref, style, xmlText(value)); err != nil {
-						return err
+					rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+					rowBuf = append(rowBuf, ` t="d"><v>`...)
+					rowBuf = appendXMLText(rowBuf, value)
+					rowBuf = append(rowBuf, `</v></c>`...)
+					if len(rowBuf) >= 64<<10 {
+						if _, err := out.Write(rowBuf); err != nil {
+							return err
+						}
+						rowBuf = rowBuf[:0]
 					}
 					continue
 				}
 				if c.Type == "b" {
-					v := "0"
+					v := byte('0')
 					if strings.EqualFold(value, "TRUE") || value == "1" {
-						v = "1"
+						v = '1'
 					}
-					if _, err := fmt.Fprintf(out, `<c r="%s"%s t="b"><v>%s</v></c>`, ref, style, v); err != nil {
-						return err
+					rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+					rowBuf = append(rowBuf, ` t="b"><v>`...)
+					rowBuf = append(rowBuf, v)
+					rowBuf = append(rowBuf, `</v></c>`...)
+					if len(rowBuf) >= 64<<10 {
+						if _, err := out.Write(rowBuf); err != nil {
+							return err
+						}
+						rowBuf = rowBuf[:0]
 					}
 					continue
 				}
 				if c.Type == "e" {
-					if _, err := fmt.Fprintf(out, `<c r="%s"%s t="e"><v>%s</v></c>`, ref, style, xmlText(value)); err != nil {
-						return err
+					rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+					rowBuf = append(rowBuf, ` t="e"><v>`...)
+					rowBuf = appendXMLText(rowBuf, value)
+					rowBuf = append(rowBuf, `</v></c>`...)
+					if len(rowBuf) >= 64<<10 {
+						if _, err := out.Write(rowBuf); err != nil {
+							return err
+						}
+						rowBuf = rowBuf[:0]
 					}
 					continue
 				}
 				if (c.Type == "" || c.Type == "n") && isNumeric(value) {
-					if _, err := fmt.Fprintf(out, `<c r="%s"%s><v>%s</v></c>`, ref, style, xmlText(value)); err != nil {
-						return err
+					rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+					rowBuf = append(rowBuf, `><v>`...)
+					rowBuf = appendXMLText(rowBuf, value)
+					rowBuf = append(rowBuf, `</v></c>`...)
+					if len(rowBuf) >= 64<<10 {
+						if _, err := out.Write(rowBuf); err != nil {
+							return err
+						}
+						rowBuf = rowBuf[:0]
 					}
 					continue
 				}
 			}
-			if _, err := fmt.Fprintf(out, `<c r="%s"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, ref, style, xmlText(value)); err != nil {
-				return err
+			rowBuf = appendXLSXCellOpen(rowBuf, col, rowNumBytes, hasStyle, styleID)
+			rowBuf = append(rowBuf, ` t="inlineStr"><is><t xml:space="preserve">`...)
+			rowBuf = appendXMLText(rowBuf, value)
+			rowBuf = append(rowBuf, `</t></is></c>`...)
+			if len(rowBuf) >= 64<<10 {
+				if _, err := out.Write(rowBuf); err != nil {
+					return err
+				}
+				rowBuf = rowBuf[:0]
 			}
 		}
-		_, err := io.WriteString(out, `</row>`)
+		rowBuf = append(rowBuf, `</row>`...)
+		_, err := out.Write(rowBuf)
 		return err
 	}, report)
 	if err != nil {

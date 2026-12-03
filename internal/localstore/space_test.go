@@ -3,12 +3,16 @@ package localstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"excellens/internal/i18n"
 )
 
 func TestRestoreSpaceBudgetsMissingUnitsPerPhysicalVolume(t *testing.T) {
@@ -147,5 +151,59 @@ func TestBackupBudgetRejectsSourceGrowthBeforeCopy(t *testing.T) {
 	entries, err := os.ReadDir(parent)
 	if err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
+	}
+}
+
+func TestCheckAvailableSpaceResolvesParentAndLocalizesShortfall(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "does-not-exist", "stage")
+
+	// Mocked probe verifies deepest existing parent is passed and localized error matches.
+	var seen string
+	lowProbe := func(path string) (volumeSpace, error) {
+		seen = path
+		return volumeSpace{id: "vol", free: 32 << 20, block: 4096}, nil
+	}
+	err := checkAvailableSpace(nested, 64<<20, lowProbe)
+	if seen != root {
+		t.Fatalf("expected resolved parent %q, got %q", root, seen)
+	}
+	if err == nil || i18n.ErrorKey(err) != "diagnostic.localstore.space.insufficientDiskSpaceRequiredAvailable" {
+		t.Fatalf("expected insufficientDiskSpaceRequiredAvailable error, got %v", err)
+	}
+	enText := i18n.Locale("en").ErrorText(err)
+	if !strings.Contains(enText, "64.0 MB") || !strings.Contains(enText, "32.0 MB") || !strings.Contains(enText, root) {
+		t.Fatalf("unexpected formatted shortfall: %q", enText)
+	}
+
+	// Sufficient free space passes.
+	okProbe := func(string) (volumeSpace, error) {
+		return volumeSpace{id: "vol", free: 64 << 20, block: 4096}, nil
+	}
+	if err := checkAvailableSpace(nested, 64<<20, okProbe); err != nil {
+		t.Fatalf("exact threshold should succeed, got %v", err)
+	}
+
+	// Probe errors are wrapped cleanly.
+	boom := errors.New("probe failed")
+	err = checkAvailableSpace(nested, 64<<20, func(string) (volumeSpace, error) { return volumeSpace{}, boom })
+	if !errors.Is(err, boom) || i18n.ErrorKey(err) != "diagnostic.localstore.space.unableVerifyAvailableSpace" {
+		t.Fatalf("expected wrapped unableVerifyAvailableSpace, got %v", err)
+	}
+
+	// Non-directory path returns notCatalog.
+	filePath := filepath.Join(root, "file.txt")
+	put(t, root, "file.txt", "x")
+	err = checkAvailableSpace(filePath, 1, okProbe)
+	if i18n.ErrorKey(err) != "diagnostic.localstore.space.notCatalog" {
+		t.Fatalf("expected notCatalog for file path, got %v", err)
+	}
+
+	// Real OS check via exported CheckAvailableSpace.
+	if err := CheckAvailableSpace(nested, 1); err != nil {
+		t.Fatalf("real CheckAvailableSpace(1 byte) failed: %v", err)
+	}
+	if err := CheckAvailableSpace(nested, math.MaxUint64); i18n.ErrorKey(err) != "diagnostic.localstore.space.insufficientDiskSpaceRequiredAvailable" {
+		t.Fatalf("real CheckAvailableSpace(MaxUint64) got %v", err)
 	}
 }

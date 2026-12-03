@@ -61,6 +61,21 @@ interface ActiveTask {
 }
 
 const VALID_STATUSES = new Set<string>(['queued', 'running', 'done', 'error', 'cancelled']);
+const SERVER_WAIT_ENDPOINTS = new Set<string>([
+  '/api/analysis/query',
+  '/api/recipes/run',
+  '/api/reconcile',
+  '/api/analysis/tree',
+  '/api/analysis/clusters',
+  '/api/recipes/capture',
+  '/api/catalogue',
+  '/api/data-rules',
+  '/api/printing',
+  '/api/filter',
+]);
+const FAST_POLL_GUARD_MS = 50;
+const SERVER_WAIT_TIMEOUT_MS = 12 * 60 * 1000;
+const SERVER_WAIT_MAX_POLLS = 18_000;
 
 function makeAbortError(label: string): Error {
   const err = new Error(localize('ui.asyncJobs.canceled', { label }));
@@ -193,10 +208,22 @@ export class AsyncJobs<
       }
       task.id = started.jobId;
       if (!this.current(task)) throw makeAbortError(this.label);
-      for (let tick = 0; this.maxPolls === 0 || tick < this.maxPolls; tick++) {
-        const waitsOnServer = this.endpoint === '/api/analysis/query';
+      const waitsOnServer = SERVER_WAIT_ENDPOINTS.has(this.endpoint);
+      const deadline = waitsOnServer && this.maxPolls > 0 ? Date.now() + SERVER_WAIT_TIMEOUT_MS : 0;
+      const pollLimit =
+        this.maxPolls === 0
+          ? 0
+          : waitsOnServer
+            ? Math.max(this.maxPolls, SERVER_WAIT_MAX_POLLS)
+            : this.maxPolls;
+      for (
+        let tick = 0;
+        (pollLimit === 0 || tick < pollLimit) && (deadline === 0 || tick === 0 || Date.now() < deadline);
+        tick++
+      ) {
         if (!waitsOnServer) await this.sleep(tick < 12 ? 240 : 420);
         if (!this.current(task)) throw makeAbortError(this.label);
+        const pollStarted = performance.now();
         const status = await this.api(
           `${this.endpoint}/status?id=${encodeURIComponent(task.id)}${waitsOnServer ? '&wait=1' : ''}`,
           { signal: task.controller.signal },
@@ -223,6 +250,9 @@ export class AsyncJobs<
         }
         if (status.status === 'error' || status.status === 'cancelled') {
           throw new Error(status.error || localize('ui.asyncJobs.canceled', { label: this.label }));
+        }
+        if (waitsOnServer && performance.now() - pollStarted < FAST_POLL_GUARD_MS) {
+          await this.sleep(tick < 12 ? 240 : 420);
         }
       }
       throw new Error(localize('ui.asyncJobs.timeoutOccurredNarrowRangeTry', { label: this.label }));

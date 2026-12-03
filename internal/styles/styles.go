@@ -58,6 +58,7 @@ type Table struct {
 
 	compiledByID  map[int]*compiledFormat
 	anyASCIIMask  uint32
+	anyNonASCII   bool
 	compiledReady bool
 }
 
@@ -447,6 +448,7 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 		out.compiledByID[id] = compileFormat(id, code)
 	}
 	var anyMask uint32
+	var anyNonASCII bool
 	for i, xf := range sx.CellXfs {
 		xf = InheritXF(xf, sx.CellStyleXfs)
 		var visual VisualStyle
@@ -515,6 +517,9 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 			out.compiledByID[xf.NumFmtID] = compiled
 		}
 		anyMask |= compiled.asciiMask
+		if compiled.canEmitNonASCII {
+			anyNonASCII = true
+		}
 		out.Styles[i] = StyleInfo{
 			NumFmtID:      xf.NumFmtID,
 			SectionColors: SectionTextColors(xf.NumFmtID, out.NumFmts[xf.NumFmtID]),
@@ -528,6 +533,7 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 		anyMask = generalASCIIMask
 	}
 	out.anyASCIIMask = anyMask
+	out.anyNonASCII = anyNonASCII
 	out.compiledReady = true
 	return out
 }

@@ -32,9 +32,18 @@ func separatedRowWriter(out *bufio.Writer, s Selection, opts Options) func(int, 
 	}
 }
 
+type jsonlRow struct {
+	Cells     []cellRecord `json:"cells"`
+	OutputRow int          `json:"outputRow"`
+	Sheet     string       `json:"sheet"`
+	SourceRow int          `json:"sourceRow"`
+}
+
 func jsonlRowWriter(enc *json.Encoder, s Selection, opts Options) func(int, int, workbook.RowData) error {
+	var cells []cellRecord
+	record := jsonlRow{Sheet: s.Sheet.Name}
 	return func(original, output int, row workbook.RowData) error {
-		cells := make([]cellRecord, 0, len(row.Cells))
+		cells = cells[:0]
 		for _, c := range row.Cells {
 			if c.Raw == "" && !c.HasFormula && c.SourceType == "" {
 				continue
@@ -44,6 +53,9 @@ func jsonlRowWriter(enc *json.Encoder, s Selection, opts Options) func(int, int,
 		if len(cells) == 0 {
 			return nil
 		}
-		return enc.Encode(map[string]any{"sheet": s.Sheet.Name, "sourceRow": original, "outputRow": output, "cells": cells})
+		record.Cells = cells
+		record.OutputRow = output
+		record.SourceRow = original
+		return enc.Encode(&record)
 	}
 }

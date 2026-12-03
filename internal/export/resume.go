@@ -113,7 +113,7 @@ func writeResumeWindow(ctx context.Context, dst io.Writer, wb *workbook.Workbook
 	out := bufio.NewWriterSize(dst, 256<<10)
 	var emit func(int, int, workbook.RowData) error
 	var notices int64
-	read := workbook.RowReadOptions{FormatValue: true, IncludeFormula: true}
+	read := exportReadOptions(opts)
 	switch opts.Format {
 	case "csv", "tsv":
 		head := opts
@@ -127,7 +127,6 @@ func writeResumeWindow(ctx context.Context, dst io.Writer, wb *workbook.Workbook
 		enc.SetEscapeHTML(false)
 		emit = jsonlRowWriter(enc, s, opts)
 	case "html":
-		read.RichText, read.ConditionalFormats = opts.Styles, opts.Styles
 		emit = func(_ int, output int, row workbook.RowData) error {
 			n, err := writeHTMLRow(out, wb, s, opts, output, row)
 			notices += int64(n)

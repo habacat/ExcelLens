@@ -124,6 +124,38 @@ func (b *sqlBinder) bind(ctx context.Context, st sheetsql.Statement) (*sqlSheet,
 	return s, st, nil
 }
 
+func isPlainExactDecimal(s string) bool {
+	n := len(s)
+	if n == 0 || n > 38 {
+		return false
+	}
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		i = 1
+		if i >= n {
+			return false
+		}
+	}
+	digits := 0
+	dot := false
+	for ; i < n; i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if digits > 36 {
+				return false
+			}
+			continue
+		}
+		if c == '.' && !dot {
+			dot = true
+			continue
+		}
+		return false
+	}
+	return digits > 0
+}
+
 func sqlCellKindPtr(c *sqlCell, exists, textAmounts bool) byte {
 	if !exists {
 		return '0'
@@ -133,7 +165,7 @@ func sqlCellKindPtr(c *sqlCell, exists, textAmounts bool) byte {
 	}
 	switch c.typ {
 	case "", "n":
-		if _, ok := parseFastExactFixed(c.raw, false); ok {
+		if isPlainExactDecimal(c.raw) {
 			return 'n'
 		}
 		if _, ok := analysis.ParseResultNumber(c.raw); ok {
@@ -294,6 +326,58 @@ func (b *sqlBinder) bindUnion(ctx context.Context, st sheetsql.Statement) (*sqlS
 			}
 			u.plan.Branches = append(u.plan.Branches, sqlPlanBranch{Sources: names, Reads: []*sqlReadStep{}, Operators: []string{}})
 		}
+	}
+	u.unionPassThrough = func(ctx context.Context, off, n int, emit func(sqlResultRow) error) error {
+		u.operator("union-all")
+		seen := 0
+		stopped := errors.New("union consumer stopped")
+		var consumerErr error
+		for i, arm := range branches {
+			src := *arm.src
+			var branch *sqlPlanBranch
+			var started time.Time
+			if u.plan != nil {
+				branch = &u.plan.Branches[i]
+				branch.Executed = true
+				started = time.Now()
+				src.plan = &sqlExecutionPlan{Reads: []*sqlReadStep{}, Operators: []string{}}
+			}
+			src.limitBytes = u.limitBytes
+			src.limitRows = u.limitRows
+			src.strictOutput = u.strictOutput
+			src.sink = func(row sqlResultRow) error {
+				if branch != nil {
+					branch.Returned++
+				}
+				seen++
+				if seen <= off {
+					return nil
+				}
+				if err := emit(row); err != nil {
+					consumerErr = err
+					return stopped
+				}
+				if seen-off == n {
+					consumerErr = nil
+					return stopped
+				}
+				return nil
+			}
+			_, err := src.execute(ctx, arm.stmt, 0)
+			if branch != nil {
+				branch.Reads, branch.Operators = src.plan.Reads, src.plan.Operators
+				branch.ElapsedMs = float64(time.Since(started).Microseconds()) / 1000
+				u.plan.Reads = append(u.plan.Reads, branch.Reads...)
+				u.plan.BuildRows += src.plan.BuildRows
+			}
+			if errors.Is(err, stopped) {
+				return consumerErr
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	u.stream = func(ctx context.Context, columns []int, _ []sqlTest, visit func(sqlInput) error) error {
 		u.operator("union-all")

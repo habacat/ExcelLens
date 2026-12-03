@@ -384,3 +384,38 @@ func TestSessionReloadFencesLateRequestsAndPinsInFlightWork(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionConcurrentHotPathAcquireRelease(t *testing.T) {
+	isolateTestStorage(t)
+	root, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	ids := []string{randomID(), randomID(), randomID(), randomID()}
+	pages := []string{randomID(), randomID(), randomID(), randomID()}
+	for i := range ids {
+		if got := documentCall(root, ids[i], pages[i], "attach", "1"); got.Code != 204 {
+			t.Fatalf("attach %d failed: %d %s", i, got.Code, got.Body)
+		}
+	}
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			id := ids[worker%len(ids)]
+			page := pages[worker%len(pages)]
+			for range 100 {
+				s, err := root.acquireSession(id, "", sessionAccess{page: page, existingOnly: true})
+				if err != nil {
+					t.Errorf("acquireSession failed: %v", err)
+					return
+				}
+				_ = root.activeBrowserWorkbooks()
+				root.releaseSession(s)
+			}
+		}(g)
+	}
+	wg.Wait()
+}

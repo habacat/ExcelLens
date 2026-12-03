@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"sync"
 )
 
 // MaxResidentRowOffsets limits the heap used by a published worksheet index.
@@ -220,6 +221,12 @@ func DecodeRowOffsets(src []byte, dst []RowOffset) int {
 	return n
 }
 
+var rowOffsetChunkPool = sync.Pool{
+	New: func() any {
+		return new([rowOffsetChunkRows * DiskRowOffsetBytes]byte)
+	},
+}
+
 // WriteRowOffsets encodes and writes rows to w in large contiguous chunks
 // (~32 KiB) so downstream buffered writers and CRC32 hashers receive
 // SIMD-friendly slices without per-row interface dispatch.
@@ -227,7 +234,8 @@ func WriteRowOffsets(w io.Writer, rows []RowOffset) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	var chunk [rowOffsetChunkRows * DiskRowOffsetBytes]byte
+	chunk := rowOffsetChunkPool.Get().(*[rowOffsetChunkRows * DiskRowOffsetBytes]byte)
+	defer rowOffsetChunkPool.Put(chunk)
 	for len(rows) > 0 {
 		batch := min(len(rows), rowOffsetChunkRows)
 		encoded := EncodeRowOffsets(chunk[:0], rows[:batch])
@@ -333,7 +341,8 @@ func (s *RowOffsetStream) Flush() error {
 // chunks across resident, memory-mapped, and ODS run-compressed modes.
 func (idx *RowIndex) WriteOffsets(w io.Writer) error {
 	if idx.odsRuns != nil {
-		var chunk [rowOffsetChunkRows * DiskRowOffsetBytes]byte
+		chunk := rowOffsetChunkPool.Get().(*[rowOffsetChunkRows * DiskRowOffsetBytes]byte)
+		defer rowOffsetChunkPool.Put(chunk)
 		buf := chunk[:0]
 		emitted := 0
 		for _, r := range idx.odsRuns {

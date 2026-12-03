@@ -9,6 +9,8 @@ import (
 	"io"
 	"path"
 	"strconv"
+
+	"excellens/internal/zipread"
 )
 
 var ErrPreviewUnavailable = errors.New("preview unavailable")
@@ -100,6 +102,7 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 			return nil, e
 		}
 		defer zr.Close()
+		zipread.UseDeflate(&zr.Reader)
 		if fingerprintZip(zr.File) != w.Fingerprint {
 			return nil, errors.New("工作簿已改变，请重新打开")
 		}

@@ -372,6 +372,99 @@ func unescapeXMLAlloc(src []byte) ([]byte, bool) {
 	return unescapeXMLBytes(make([]byte, 0, len(src)), src)
 }
 
+type officeWindowCapture struct {
+	sbr      *sheetBufReader
+	data     []byte
+	pieces   []officePiece
+	selected bool
+	cursor   int64
+	flushed  int64
+	limit    int
+}
+
+func (c *officeWindowCapture) beforeFill(s *sheetBufReader) error {
+	if !c.selected || s.r <= 0 {
+		return nil
+	}
+	newBase := s.baseOff + int64(s.r)
+	if newBase <= c.flushed {
+		return nil
+	}
+	from := max(c.flushed, s.baseOff)
+	chunk := s.buf[int(from-s.baseOff):s.r]
+	// Allow up to 1 MiB transient lookahead headroom while xml.Decoder scans a
+	// boundary tag; exact c.limit is enforced when each piece closes.
+	if len(c.data)+len(chunk) > c.limit+(1<<20) {
+		return fmt.Errorf("%w：单次选区的工作表数据过大", ErrXLSX)
+	}
+	c.data = append(c.data, chunk...)
+	c.flushed = newBase
+	return nil
+}
+
+func (c *officeWindowCapture) startPiece(at int64) error {
+	c.selected = true
+	c.cursor = at
+	c.flushed = at
+	s := c.sbr
+	if s != nil && at < s.baseOff {
+		var ok bool
+		c.data, ok = s.appendRange(c.data, at, s.baseOff)
+		if !ok {
+			return ErrXLSX
+		}
+		if len(c.data) > c.limit+(1<<20) {
+			return fmt.Errorf("%w：单次选区的工作表数据过大", ErrXLSX)
+		}
+		c.flushed = s.baseOff
+	}
+	return nil
+}
+
+func (c *officeWindowCapture) endPiece(at int64) error {
+	if at < c.cursor {
+		return ErrXLSX
+	}
+	if at == c.cursor {
+		c.selected = false
+		return nil
+	}
+	pieceLen := int(at - c.cursor)
+	if c.flushed > at {
+		rewind := int(c.flushed - at)
+		if rewind > len(c.data) {
+			return ErrXLSX
+		}
+		c.data = c.data[:len(c.data)-rewind]
+		c.flushed = at
+	} else if at > c.flushed {
+		s := c.sbr
+		if s == nil {
+			return ErrXLSX
+		}
+		var ok bool
+		c.data, ok = s.appendRange(c.data, c.flushed, at)
+		if !ok {
+			return ErrXLSX
+		}
+		c.flushed = at
+	}
+	if len(c.data) > c.limit {
+		return fmt.Errorf("%w：单次选区的工作表数据过大", ErrXLSX)
+	}
+	localStart := len(c.data) - pieceLen
+	c.pieces = append(c.pieces, officePiece{local: localStart, source: int(c.cursor), length: pieceLen})
+	c.selected = false
+	return nil
+}
+
+func (c *officeWindowCapture) finish() error {
+	if c.selected && c.sbr != nil {
+		return c.endPiece(c.sbr.total)
+	}
+	return nil
+}
+
 type sheetBufReader struct {
 	ctx         context.Context
 	src         io.Reader
@@ -389,6 +482,29 @@ type sheetBufReader struct {
 	capturing   bool
 	record      []byte
 	recordStart int64
+	winCap      *officeWindowCapture
+}
+
+func (s *sheetBufReader) appendRange(dst []byte, from, to int64) ([]byte, bool) {
+	if to <= from {
+		return dst, true
+	}
+	if from < s.baseOff {
+		recEnd := min(to, s.baseOff)
+		if !s.capturing || from < s.recordStart || recEnd > s.recordStart+int64(len(s.record)) {
+			return dst, false
+		}
+		dst = append(dst, s.record[int(from-s.recordStart):int(recEnd-s.recordStart)]...)
+		from = recEnd
+	}
+	if from < to {
+		bufEnd := s.baseOff + int64(s.w)
+		if from < s.baseOff || to > bufEnd {
+			return dst, false
+		}
+		dst = append(dst, s.buf[int(from-s.baseOff):int(to-s.baseOff)]...)
+	}
+	return dst, true
 }
 
 func newSheetBufReaderFromBytes(ctx context.Context, data []byte) *sheetBufReader {
@@ -438,6 +554,12 @@ func (s *sheetBufReader) fill() error {
 		return err
 	}
 	if s.r > 0 {
+		if s.winCap != nil {
+			if err := s.winCap.beforeFill(s); err != nil {
+				s.err = err
+				return err
+			}
+		}
 		if s.r < s.w {
 			copy(s.buf, s.buf[s.r:s.w])
 			s.w -= s.r
@@ -1635,8 +1757,17 @@ func officeWalkFast(ctx context.Context, f *zip.File, handler *officeSheetDataHa
 		return err
 	}
 	defer raw.Close()
-	sbr, release := newSheetBufReader(ctx, raw, formats.EditOfficePartBytes, -1)
+	return officeWalkFastReader(ctx, raw, -1, nil, handler, visit)
+}
+
+func officeWalkFastReader(ctx context.Context, raw io.Reader, expectedSize int64, winCap *officeWindowCapture, handler *officeSheetDataHandler, visit func(xmlEvent) error) error {
+	sbr, release := newSheetBufReader(ctx, raw, formats.EditOfficePartBytes, expectedSize)
 	defer release()
+	if winCap != nil {
+		sbr.winCap = winCap
+		winCap.sbr = sbr
+		defer func() { winCap.sbr = nil }()
+	}
 
 	var onSheetData func(sbr *sheetBufReader, ns *nsTracker, closeName []byte) ([]byte, int, error)
 	if handler != nil {
@@ -1644,7 +1775,13 @@ func officeWalkFast(ctx context.Context, f *zip.File, handler *officeSheetDataHa
 			return scanOfficeSheetDataFast(ctx, sbr, ns, closeName, handler)
 		}
 	}
-	return walkWorksheetStream(ctx, sbr, visit, onSheetData)
+	if err := walkWorksheetStream(ctx, sbr, visit, onSheetData); err != nil {
+		return err
+	}
+	if winCap != nil {
+		return winCap.finish()
+	}
+	return nil
 }
 
 func scanOfficeSheetDataFast(

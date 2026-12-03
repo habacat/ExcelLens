@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"strings"
 	"time"
 
 	"excellens/internal/analysis"
 	"excellens/internal/buildinfo"
 	"excellens/internal/checkpoint"
 	"excellens/internal/formats"
+	"excellens/internal/i18n"
 	"excellens/internal/onlinedb"
 	"excellens/internal/sheetsql"
+	"excellens/internal/taskmanager"
 )
 
 const sqlResultBytes = 4 << 20
@@ -36,11 +37,103 @@ type sqlPage struct {
 func sanitizeLiveSQLValueKind(v onlinedb.Value, reuse bool) byte {
 	kind := v.Kind
 	if reuse && kind == onlinedb.Number {
-		if _, ok := analysis.ParseResultNumber(v.Raw); !ok {
-			kind = onlinedb.Text
+		if _, ok := parseFastExactFixed(v.Raw, false); !ok {
+			if _, ok := analysis.ParseResultNumber(v.Raw); !ok {
+				kind = onlinedb.Text
+			}
 		}
 	}
 	return kind
+}
+
+// makeLiveSQLRowCallback builds a row adapter for onlinedb scans. When
+// reuseBuffers is true (non-retaining consumers such as freeze and XLSX
+// export), it reuses the row slices and deduplicates kinds to avoid per-row
+// heap allocations.
+func makeLiveSQLRowCallback(sanitizeNumbers, reuseBuffers bool, emit func(sqlResultRow) error) func([]onlinedb.Value) error {
+	var (
+		vals      []string
+		cells     []*string
+		kindsBuf  []byte
+		lastKinds string
+	)
+	return func(values []onlinedb.Value) error {
+		n := len(values)
+		if reuseBuffers {
+			if len(vals) != n {
+				vals = make([]string, n)
+				cells = make([]*string, n)
+				kindsBuf = make([]byte, n)
+			}
+			for i, v := range values {
+				kind := sanitizeLiveSQLValueKind(v, sanitizeNumbers)
+				kindsBuf[i] = kind
+				if kind != onlinedb.Null {
+					vals[i] = v.Raw
+					cells[i] = &vals[i]
+				} else {
+					vals[i] = ""
+					cells[i] = nil
+				}
+			}
+			if string(kindsBuf) != lastKinds {
+				lastKinds = string(kindsBuf)
+			}
+			return emit(sqlResultRow{Values: cells, Kinds: lastKinds})
+		}
+		rowVals := make([]string, n)
+		rowCells := make([]*string, n)
+		if cap(kindsBuf) < n {
+			kindsBuf = make([]byte, n)
+		} else {
+			kindsBuf = kindsBuf[:n]
+		}
+		for i, v := range values {
+			kind := sanitizeLiveSQLValueKind(v, sanitizeNumbers)
+			kindsBuf[i] = kind
+			if kind != onlinedb.Null {
+				rowVals[i] = v.Raw
+				rowCells[i] = &rowVals[i]
+			}
+		}
+		if string(kindsBuf) != lastKinds {
+			lastKinds = string(kindsBuf)
+		}
+		return emit(sqlResultRow{Values: rowCells, Kinds: lastKinds})
+	}
+}
+
+func collectLiveSQLPage(stream sqlRowStream, reuse bool) (sqlPage, error) {
+	out := sqlPage{Columns: []string{}, Rows: []sqlResultRow{}}
+	limit, budget := sheetsql.PageSize, sqlResultBytes
+	if reuse {
+		limit, budget = analysis.MaxSheetRows, analysis.MaxWorkspaceBytes
+	}
+	err := stream(func(cols []string) error {
+		out.Columns = cols
+		if reuse && len(cols) > analysis.MaxSheetCols {
+			return fmt.Errorf("query result exceeds %d columns", analysis.MaxSheetCols)
+		}
+		return nil
+	}, func(row sqlResultRow) error {
+		if len(out.Rows) == limit {
+			out.More = true
+			return nil
+		}
+		budget -= sqlRowBytes(row)
+		if budget < 0 {
+			if reuse {
+				return i18n.Error("service.databaseQuery.workspaceMemoryBudgetExceeded", i18n.Args{"limit": formatByteLimit(analysis.MaxWorkspaceBytes)})
+			}
+			if len(out.Rows) == 0 {
+				return i18n.Error("service.databaseQuery.rowExceedsPageBudget", i18n.Args{"limit": formatByteLimit(sqlResultBytes)})
+			}
+			return i18n.Error("service.databaseQuery.previewMemoryBudgetExceeded", i18n.Args{"limit": formatByteLimit(sqlResultBytes)})
+		}
+		out.Rows = append(out.Rows, row)
+		return nil
+	})
+	return out, err
 }
 
 type databaseSQLRequest struct {
@@ -69,11 +162,11 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		a.serveCapturedSQL(w, r, in)
 		return
 	}
-	if !takeDatabaseSlot(w) {
-		return
-	}
-	defer func() { <-databaseSlots }()
 	if in.Output == "schema" {
+		if !takeDatabaseSlot(w) {
+			return
+		}
+		defer func() { <-databaseSlots }()
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
 		conn, err := onlinedb.Open(ctx, in.Connection)
@@ -116,6 +209,59 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, 400, errors.New("enter a name for the query result"))
 		return
 	}
+	if isSQLXLSX(in.Output) {
+		releaseExport, err := taskmanager.AcquireSlot(r.Context(), a.exportSem)
+		if err != nil {
+			writeFailure(w, 409, err)
+			return
+		}
+		defer releaseExport()
+		// Open the database lazily inside stream so upfront download slot
+		// rejection and disk preflight fail without taking databaseSlots or
+		// opening a remote connection.
+		a.serveSQLXLSX(w, r, in.Output, func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			select {
+			case databaseSlots <- struct{}{}:
+				defer func() { <-databaseSlots }()
+			default:
+				return i18n.Error("service.database.databaseConnectionBusyWaitCurrent")
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+			defer cancel()
+			conn, err := onlinedb.Open(ctx, in.Connection)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = conn.Close() }()
+			readDef := func(def onlinedb.ReadDefinition) error {
+				if len(def.Columns) > sheetsql.MaxFields {
+					return errors.New("use DESCRIBE sheet to list fields, then SELECT up to 128 columns")
+				}
+				cols := make([]string, len(def.Columns))
+				for i, c := range def.Columns {
+					cols[i] = c.Name
+				}
+				return begin(cols)
+			}
+			row := makeLiveSQLRowCallback(true, true, emit)
+			return conn.QueryResult(ctx, query, formats.ExcelRows-1, readDef, row)
+		})
+		return
+	}
+	if capture {
+		if err := a.preflightSQLStageSpace(); err != nil {
+			status := http.StatusInternalServerError
+			if i18n.ErrorKey(err) == "diagnostic.localstore.space.insufficientDiskSpaceRequiredAvailable" {
+				status = http.StatusInsufficientStorage
+			}
+			writeFailure(w, status, err)
+			return
+		}
+	}
+	if !takeDatabaseSlot(w) {
+		return
+	}
+	defer func() { <-databaseSlots }()
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
 	conn, err := onlinedb.Open(ctx, in.Connection)
@@ -124,7 +270,6 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = conn.Close() }()
-	out := sqlPage{Columns: []string{}, Rows: []sqlResultRow{}}
 	plan := &sqlExecutionPlan{Reads: []*sqlReadStep{}, Operators: []string{"database"}, CanExplain: query.Command() == "SELECT" && conn.CanExplain()}
 	w.Header().Set("Cache-Control", "no-store")
 	if explain {
@@ -133,11 +278,18 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 			writeFailure(w, 400, err)
 			return
 		}
-		writeJSON(w, sheetSQLResult{sqlPage: out, Command: query.Command(), Plan: plan})
+		writeJSON(w, sheetSQLResult{sqlPage: sqlPage{Columns: []string{}, Rows: []sqlResultRow{}}, Command: query.Command(), Plan: plan})
 		return
 	}
 	started := time.Now()
-	live := &sqlCapture{table: in.Table, source: conn.Source(), canExplain: plan.CanExplain}
+	live := &sqlCapture{
+		table:      in.Table,
+		source:     conn.Source(),
+		canExplain: plan.CanExplain,
+		budget:     a.sqlCaptureStageBudget(),
+		fileLimit:  a.sqlCaptureFileLimitBytes(),
+		checkSpace: a.sqlStageSpaceCheck(),
+	}
 	live.lineage = analysis.SQLLineage{SQL: in.SQL, Version: buildinfo.Version, Engine: live.source.Engine, Host: live.source.Host, Port: live.source.Port, Database: live.source.Database, Protocol: live.source.Protocol, ExecutedAt: started.UTC().Format(time.RFC3339Nano)}
 	for _, ref := range query.Sources() {
 		live.lineage.Sources = append(live.lineage.Sources, analysis.SQLSource{Name: ref.Name, Schema: ref.Schema})
@@ -155,22 +307,9 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 			}
 			return begin(live.columns)
 		}
-		row := func(values []onlinedb.Value) error {
-			cells := make([]*string, len(values))
-			var kinds strings.Builder
-			kinds.Grow(len(values))
-			for i, v := range values {
-				kind := sanitizeLiveSQLValueKind(v, reuse || capture || in.KeepPreview)
-				kinds.WriteByte(kind)
-				if kind != onlinedb.Null {
-					raw := v.Raw
-					cells[i] = &raw
-				}
-			}
-			return emit(sqlResultRow{Values: cells, Kinds: kinds.String()})
-		}
+		row := makeLiveSQLRowCallback(reuse || capture || in.KeepPreview, capture, emit)
 		switch {
-		case capture || isSQLXLSX(in.Output):
+		case capture:
 			return conn.QueryResult(ctx, query, formats.ExcelRows-1, readDef, row)
 		case reuse:
 			return conn.QueryResult(ctx, query, analysis.MaxSheetRows, readDef, row)
@@ -178,13 +317,9 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 			return conn.QueryTable(ctx, query, in.Page, readDef, row)
 		}
 	}
-	if isSQLXLSX(in.Output) {
-		a.serveSQLXLSX(w, r, in.Output, stream)
-		return
-	}
 	if capture {
 		if err := live.freeze(ctx, stream); err != nil {
-			writeFailure(w, 400, err)
+			writeFailure(w, sqlStageErrorStatus(err), err)
 			return
 		}
 		live.elapsedMs = float64(time.Since(started).Microseconds()) / 1000
@@ -202,28 +337,7 @@ func (a *App) handleDatabaseQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, first)
 		return
 	}
-	limit, budget := sheetsql.PageSize, sqlResultBytes
-	if reuse {
-		limit, budget = analysis.MaxSheetRows, analysis.MaxWorkspaceBytes
-	}
-	err = stream(func(cols []string) error {
-		out.Columns = cols
-		if reuse && len(cols) > analysis.MaxSheetCols {
-			return fmt.Errorf("query result exceeds %d columns", analysis.MaxSheetCols)
-		}
-		return nil
-	}, func(row sqlResultRow) error {
-		if len(out.Rows) == limit {
-			out.More = true
-			return nil
-		}
-		budget -= sqlRowBytes(row)
-		if budget < 0 {
-			return errors.New("SQL result exceeds memory budget; narrow the projection or filter")
-		}
-		out.Rows = append(out.Rows, row)
-		return nil
-	})
+	out, err := collectLiveSQLPage(stream, reuse)
 	if err != nil {
 		writeFailure(w, 400, err)
 		return

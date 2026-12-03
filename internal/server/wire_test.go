@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"excellens/internal/workbook"
 )
@@ -109,5 +111,75 @@ func TestCompactViewportHTTPKeepsFinancialTextAndStyle(t *testing.T) {
 	}
 	if small.Compact != 1 || len(small.Rows) != 1 || small.Rows[0].Cells[0].Raw != plain.Rows[0].Cells[0].Raw || small.Rows[0].Cells[1].Raw != "1234567890.000001" {
 		t.Fatal("compact HTTP changed values")
+	}
+}
+
+func TestWaitJobStatusWakesMetadataAndTaskHandlers(t *testing.T) {
+	isolateTestStorage(t)
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	path := filepath.Join(t.TempDir(), "wake.csv")
+	_ = os.WriteFile(path, []byte("a,b\n1,2\n"), 0600)
+	if err := app.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	wb := app.currentWorkbook()
+
+	// Exercise wait=1 immediate wakeup on a background metadata task (catalogue)
+	// and a dedicated task handler (export) without holding locks during wait.
+	catDone := make(chan struct{})
+	app.mu.Lock()
+	app.catalogueJobs["cat-wake"] = &catalogueTask{
+		ID:       "cat-wake",
+		Status:   "running",
+		Workbook: wb,
+		Meta:     wb.Sheets[0],
+		cancel:   func() {},
+		done:     catDone,
+	}
+	expDone := make(chan struct{})
+	app.exports["exp-wake"] = &ExportJob{
+		ID:     "exp-wake",
+		Status: "running",
+		wb:     wb,
+		cancel: func() {},
+		done:   expDone,
+	}
+	app.mu.Unlock()
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		app.mu.Lock()
+		app.catalogueJobs["cat-wake"].Status = "done"
+		close(catDone)
+		app.mu.Unlock()
+	}()
+	t0 := time.Now()
+	catResp := featureCall(t, app, "GET", "/api/catalogue/status?id=cat-wake&wait=1", "")
+	if catResp.Code != 200 || !strings.Contains(catResp.Body.String(), `"status":"done"`) {
+		t.Fatalf("catalogue wait=1 failed: %d %s", catResp.Code, catResp.Body.String())
+	}
+	if elapsed := time.Since(t0); elapsed >= 180*time.Millisecond {
+		t.Fatalf("catalogue wait=1 timed out instead of waking early: %v", elapsed)
+	}
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		job := app.exports["exp-wake"]
+		job.mu.Lock()
+		job.Status = "done"
+		job.mu.Unlock()
+		close(expDone)
+	}()
+	t1 := time.Now()
+	expResp := featureCall(t, app, "GET", "/api/export/status?id=exp-wake&wait=1", "")
+	if expResp.Code != 200 || !strings.Contains(expResp.Body.String(), `"status":"done"`) {
+		t.Fatalf("export wait=1 failed: %d %s", expResp.Code, expResp.Body.String())
+	}
+	if elapsed := time.Since(t1); elapsed >= 180*time.Millisecond {
+		t.Fatalf("export wait=1 timed out instead of waking early: %v", elapsed)
 	}
 }

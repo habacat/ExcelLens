@@ -95,20 +95,7 @@ func (a *App) clearDataRuleTasksLocked() []*dataRuleTask {
 }
 
 func (a *App) handleDataRuleStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	a.mu.RLock()
-	job := a.dataRuleJobs[r.URL.Query().Get("id")]
-	if job == nil || a.wb != job.Workbook || job.discarded {
-		a.mu.RUnlock()
-		writeMessage(w, 404, "service.dataRules.dataRuleTaskBecomeInvalid")
-		return
-	}
-	payload := metadataTaskPayload(responseLocale(w), job)
-	a.mu.RUnlock()
-	writeJSON(w, payload)
+	serveMetadataTaskStatus(a, w, r, a.dataRuleJobs, "service.dataRules.dataRuleTaskBecomeInvalid", nil)
 }
 
 func (a *App) dataRuleAction(w http.ResponseWriter, r *http.Request, clear bool) {

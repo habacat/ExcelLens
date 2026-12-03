@@ -71,3 +71,49 @@ test('invalid nested cells and unsupported wire versions are rejected before pub
   assert.deepEqual(decodeSheetPreview({ available: false, partial: true }), { available: false, partial: true });
   assert.throws(() => decodeSheetPreview({ available: true, partial: true }));
 });
+
+test('monomorphic wire unpack emits uniform CellData property shape and validates nested conditional payloads', () => {
+  const cf = {
+    style: { font: { bold: true }, background: '#ffeecc' },
+    matched: 1,
+    priorities: [1, 2],
+  };
+  const rows = unpackWireRows([
+    {
+      n: 3,
+      c: [
+        { c: 1, v: 'plain' },
+        {
+          c: 2,
+          v: '100',
+          d: '100.00',
+          t: 'n',
+          s: 4,
+          f: '=A3',
+          k: 31,
+          st: 'currency',
+          cu: 'CNY',
+          o: '#0055aa',
+          h: { kind: 'internal', sheet: 'Sheet1', ref: 'A1' },
+          x: { runs: [{ end: 3, font: { italic: true } }] },
+          q: cf,
+        },
+      ],
+    },
+  ]);
+  const plain = rows[0]?.cells[0];
+  const rich = rows[0]?.cells[1];
+  assert.ok(plain && rich);
+  assert.deepEqual(
+    Object.keys(plain),
+    Object.keys(rich),
+    'all unpacked CellData objects share one fixed property layout for V8 monomorphism',
+  );
+  assert.equal(rich.conditional, cf);
+  assert.throws(() =>
+    unpackWireRows([{ n: 1, c: [{ c: 1, v: '', q: { style: { font: { size: 'bad' } } } }] }]),
+  );
+  assert.throws(() =>
+    unpackWireRows([{ n: 1, c: [{ c: 1, v: '', q: { style: { font: {} }, priorities: ['1'] } }] }]),
+  );
+});

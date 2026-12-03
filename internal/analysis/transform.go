@@ -550,9 +550,3 @@ func numericOrEmpty(v Value) (*big.Rat, bool) {
 	}
 	return v.number()
 }
-func numericExactOrEmpty(v Value) (ExactNum, bool) {
-	if !v.Numeric || v.MissingCache {
-		return ExactNum{}, false
-	}
-	return v.exactNumber()
-}

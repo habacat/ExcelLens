@@ -1,107 +1,76 @@
 /**
- * Grid viewport rendering pipeline: font stacks, cell/border styling,
- * virtual geometry & canvas sizing, row/column resize & autofit, tile
- * fetching/projection/scheduling, canvas fallback tiles, incremental DOM
- * rendering, range frames, selection highlighting, and initial preview.
+ * Grid viewport rendering pipeline façade: virtual geometry & canvas sizing,
+ * tile fetching/projection/scheduling, cache lifecycle, initial preview, and
+ * delegation to ViewportDomRenderer and ViewportSelectionOverlay.
  */
-import { interfaceLocale, t as localize } from '../core/i18n.ts';
-import { GridAppearance } from './grid-appearance.ts';
-import type { ApiClient, MergeRange, SelectionArea, ToastTone } from '../contracts/common.ts';
+import { t as localize } from '../core/i18n.ts';
+import type { MergeRange, SelectionArea } from '../contracts/common.ts';
 import type { CellData, RowData, SheetViewportResponse } from '../contracts/workbook.ts';
 import { errorMessage } from '../core/display-format.ts';
-import { byId, requireButton, requireEl } from '../core/dom.ts';
-import type { FileFormatsRegistry } from '../core/formats.ts';
-import { CellPresenter, isTextCell, selectionFill, type ColumnLayoutItem } from './cell-view.ts';
-import { conditionalColor, sameConditional } from './conditional.ts';
-import type { FrozenPanes } from './freeze.ts';
-import { BASE_ROW, Geometry } from './geometry.ts';
+import { byId, requireEl } from '../core/dom.ts';
+import { decodeSheetPreview, decodeSheetViewport } from '../core/viewport-response.ts';
+import { CellPresenter } from './cell-view.ts';
 import { fontStack } from './display-font.ts';
-import { GridSizing } from './grid-sizing.ts';
-import { SelectionSeams } from './selection-seams.ts';
-import type { Pictures } from './images.ts';
-import type { MergedCells } from './merges.ts';
-import { MultiSelection, type SelectionHighlight } from './multi-selection.ts';
-import { hyperlinkVisitKey } from './navigation.ts';
 import {
-  paintCrosshairTails,
-  paintRangeFrames as paintRangeFrameBoxes,
-  type FrameArea,
-  type RangeFrameView,
-  type SeamEdges,
-} from './range-frame.ts';
-import { sameRichText } from './richtext.ts';
+  invalidateGridClientSize,
+  readGridClientSize,
+  refreshGridClientSize,
+} from './freeze.ts';
+import { BASE_ROW, Geometry } from './geometry.ts';
+import { GridAppearance } from './grid-appearance.ts';
+import { GridSizing } from './grid-sizing.ts';
+import type { SelectionHighlight } from './multi-selection.ts';
+import { hyperlinkVisitKey } from './navigation.ts';
 import { RowVisibility } from './row-visibility.ts';
 import type {
-  ColumnSelectionSpan,
   GridCellElement,
-  GridRowElement,
   ViewportEntry,
   ViewportRequest,
   ViewportRequestPosition,
-  WorkbookState,
 } from './state.ts';
-import { isTableHeader } from './table-headers.ts';
 import {
   estimateViewportBytes,
-  rowColumns,
   sameViewportRows,
   viewportCoversVisible,
   viewportHasHeadroom,
   viewportKey as makeViewportKey,
-  type TileCache,
 } from './viewport-cache.ts';
+import { ViewportDomRenderer } from './viewport-dom-renderer.ts';
 import { ViewportFallbackLayer } from './viewport-fallback.ts';
 import { ViewportScheduler, type SchedulerItem } from './viewport-scheduler.ts';
-import type { ScrollMotion, VirtualScroll } from './virtual-scroll.ts';
-import { decodeSheetPreview, decodeSheetViewport } from '../core/viewport-response.ts';
+import { ViewportSelectionOverlay } from './viewport-selection-overlay.ts';
+import {
+  DOM_MARGIN_BUDGET,
+  HEADER_BASE,
+  MAX_COLS_PER_REQUEST,
+  PREFETCH_CELL_BUDGET,
+  TEXT_SPILL_LOOKAHEAD,
+  VIEWPORT_CACHE_BUDGET,
+  type GridColumnLayout,
+  type ViewportPipelineDeps,
+  type VisibleRectInfo,
+} from './viewport-types.ts';
+
 export { BASE_ROW, BASE_COL } from './geometry.ts';
 export { fontStack, isKnownFont } from './display-font.ts';
+export {
+  HEADER_BASE,
+  DOM_MARGIN_BUDGET,
+  PREFETCH_CELL_BUDGET,
+  TEXT_SPILL_LOOKAHEAD,
+  MAX_ROWS_PER_REQUEST,
+  MAX_COLS_PER_REQUEST,
+  VIEWPORT_CACHE_BUDGET,
+  sameRenderedCell,
+  type GridColumnLayout,
+  type FinishedCellTemplate,
+  type VisibleRectInfo,
+  type ReferenceOverlayArea,
+  type ViewportPipelinePanels,
+  type ViewportPipelineDeps,
+} from './viewport-types.ts';
 
 const reread = <T>(read: () => T): T => read();
-
-/** Column layout used by the row mount loop: source column plus its letter and absolute offset. */
-interface GridColumnLayout extends ColumnLayoutItem {
-  readonly letter: string;
-  readonly left: number;
-}
-export const HEADER_BASE = 27;
-export const DOM_MARGIN_BUDGET = 2600;
-export const PREFETCH_CELL_BUDGET = 12000;
-export const TEXT_SPILL_LOOKAHEAD = 12;
-export const MAX_ROWS_PER_REQUEST = 150;
-export const MAX_COLS_PER_REQUEST = 80;
-export const VIEWPORT_CACHE_BUDGET = 24 * 1024 * 1024;
-
-export function sameRenderedCell(
-  a: CellData | null | undefined,
-  b: CellData | null | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b) return !a && !b;
-  return (
-    a.display === b.display &&
-    a.raw === b.raw &&
-    a.type === b.type &&
-    a.sourceType === b.sourceType &&
-    a.style === b.style &&
-    a.displayNumFmt === b.displayNumFmt &&
-    a.shortDate === b.shortDate &&
-    a.currency === b.currency &&
-    a.formula === b.formula &&
-    a.hasFormula === b.hasFormula &&
-    a.valueColor === b.valueColor &&
-    sameRichText(a.richText, b.richText) &&
-    sameConditional(a.conditional, b.conditional) &&
-    a.presentationOnly === b.presentationOnly &&
-    a.cacheMissing === b.cacheMissing &&
-    a.hyperlink?.kind === b.hyperlink?.kind &&
-    a.hyperlink?.sheet === b.hyperlink?.sheet &&
-    a.hyperlink?.ref === b.hyperlink?.ref &&
-    a.hyperlink?.url === b.hyperlink?.url &&
-    a.hyperlink?.tooltip === b.hyperlink?.tooltip &&
-    a.hyperlink?.display === b.hyperlink?.display
-  );
-}
 
 interface TileJobItem extends SchedulerItem {
   readonly request: ViewportRequest;
@@ -119,125 +88,8 @@ interface GridWorkJob {
   step(): void;
 }
 
-interface FinishedCellTemplate {
-  readonly node: GridCellElement;
-  readonly metadata: {
-    readonly _xlColumnLeft?: number;
-    readonly _xlColumnWidth?: number;
-    readonly _xlPaintKey?: string;
-    readonly _xlRichAllowed?: boolean;
-    readonly _xlRowPresentationNotice?: string;
-    readonly _xlborderRight?: string;
-    readonly _xlborderBottom?: string;
-    readonly _xlOuterLeft?: string;
-    readonly _xlOuterTop?: string;
-    readonly _xlNextCol?: number;
-  };
-}
-
 interface BrowserScheduler {
   postTask?(callback: () => void, options?: { readonly priority?: string }): Promise<void>;
-}
-
-interface BrowserInputScheduling {
-  isInputPending?(options?: { readonly includeContinuous?: boolean }): boolean;
-}
-
-export interface VisibleRectInfo {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-  readonly pane: 'body' | 'corner' | 'top' | 'left';
-  viewport?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-}
-
-export interface ReferenceOverlayArea {
-  readonly row1: number;
-  readonly row2: number;
-  readonly col1: number;
-  readonly col2: number;
-  readonly visual1?: number;
-  readonly visual2?: number;
-  readonly color?: string;
-}
-
-export interface ViewportPipelinePanels {
-  readonly editCopy?: {
-    readonly data?: { readonly document?: { readonly revision?: string | number } } | null;
-    readonly grid: {
-      readonly active: boolean;
-      project(sheet: string, ref: string, source: CellData | undefined): CellData | null | undefined;
-      schedulePosition(): void;
-      readonly ranges: {
-        paintCut(node: GridCellElement, sheet: string, row: number, col: number): void;
-      };
-      readonly entry: {
-        areas(sheet: string): readonly ReferenceOverlayArea[];
-      };
-      readonly fillHandle?: { readonly area?: ReferenceOverlayArea | null } | null;
-    };
-  } | null;
-  readonly traceUI?: { refreshPulse(): void } | null;
-  readonly bookmarkCenter?: {
-    readonly keys?: ReadonlySet<string>;
-    has(sheet: string, ref: string): boolean;
-  } | null;
-  readonly formulaInspector?: {
-    readonly active?: boolean;
-    decorateCell(cell: Element, row: number, col: number, sheet: string): void;
-  } | null;
-  readonly selectionInspector?: {
-    readonly hits?: ReadonlySet<string>;
-    decorateCell(cell: Element, ref: string, sheet: string): void;
-  } | null;
-  readonly selectionQuick?: { changed(): void } | null;
-  readonly transposeCenter?: { changed(): void } | null;
-  readonly cellExplanation?: { changed(): void } | null;
-  readonly profileCenter?: { changed(): void } | null;
-  readonly pictures?: Pictures | null;
-}
-
-export interface ViewportPipelineDeps {
-  readonly S: WorkbookState;
-  readonly api: ApiClient;
-  readonly fileFormats: FileFormatsRegistry;
-  readonly geometry: Geometry;
-  readonly mergedCells: MergedCells;
-  readonly virtualScroll: VirtualScroll;
-  readonly motion: ScrollMotion;
-  readonly tiles: TileCache;
-  readonly toast: (message: string, tone?: ToastTone) => void;
-  readonly colName: (col: number) => string;
-  readonly sourceRowLimit: () => number;
-  readonly sourceColLimit: () => number;
-  readonly getFrozenPanes: () => FrozenPanes;
-  readonly selectedColumnSpan: () => ColumnSelectionSpan | null;
-  readonly paintColumnSelection: () => void;
-  readonly selectColumnSpan: (anchor: number, end: number) => void;
-  readonly captureColumnSelection: () => void;
-  readonly crosshairCell: () => { readonly row: number; readonly col: number } | null;
-  readonly selectionHighlight: (areas?: readonly SelectionArea[]) => SelectionHighlight;
-  readonly isPrecedent: (row: number, col: number) => boolean;
-  readonly isSearchMatch: (sheet: string, ref: string) => boolean;
-  readonly updateSearchNavButtons: () => void;
-  readonly syncFilteredSelection: (through: number) => void;
-  readonly syncTableColumnHeaders: () => void;
-  readonly decorateTableColumnHeader: (head: HTMLElement, col: number) => boolean;
-  readonly finishSheetSwitch: (epoch: number, ready?: boolean) => void;
-  readonly startConditionalStats: (
-    sheetName: string,
-    epoch: number,
-    options?: { readonly refreshOnReady?: boolean },
-  ) => Promise<void>;
-  readonly visibleReferenceAreas?: (
-    refs: readonly ReferenceOverlayArea[],
-    filtered: boolean,
-    pinnedRows: number,
-    rowNumberByVisual: ReadonlyMap<number, number>,
-    activeMerge: (row: number, col: number) => MergeRange | null,
-  ) => readonly FrameArea[];
-  readonly panels: ViewportPipelinePanels;
 }
 
 export class ViewportPipeline {
@@ -254,21 +106,22 @@ export class ViewportPipeline {
   public foregroundLookups = 0;
   public foregroundHits = 0;
   private readonly fallback: ViewportFallbackLayer;
+  private readonly overlay: ViewportSelectionOverlay;
+  private readonly dom: ViewportDomRenderer;
   private gridWork: GridWorkJob | null = null;
   private lastViewportDemand: ViewportRequest | null = null;
-  private readonly finishedCells = new Map<string, FinishedCellTemplate>();
-  private finishedCellContext = '';
-  private readonly rowPool = new Map<number, GridRowElement>();
-  private poolCells = 0;
-  private readonly selectionSeams = new SelectionSeams();
 
   constructor(deps: ViewportPipelineDeps) {
     this.d = deps;
     this.appearance = new GridAppearance({
-      S: deps.S, api: deps.api, colName: deps.colName, toast: deps.toast,
-      rowTop: row => this.rowTop(row), colLeft: col => this.colLeft(col),
+      S: deps.S,
+      api: deps.api,
+      colName: deps.colName,
+      toast: deps.toast,
+      rowTop: (row) => this.rowTop(row),
+      colLeft: (col) => this.colLeft(col),
       activeMerge: (row, col) => this.activeMerge(row, col),
-      nextVisibleRow: row => this.nextVisibleRow(row),
+      nextVisibleRow: (row) => this.nextVisibleRow(row),
       repaint: () => {
         if (deps.S.previewOnly && deps.S.previewData && !deps.S.indexReady) {
           this.renderInitialPreview();
@@ -302,10 +155,16 @@ export class ViewportPipeline {
       this.readViewportTile(job, signal),
     );
     this.sizing = new GridSizing({
-      S: deps.S, geometry: deps.geometry, api: deps.api, toast: deps.toast,
-      colName: deps.colName, sourceColLimit: deps.sourceColLimit,
-      scale: () => this.scale(), rowHeight: row => this.rowHeight(row),
-      colWidth: col => this.colWidth(col), relayoutGrid: () => this.relayoutGrid(),
+      S: deps.S,
+      geometry: deps.geometry,
+      api: deps.api,
+      toast: deps.toast,
+      colName: deps.colName,
+      sourceColLimit: deps.sourceColLimit,
+      scale: () => this.scale(),
+      rowHeight: (row) => this.rowHeight(row),
+      colWidth: (col) => this.colWidth(col),
+      relayoutGrid: () => this.relayoutGrid(),
     });
     this.fallback = new ViewportFallbackLayer({
       state: deps.S,
@@ -330,6 +189,47 @@ export class ViewportPipeline {
       activeMerge: (row, col) => this.activeMerge(row, col),
       domReady: () => !this.gridWork,
       scheduleStylePaint: () => this.scheduleStylePaint(),
+    });
+    this.overlay = new ViewportSelectionOverlay({
+      d: deps,
+      cellPresenter: this.cellPresenter,
+      rowHeadWidth: () => this.rowHeadWidth,
+      headerHeight: () => this.headerHeight(),
+      getVirtualScrollTop: () => this.getVirtualScrollTop(),
+      sourceRowTop: (row) => this.sourceRowTop(row),
+      rowTop: (row) => this.rowTop(row),
+      colLeft: (col) => this.colLeft(col),
+      colTotal: (count) => this.colTotal(count),
+      sheetHeight: (count) => this.sheetHeight(count),
+      rowVisible: (row) => this.rowVisible(row),
+      activeMerge: (row, col) => this.activeMerge(row, col),
+    });
+    this.dom = new ViewportDomRenderer({
+      d: deps,
+      appearance: this.appearance,
+      sizing: this.sizing,
+      cellPresenter: this.cellPresenter,
+      rowHeadWidth: () => this.rowHeadWidth,
+      scale: () => this.scale(),
+      headerHeight: () => this.headerHeight(),
+      physicalCanvasHeight: (fullHeight, grid) => this.physicalCanvasHeight(fullHeight, grid),
+      sourceRowTop: (row) => this.sourceRowTop(row),
+      rowTop: (row) => this.rowTop(row),
+      rowHeight: (row) => this.rowHeight(row),
+      colLeft: (col) => this.colLeft(col),
+      colWidth: (col) => this.colWidth(col),
+      colTotal: (count) => this.colTotal(count),
+      sheetHeight: (count) => this.sheetHeight(count),
+      rowVisible: (row) => this.rowVisible(row),
+      nextVisibleRow: (row) => this.nextVisibleRow(row),
+      visibleSourceCount: (first, last) => this.visibleSourceCount(first, last),
+      activeMerge: (row, col) => this.activeMerge(row, col),
+      paintRangeCell: (node, row, col, visual) => this.overlay.paintRangeCell(node, row, col, visual),
+      scheduleRangeFrames: () => this.overlay.scheduleRangeFrames(),
+      paintRangeFrames: () => this.overlay.paintRangeFrames(),
+      cancelGridWork: () => this.cancelGridWork(),
+      hasGridWork: () => Boolean(this.gridWork),
+      scheduleViewport: (force) => this.scheduleViewport(force),
     });
   }
 
@@ -365,7 +265,7 @@ export class ViewportPipeline {
   }
 
   physicalCanvasHeight(fullHeight: number, grid: HTMLElement): number {
-    const physical = this.d.virtualScroll.configure(fullHeight, grid.clientHeight);
+    const physical = this.d.virtualScroll.configure(fullHeight, readGridClientSize(grid).height);
     this.d.S.virtualScrollScale = this.d.virtualScroll.scale;
     return physical;
   }
@@ -461,8 +361,11 @@ export class ViewportPipeline {
 
   syncFreezeScrollGutters(): void {
     const grid = requireEl('grid');
-    const vertical = Math.max(0, grid.offsetWidth - grid.clientWidth - grid.clientLeft);
-    const horizontal = Math.max(0, grid.offsetHeight - grid.clientHeight - grid.clientTop);
+    const clientWidth = grid.clientWidth;
+    const clientHeight = grid.clientHeight;
+    refreshGridClientSize(grid, clientWidth, clientHeight);
+    const vertical = Math.max(0, grid.offsetWidth - clientWidth - grid.clientLeft);
+    const horizontal = Math.max(0, grid.offsetHeight - clientHeight - grid.clientTop);
     const region = document.querySelector<HTMLElement>('.grid-region');
     if (region) {
       region.style.setProperty('--grid-v-scrollbar', `${vertical}px`);
@@ -481,12 +384,16 @@ export class ViewportPipeline {
     const height = this.headerHeight() + this.sheetHeight(rows);
     const canvas = requireEl('gridCanvas');
     const grid = requireEl('grid');
+    invalidateGridClientSize(grid);
+    const gridSize = readGridClientSize(grid);
+    refreshGridClientSize(grid, gridSize.width, gridSize.height);
     const oldLogicalScroll = this.getVirtualScrollTop();
-    canvas.style.width = `${Math.max(width, grid.clientWidth)}px`;
+    const canvasWidthPx = `${Math.max(width, gridSize.width)}px`;
+    canvas.style.width = canvasWidthPx;
     canvas.style.height = `${this.physicalCanvasHeight(height, grid)}px`;
     this.setVirtualScrollTop(oldLogicalScroll);
     this.followGridScroll(true);
-    canvas.style.setProperty('--canvas-width', `${Math.max(width, grid.clientWidth)}px`);
+    canvas.style.setProperty('--canvas-width', canvasWidthPx);
     canvas.style.setProperty('--row-height', `${this.rowHeight()}px`);
     canvas.style.setProperty('--col-width', `${this.colWidth()}px`);
     canvas.style.setProperty('--header-height', `${this.headerHeight()}px`);
@@ -495,7 +402,10 @@ export class ViewportPipeline {
     const rowsLayer = requireEl('rowsLayer');
     rowsLayer.style.top = `${this.headerHeight()}px`;
     rowsLayer.style.width = `${width}px`;
-    requireEl('gridStatus').textContent = localize('ui.viewportPipeline.usedAread2284fe', { detail: S.sheet ?? '', dimension: S.dimension });
+    requireEl('gridStatus').textContent = localize('ui.viewportPipeline.usedAread2284fe', {
+      detail: S.sheet ?? '',
+      dimension: S.dimension,
+    });
     this.syncFreezeScrollGutters();
     panels.pictures?.schedule();
   }
@@ -543,12 +453,10 @@ export class ViewportPipeline {
 
   viewportContext(): string {
     const { S, panels } = this.d;
-    return JSON.stringify([
-      S.book,
-      S.workbookKey,
-      S.sheet,
-      panels.editCopy?.grid.active ? (panels.editCopy.data?.document?.revision ?? 0) : null,
-    ]);
+    const rev = panels.editCopy?.grid.active
+      ? String(panels.editCopy.data?.document?.revision ?? 0)
+      : '';
+    return `${S.book}|${S.workbookKey}|${S.sheet ?? ''}|${rev}`;
   }
 
   viewportKey(request: ViewportRequest): string {
@@ -617,9 +525,10 @@ export class ViewportPipeline {
   getViewportRequest(): ViewportRequest {
     const { S, motion, getFrozenPanes } = this.d;
     const grid = requireEl('grid');
+    const gridSize = readGridClientSize(grid);
     const pinned = getFrozenPanes().effective();
-    const w = Math.max(1, grid.clientWidth - this.rowHeadWidth);
-    const h = Math.max(1, grid.clientHeight - this.headerHeight());
+    const w = Math.max(1, gridSize.width - this.rowHeadWidth);
+    const h = Math.max(1, gridSize.height - this.headerHeight());
     const top = this.getVirtualScrollTop();
     const left = grid.scrollLeft;
     const ph = this.sourceRowTop(pinned.rows + 1);
@@ -680,7 +589,10 @@ export class ViewportPipeline {
     };
     const rowStep = Math.max(
       1,
-      Math.min(4, Math.floor((DOM_MARGIN_BUDGET / (u2 - u1 + TEXT_SPILL_LOOKAHEAD + 6) - (v2 - v1 + 1)) / 3)),
+      Math.min(
+        4,
+        Math.floor((DOM_MARGIN_BUDGET / (u2 - u1 + TEXT_SPILL_LOOKAHEAD + 6) - (v2 - v1 + 1)) / 3),
+      ),
     );
     const r1 = Math.floor((v1 - 1) / rowStep) * rowStep + 1 - rowStep;
     const r2 = Math.ceil(v2 / rowStep) * rowStep + rowStep;
@@ -695,9 +607,18 @@ export class ViewportPipeline {
     const vy = moving ? motion.vy : 0;
     const renderHorizon = Math.max(48, Math.min(220, motion.renderMs + 36));
     const colLead = Math.min(w * 0.4, Math.abs(vx) * Math.min(72, renderHorizon));
-    const mountRank = Math.max(1, Math.min(Math.floor((u1 - 1) / 4) * 4 - 1, colRank(x0 - (vx < 0 ? colLead : 0))));
-    const mountEnd = Math.max(Math.ceil(u2 / 4) * 4 + 3, colRank(x1 + (vx > 0 ? colLead : 0)));
-    const cellRoom = Math.max(0, Math.floor(DOM_MARGIN_BUDGET / (mountEnd - mountRank + 1)) - (r2 - r1 + 1));
+    const mountRank = Math.max(
+      1,
+      Math.min(Math.floor((u1 - 1) / 4) * 4 - 1, colRank(x0 - (vx < 0 ? colLead : 0))),
+    );
+    const mountEnd = Math.max(
+      Math.ceil(u2 / 4) * 4 + 3,
+      colRank(x1 + (vx > 0 ? colLead : 0)),
+    );
+    const cellRoom = Math.max(
+      0,
+      Math.floor(DOM_MARGIN_BUDGET / (mountEnd - mountRank + 1)) - (r2 - r1 + 1),
+    );
     const rowLead = Math.min(h * 0.55, Math.abs(vy) * Math.min(72, renderHorizon));
     const mountR1 = Math.min(r1, Math.max(r1 - cellRoom, rowRank(y0 - (vy < 0 ? rowLead : 0))));
     const mountR2 = Math.max(r2, Math.min(r2 + cellRoom, rowRank(y1 + (vy > 0 ? rowLead : 0))));
@@ -709,8 +630,14 @@ export class ViewportPipeline {
     const aheadC = vx > 0 ? u2 + 0.6 * (reqC2 - u2) : u1 - 0.6 * (u1 - mountRank);
     const headRow = Math.max(1, Math.round(aheadR));
     const headCol = Math.max(1, Math.round(aheadC));
-    let tileRows = Math.min(96, Math.max(32, Math.ceil(h / Math.max(10, this.rowHeight()) / 16) * 32));
-    const tileCols = Math.min(48, Math.max(16, Math.ceil(w / Math.max(16, this.colWidth()) / 12) * 16));
+    let tileRows = Math.min(
+      96,
+      Math.max(32, Math.ceil(h / Math.max(10, this.rowHeight()) / 16) * 32),
+    );
+    const tileCols = Math.min(
+      48,
+      Math.max(16, Math.ceil(w / Math.max(16, this.colWidth()) / 12) * 16),
+    );
     while (tileRows * tileCols * this.bytesPerCell > VIEWPORT_CACHE_BUDGET / 8 && tileRows > 4) {
       tileRows = Math.ceil(tileRows / 2);
     }
@@ -905,7 +832,7 @@ export class ViewportPipeline {
       );
   }
 
-  // ---- Fallback Style Tiles ----
+  // ---- Fallback Style Tiles & Cache Lifecycle ----
 
   paintViewportFallback(req: ViewportRequest | null): void {
     if (!req) {
@@ -939,10 +866,7 @@ export class ViewportPipeline {
 
   releaseInactiveCaches(): void {
     const { S, tiles, getFrozenPanes } = this.d;
-    this.rowPool.clear();
-    this.poolCells = 0;
-    this.finishedCells.clear();
-    this.finishedCellContext = '';
+    this.dom.clearCaches();
     this.appearance.clearCache();
     this.sizing.clearCache();
     this.cellPresenter.clearCaches();
@@ -979,7 +903,7 @@ export class ViewportPipeline {
   releaseForWelcome(): void {
     const { S, getFrozenPanes } = this.d;
     this.invalidateViewport({ preserveDOM: false });
-    this.finishedCellContext = '';
+    this.dom.resetFinishedCellContext();
     this.columnVisibility = null;
     this.sizing.clearCache();
     this.cellPresenter.clearCaches();
@@ -1018,11 +942,8 @@ export class ViewportPipeline {
     this.paintViewportFallback(null);
     S.viewportForce = false;
     this.cancelGridWork();
-    this.rowPool.clear();
-    this.poolCells = 0;
+    this.dom.clearCaches();
     this.appearance.clearCache();
-    this.finishedCells.clear();
-    this.finishedCellContext = '';
     this.scheduler.reset();
     motion.reset();
     this.columnVisibilityKey = '';
@@ -1060,7 +981,11 @@ export class ViewportPipeline {
     this.gridWork = null;
   }
 
-  private applyViewport(entry: ViewportEntry, sliced: boolean, urgent = false): Promise<void> | undefined {
+  private applyViewport(
+    entry: ViewportEntry,
+    sliced: boolean,
+    urgent = false,
+  ): Promise<void> | undefined {
     const { S, panels } = this.d;
     this.cancelGridWork();
     if (!sliced || panels.editCopy?.grid.active) {
@@ -1082,7 +1007,7 @@ export class ViewportPipeline {
       for (const [v, row] of S.renderedRows) {
         const anchors = entry.data.anchors?.get(v);
         if ((v < displayStart || v > displayEnd) && !anchors) {
-          this.retireRow(row);
+          this.dom.retireRow(row);
           S.renderedRows.delete(v);
           S.rowNumberByVisual.delete(v);
           for (const node of row._xlCells?.values() ?? []) {
@@ -1107,7 +1032,7 @@ export class ViewportPipeline {
         };
       }
     }
-    const iterator = this.gridSteps(entry.data, entry.request, true, urgent ? 24 : 6, urgent);
+    const iterator = this.dom.gridSteps(entry.data, entry.request, true, urgent ? 24 : 6, urgent);
     let resolveFn: () => void = () => undefined;
     let rejectFn: (reason?: unknown) => void = () => undefined;
     const promise = new Promise<void>((ok, fail) => {
@@ -1268,10 +1193,14 @@ export class ViewportPipeline {
     } else {
       params.set('row', String(request.row));
     }
-    const data = await api(`/api/sheet?${params.toString()}`, {
-      signal,
-      activity: false,
-    }, decodeSheetViewport);
+    const data = await api(
+      `/api/sheet?${params.toString()}`,
+      {
+        signal,
+        activity: false,
+      },
+      decodeSheetViewport,
+    );
     if (signal.aborted || job.epoch !== S.sheetEpoch || request.context !== this.viewportContext()) {
       return undefined;
     }
@@ -1353,7 +1282,13 @@ export class ViewportPipeline {
         }
         return;
       }
-      if (ticket !== S.viewportRequest || expectedEpoch !== S.sheetEpoch || !reread(() => S.indexReady)) return;
+      if (
+        ticket !== S.viewportRequest ||
+        expectedEpoch !== S.sheetEpoch ||
+        !reread(() => S.indexReady)
+      ) {
+        return;
+      }
       const latest = this.getViewportRequest();
       if (!force && viewportHasHeadroom(S.window, latest)) return;
       entry = this.projectViewport(latest, received);
@@ -1378,7 +1313,11 @@ export class ViewportPipeline {
     const stylesReady = S.stylesReady;
     if (stylesReady) {
       await stylesReady;
-      if (ticket !== S.viewportRequest || expectedEpoch !== S.sheetEpoch || !reread(() => S.indexReady)) {
+      if (
+        ticket !== S.viewportRequest ||
+        expectedEpoch !== S.sheetEpoch ||
+        !reread(() => S.indexReady)
+      ) {
         return;
       }
     }
@@ -1414,7 +1353,10 @@ export class ViewportPipeline {
       this.updateCanvasSize();
       this.renderInitialPreview();
       finishSheetSwitch(epoch);
-      requireEl('gridStatus').textContent = localize('ui.viewportPipeline.firstScreenPreviewCompleteIndex', { name });
+      requireEl('gridStatus').textContent = localize(
+        'ui.viewportPipeline.firstScreenPreviewCompleteIndex',
+        { name },
+      );
     } catch {
       // Full indexing remains the authoritative validation path.
     }
@@ -1457,31 +1399,14 @@ export class ViewportPipeline {
     });
   }
 
-  // ---- DOM Rendering, Merges, Selection Classes & Range Frames ----
+  // ---- Delegated DOM Rendering & Selection Overlay ----
 
   resetGridDOM(): void {
-    const { S } = this.d;
-    S.renderedRows = new Map();
-    S.renderedScrollTop = requireEl('grid').scrollTop;
-    S.renderedHeadersKey = '';
-    requireEl('rowsLayer').replaceChildren();
-    requireEl('columnHeaders').replaceChildren();
+    this.dom.resetGridDOM();
   }
 
   followGridScroll(force = false): void {
-    const { S, virtualScroll, getFrozenPanes } = this.d;
-    if (virtualScroll.scale === 1) return;
-    const physical = requireEl('grid').scrollTop;
-    if (!S.renderedRows.size) {
-      S.renderedScrollTop = physical;
-      return;
-    }
-    if (!force && physical === S.renderedScrollTop) return;
-    const frozenHeight = S.filtered ? this.sourceRowTop(getFrozenPanes().effective().rows + 1) : 0;
-    for (const [visual, row] of S.renderedRows) {
-      row.style.top = `${virtualScroll.rowPosition(this.rowTop(visual) + frozenHeight, physical)}px`;
-    }
-    S.renderedScrollTop = physical;
+    this.dom.followGridScroll(force);
   }
 
   activeMerge(row: number, col: number): MergeRange | null {
@@ -1503,59 +1428,11 @@ export class ViewportPipeline {
     col: number,
     focus?: SelectionHighlight | null,
   ): void {
-    const { mergedCells, selectionHighlight } = this.d;
-    mergedCells.decorate(
-      node,
-      this.activeMerge(row, col),
-      row,
-      col,
-      (c) => this.colLeft(c),
-      (r) => this.rowTop(r),
-      (c) => this.colWidth(c),
-    );
-    if (node._xlMerge) {
-      const target = focus ? focus.mergeTarget : selectionHighlight().mergeTarget;
-      mergedCells.paintCrosshair(node, target, (c) => this.colLeft(c), (r) => this.rowTop(r));
-    }
-  }
-
-  private replaceCellText(node: HTMLElement, value: string): void {
-    if (node.firstElementChild?.classList.contains('cell-overflow-content')) {
-      node.firstElementChild.textContent = value;
-    } else if (node.firstChild?.nodeType === Node.TEXT_NODE) {
-      node.firstChild.nodeValue = value;
-    } else {
-      node.insertBefore(document.createTextNode(value), node.firstChild);
-    }
+    this.dom.decorateMergedCell(node, row, col, focus);
   }
 
   toggleFormulaView(): void {
-    const { S, toast, getFrozenPanes } = this.d;
-    S.showFormulas = !S.showFormulas;
-    requireButton('formulaViewBtn').setAttribute('aria-pressed', String(S.showFormulas));
-    if (S.viewportData) {
-      this.renderGrid(S.viewportData.data, S.viewportData.request);
-      getFrozenPanes().schedule(true);
-    } else {
-      for (const el of document.querySelectorAll<HTMLElement>('.grid-region .grid-cell')) {
-        const ref = el.dataset.ref ?? '';
-        const data = S.cellMap.get(ref) ?? S.frozenCellMap.get(ref);
-        this.replaceCellText(el, this.cellPresenter.value(data));
-        el.classList.toggle('formula-view-cell', Boolean(S.showFormulas && data?.hasFormula));
-      }
-    }
-    toast(S.showFormulas ? localize('ui.viewportPipeline.displayFormula') : localize('ui.viewportPipeline.displayValue'));
-  }
-
-  private updateGridCellGeometry(cell: GridCellElement, layout: GridColumnLayout): void {
-    if (cell._xlColumnLeft !== layout.left) {
-      cell.style.left = `${layout.left}px`;
-      cell._xlColumnLeft = layout.left;
-    }
-    if (cell._xlColumnWidth !== layout.width) {
-      cell.style.width = `${layout.width}px`;
-      cell._xlColumnWidth = layout.width;
-    }
+    this.dom.toggleFormulaView();
   }
 
   makeGridCell(
@@ -1565,15 +1442,7 @@ export class ViewportPipeline {
     visual: number,
     layout: GridColumnLayout,
   ): GridCellElement {
-    const { col, letter } = layout;
-    const ref = `${letter}${rowNumber}`;
-    const cell = this.cellPresenter.create(cellData, rowData, rowNumber, col);
-    cell.dataset.ref = ref;
-    cell.dataset.row = String(rowNumber);
-    cell.dataset.col = String(col);
-    cell.dataset.visualIndex = String(visual);
-    this.updateGridCellGeometry(cell, layout);
-    return cell;
+    return this.dom.makeGridCell(cellData, rowData, rowNumber, visual, layout);
   }
 
   paintRangeCell(
@@ -1581,1042 +1450,29 @@ export class ViewportPipeline {
     row: number,
     col: number,
     visual: number,
-    list: readonly SelectionArea[] = MultiSelection.areas(this.d.S),
+    list?: readonly SelectionArea[],
   ): void {
-    const { S, panels } = this.d;
-    if (panels.editCopy?.grid.active && S.sheet) {
-      panels.editCopy.grid.ranges.paintCut(node, S.sheet, row, col);
-    }
-    const through = S.filtered ? S.selectedFrozenThrough || 0 : 0;
-    const inside = list.some((area) =>
-      MultiSelection.contains(area, row, col, visual, S.filtered, through),
-    );
-    if (inside) {
-      const style = this.cellPresenter.style(node._xlModel, node._xlRowStyle) ?? {};
-      const foreground =
-        S.showFormulas && node._xlModel?.hasFormula
-          ? '#315d8b'
-          : S.showStyles
-            ? conditionalColor(node._xlModel, style)
-            : undefined;
-      const colorKey = `${style.background ?? ''}|${foreground ?? ''}`;
-      if (node._xlRangeColor !== colorKey) {
-        node._xlRangeColor = colorKey;
-        node.style.setProperty('--range-fill', selectionFill(style.background, foreground));
-      }
-    }
-    if (node._xlInRange !== inside) {
-      node._xlInRange = inside;
-      node.classList.toggle('range-cell', inside);
-    }
+    this.overlay.paintRangeCell(node, row, col, visual, list);
   }
-
-
 
   scheduleRangeFrames(): void {
-    const { S } = this.d;
-    if (S.rangeFrameRaf) return;
-    S.rangeFrameRaf = requestAnimationFrame(() => {
-      S.rangeFrameRaf = 0;
-      this.paintRangeFrames();
-    });
+    this.overlay.scheduleRangeFrames();
   }
 
-  paintRangeFrames(areas: readonly SelectionArea[] = MultiSelection.areas(this.d.S)): void {
-    const { S, crosshairCell, getFrozenPanes, visibleReferenceAreas, panels } = this.d;
-    if (S.rangeFrameRaf) {
-      cancelAnimationFrame(S.rangeFrameRaf);
-      S.rangeFrameRaf = 0;
-    }
-    const layer = requireEl('rangeFrames');
-    const visible = S.indexReady || S.previewOnly;
-    const rangeAreas = areas;
-    layer.parentElement?.classList.toggle('has-range', visible && rangeAreas.length > 0);
-    const single = visible && !rangeAreas.length ? S.selected : null;
-    const hasCrosshair = visible && (rangeAreas.length > 0 || Boolean(S.selected));
-    const tails = requireEl('crosshairTails');
-    tails.hidden = !hasCrosshair;
-    layer.parentElement?.classList.toggle('has-cell-selection', Boolean(single));
-    let frameAreas: readonly SelectionArea[] = rangeAreas;
-    if (single) {
-      const merge = this.activeMerge(single.row, single.col);
-      frameAreas = [
-        {
-          row1: merge?.row ?? single.row,
-          col1: merge?.col ?? single.col,
-          row2: merge?.endRow ?? single.row,
-          col2: merge?.endCol ?? single.col,
-          visual1: S.selectedVisualIndex,
-          visual2: S.selectedVisualIndex,
-        },
-      ];
-    }
-    const references = byId('formulaEntryFrames');
-    const refs: ReferenceOverlayArea[] =
-      visible && panels.editCopy?.grid.active && S.sheet
-        ? [...panels.editCopy.grid.entry.areas(S.sheet)]
-        : [];
-    if (visible && panels.editCopy?.grid.active && panels.editCopy.grid.fillHandle?.area) {
-      refs.push(panels.editCopy.grid.fillHandle.area);
-    }
-    if (
-      !layer.childElementCount &&
-      !frameAreas.length &&
-      !references?.childElementCount &&
-      !refs.length
-    ) {
-      return;
-    }
-    const pinned = S.indexReady ? getFrozenPanes().effective() : { rows: 0, cols: 0 };
-    const grid = requireEl('grid');
-    const frozenHeight = this.sourceRowTop(pinned.rows + 1);
-    let seamsFn: ((x1: number, x2: number, y1: number, y2: number) => SeamEdges) | null = null;
-    const view: RangeFrameView = {
-      width: grid.clientWidth,
-      height: grid.clientHeight,
-      left: grid.scrollLeft,
-      top: this.getVirtualScrollTop(),
-      header: this.headerHeight(),
-      rowHead: this.rowHeadWidth,
-      frozenWidth: this.colLeft(pinned.cols + 1),
-      frozenHeight,
-      colLeft: (c) => this.colLeft(c),
-      rowBounds: (row, visual = row) =>
-        S.filtered && row > pinned.rows
-          ? [frozenHeight + this.rowTop(visual), frozenHeight + this.rowTop(visual + 1)]
-          : [this.sourceRowTop(row), this.sourceRowTop(row + 1)],
-      seams: (x1, x2, y1, y2) => {
-        seamsFn ??= this.selectionSeams.measure(S, getFrozenPanes().cells, this.d.colName, r => this.rowVisible(r), (r,c) => this.activeMerge(r,c), view, pinned);
-        return seamsFn(x1, x2, y1, y2);
-      },
-    };
-    paintRangeFrameBoxes(layer, visible ? frameAreas : [], view);
-    if (hasCrosshair) {
-      let tailAreas: readonly SelectionArea[];
-      if (single) {
-        const focus = crosshairCell() ?? single;
-        const visual = S.filtered ? S.selectedVisualIndex : focus.row;
-        const showRow = !S.filtered || focus.row <= pinned.rows || visual > 0;
-        tailAreas = [
-          {
-            row1: showRow ? focus.row : 0,
-            row2: showRow ? focus.row : 0,
-            col1: focus.col,
-            col2: focus.col,
-            visual1: visual,
-            visual2: visual,
-          },
-        ];
-      } else if (S.wholeRowSelected && S.selected) {
-        const visual = S.filtered ? S.selectedVisualIndex : S.selected.row;
-        const showRow = !S.filtered || S.selected.row <= pinned.rows || visual > 0;
-        tailAreas = [
-          {
-            row1: showRow ? S.selected.row : 0,
-            row2: showRow ? S.selected.row : 0,
-            col1: 0,
-            col2: 0,
-            visual1: visual,
-            visual2: visual,
-          },
-        ];
-      } else {
-        tailAreas = rangeAreas;
-      }
-      paintCrosshairTails(
-        tails,
-        tailAreas,
-        view,
-        this.colTotal(S.maxCol),
-        this.sheetHeight(S.filtered ? S.filterTotal : S.maxRow),
-      );
-    }
-    if (references && (refs.length || references.childElementCount)) {
-      const shown: readonly FrameArea[] = visibleReferenceAreas
-        ? visibleReferenceAreas(refs, S.filtered, pinned.rows, S.rowNumberByVisual, (r, c) =>
-            this.activeMerge(r, c),
-          )
-        : refs.map((r) => ({ ...r, visual1: r.visual1 ?? 0, visual2: r.visual2 ?? 0 }));
-      paintRangeFrameBoxes(references, shown, view, 2);
-    }
-  }
-
-  private decorateGridCell(
-    cell: GridCellElement,
-    row: number,
-    col: number,
-    ref: string,
-    focus: SelectionHighlight,
-  ): void {
-    const { S, isPrecedent, isSearchMatch, selectedColumnSpan, panels } = this.d;
-    const sheet = S.sheet ?? '';
-    cell.classList.toggle('selected', S.selected?.ref === ref);
-    cell.classList.toggle('active-column', focus.hasCol(col));
-    cell.classList.toggle('precedent', S.traceRefs.length > 0 && isPrecedent(row, col));
-    cell.classList.toggle('search-match', isSearchMatch(sheet, ref));
-    this.paintRangeCell(cell, row, col, Number(cell.dataset.visualIndex));
-    const columnSpan = selectedColumnSpan();
-    cell.classList.toggle(
-      'column-range-cell',
-      Boolean(columnSpan && col >= columnSpan.start && col <= columnSpan.end),
-    );
-    cell.classList.toggle('audit-marked', Boolean(panels.bookmarkCenter?.has(sheet, ref)));
-    panels.formulaInspector?.decorateCell(cell, row, col, sheet);
-    panels.selectionInspector?.decorateCell(cell, ref, sheet);
-  }
-
-  private retireRow(row: GridRowElement): void {
-    const { S } = this.d;
-    row.remove();
-    const cells = row._xlCells?.size ?? 0;
-    if (!cells || row._xlSheetEpoch !== S.sheetEpoch || cells > 384 || row._xlHeavy) return;
-    const visual = Number(row.dataset.visualIndex);
-    const old = this.rowPool.get(visual);
-    if (old) this.poolCells -= old._xlCells?.size ?? 0;
-    this.rowPool.delete(visual);
-    this.rowPool.set(visual, row);
-    this.poolCells += cells;
-    while (this.poolCells > 384) {
-      const oldest = this.rowPool.entries().next().value;
-      if (!oldest) break;
-      const [k, r] = oldest;
-      this.rowPool.delete(k);
-      this.poolCells -= r._xlCells?.size ?? 0;
-    }
+  paintRangeFrames(areas?: readonly SelectionArea[]): void {
+    this.overlay.paintRangeFrames(areas);
   }
 
   renderGrid(data: SheetViewportResponse, request: ViewportRequest): void {
-    const interrupted = Boolean(this.gridWork);
-    this.cancelGridWork();
-    const steps = this.gridSteps(data, request, false);
-    steps.next();
-    if (interrupted) this.scheduleViewport();
-  }
-
-  private *gridSteps(
-    data: SheetViewportResponse,
-    request: ViewportRequest,
-    sliced: boolean,
-    sliceBudget = sliced ? 6 : 0,
-    retain = false,
-  ): Generator<void, void, void> {
-    const {
-      S,
-      fileFormats,
-      geometry,
-      mergedCells,
-      motion,
-      virtualScroll,
-      colName,
-      toast,
-      selectedColumnSpan,
-      selectionHighlight,
-      syncTableColumnHeaders,
-      updateSearchNavButtons,
-      getFrozenPanes,
-      panels,
-    } = this.d;
-    const started = performance.now();
-    let sliceStart = started;
-    let cpuMs = 0;
-    const initialDecor = S.decorVersion;
-    this.cellPresenter.prepare(data.rows);
-    if (data.hyperlinkError && S.linkErrorSheet !== S.sheet) {
-      S.linkErrorSheet = S.sheet ?? '';
-      toast(localize('ui.viewportPipeline.failureReadWorksheetHyperlinkMetadata'), 'error');
-    }
-    const hh = this.headerHeight();
-    const canvas = requireEl('gridCanvas');
-    const rowExtent = S.filtered ? data.totalRows : S.maxRow;
-    const width = this.rowHeadWidth + this.colTotal(S.maxCol);
-    const height = hh + this.sheetHeight(rowExtent);
-    const grid = requireEl('grid');
-    const frozen = getFrozenPanes();
-    const pinned = request.position?.pinned ?? frozen.effective();
-    const pinnedHeight = S.filtered ? this.sourceRowTop(pinned.rows + 1) : 0;
-    const measured = sliced ? request.position : null;
-    const canvasWidth = `${Math.max(width, measured?.w ?? grid.clientWidth)}px`;
-    const canvasHeight = `${measured?.h ? virtualScroll.configure(height, measured.h) : this.physicalCanvasHeight(height, grid)}px`;
-    S.virtualScrollScale = virtualScroll.scale;
-    if (canvas.hasAttribute('data-viewport') !== S.indexReady) {
-      canvas.toggleAttribute('data-viewport', S.indexReady);
-    }
-    if (canvas.style.width !== canvasWidth) canvas.style.width = canvasWidth;
-    if (canvas.style.height !== canvasHeight) canvas.style.height = canvasHeight;
-    if (canvas.style.getPropertyValue('--canvas-width') !== canvasWidth) {
-      canvas.style.setProperty('--canvas-width', canvasWidth);
-    }
-
-    const columns: readonly number[] = data.columns?.length
-      ? data.columns
-      : Array.from({ length: data.colCount }, (_, i) => data.startCol + i);
-    const visibleColumns = columns.filter((col) => !S.hiddenColumns.has(col));
-    const focus = selectionHighlight();
-    const headerKey = `${visibleColumns.join(',')}|${S.zoom}|${geometry.version}|${window.devicePixelRatio}|${S.indexReady}|${S.textHeaderRevision}|${this.rowHeadWidth}|${S.sheetEpoch}`;
-    const commitHeaders = (): void => {
-      if (S.renderedHeadersKey !== headerKey) {
-        this.renderColumnHeaders(visibleColumns, width, selectionHighlight());
-        S.renderedHeadersKey = headerKey;
-      }
-    };
-    const rowDataByNumber = new Map<number, RowData>();
-    if (!S.filtered) {
-      for (const row of data.rows) rowDataByNumber.set(row.number, row);
-    }
-
-    const models = new Map<string, CellData>();
-    const rowNumbers = new Map<number, number>();
-    for (const row of data.rows) {
-      for (const cell of row.cells) models.set(`${colName(cell.col)}${row.number}`, cell);
-    }
-    const previous = S.renderedRows;
-    const next = retain ? new Map(previous) : new Map<number, GridRowElement>();
-    const newNodes = document.createDocumentFragment();
-    const firstVisual = request.displayStart;
-    const lastVisual = S.filtered
-      ? Math.min(data.totalRows, request.displayStart + data.rows.length - 1)
-      : Math.min(S.maxRow, request.displayEnd);
-    let reusedRows = 0;
-    let createdRows = 0;
-    let createdCells = 0;
-    let liveRoom = sliced && sameViewportRows(S.window, request) ? DOM_MARGIN_BUDGET : 0;
-    if (liveRoom) {
-      for (const row of previous.values()) liveRoom -= row._xlCells?.size ?? 0;
-    }
-    const lastCol = (columns.at(-1) ?? data.startCol) + 1;
-    const rowPaintWidth = `${this.rowHeadWidth + this.colLeft(lastCol)}px`;
-    const layoutFor = (col: number): GridColumnLayout => ({
-      col,
-      letter: colName(col),
-      left: this.rowHeadWidth + this.colLeft(col),
-      width: this.colWidth(col),
-    });
-    const bodyLayouts = visibleColumns.map(layoutFor);
-    const layoutVersion = `${geometry.version}|${S.zoom}|${window.devicePixelRatio || 1}`;
-    const paintKey = this.cellPresenter.paintKey();
-    const cellContext = [
-      S.sheetEpoch,
-      layoutVersion,
-      paintKey,
-      this.rowHeadWidth,
-      S.source?.format ?? '',
-    ].join('|');
-    if (cellContext !== this.finishedCellContext) {
-      this.finishedCells.clear();
-      this.finishedCellContext = cellContext;
-    }
-    const numericPadding =
-      S.showStyles && fileFormats.source(S.source?.format).styled ? 5 * this.scale() : 14;
-    const extraMarks = Boolean(
-      S.range ||
-        S.multiRanges.length ||
-        selectedColumnSpan() ||
-        S.traceRefs.length ||
-        (S.sheet && S.searchHitMap.get(S.sheet)?.size) ||
-        panels.bookmarkCenter?.keys?.size ||
-        panels.formulaInspector?.active ||
-        panels.selectionInspector?.hits?.size ||
-        panels.editCopy?.grid.active,
-    );
-    const mountStart = request.mountColStart ?? visibleColumns[0] ?? 1;
-    const mountLeft = this.rowHeadWidth + this.colLeft(mountStart);
-    const replacedRows: GridRowElement[] = [];
-    const updates: {
-      readonly row: GridRowElement;
-      readonly cells: Map<number, GridCellElement>;
-      readonly newCells: DocumentFragment;
-      readonly remove: GridCellElement[];
-      readonly below: number | undefined;
-    }[] = [];
-    const reusable = S.reusableSheetRows;
-    const restoring = Boolean(reusable && S.reusableSheetData === data);
-    S.reusableSheetRows = null;
-    S.reusableSheetData = null;
-    const rowsLayer = requireEl('rowsLayer');
-    const physicalScroll = measured?.physical ?? grid.scrollTop;
-    if (sliced && virtualScroll.scale !== 1) this.followGridScroll();
-    const visuals: number[] = [...(data.anchors?.keys() ?? [])].filter((r) => r < firstVisual);
-    for (
-      let r = firstVisual;
-      r <= lastVisual;
-      r = S.filtered ? r + 1 : this.nextVisibleRow(r + 1) || Infinity
-    ) {
-      visuals.push(r);
-    }
-    if (sliced) {
-      const priority = (v: number): number => {
-        if (v < firstVisual) return -3;
-        if (v >= request.visibleStart && v <= request.visibleEnd) {
-          const row = previous.get(v);
-          return !row?._xlCells?.has(request.visibleColStart) ||
-            !row._xlCells.has(request.visibleColEnd)
-            ? 0
-            : 2;
-        }
-        return (motion.vy < 0 ? v < request.visibleStart : v > request.visibleEnd) ? 1 : 3;
-      };
-      const order = new Map<number, number>(visuals.map((v) => [v, priority(v)]));
-      visuals.sort(
-        (a, b) =>
-          (order.get(a) ?? 0) - (order.get(b) ?? 0) || (motion.vy > 0 ? b - a : a - b),
-      );
-    }
-    const navScheduling = (navigator as { readonly scheduling?: BrowserInputScheduling }).scheduling;
-    const sheet = S.sheet ?? '';
-
-    for (const visual of visuals) {
-      const extra = data.anchors?.get(visual);
-      const columnLayouts = extra
-        ? [
-            ...extra
-              .filter((c) => visual < firstVisual || c < data.startCol)
-              .sort((a, b) => a - b)
-              .map(layoutFor),
-            ...(visual < firstVisual ? [] : bodyLayouts),
-          ]
-        : bodyLayouts;
-      if (!S.filtered && !this.rowVisible(visual)) continue;
-      const rowData = S.filtered ? data.rows[visual - request.displayStart] : rowDataByNumber.get(visual);
-      if (S.filtered && !rowData) continue;
-      const rowNumber = rowData?.number ?? visual;
-      rowNumbers.set(visual, rowNumber);
-      const oldRow = previous.get(visual);
-      const savedRow = reusable?.get(visual);
-      let row: GridRowElement | undefined = savedRow ?? oldRow;
-      const pooled = !row ? this.rowPool.get(visual) : undefined;
-      if (pooled) {
-        this.rowPool.delete(visual);
-        this.poolCells -= pooled._xlCells?.size ?? 0;
-        if (pooled.dataset.row === String(rowNumber)) {
-          row = pooled;
-          row._xlDecorVersion = -1;
-          newNodes.appendChild(row);
-        }
-      }
-      if (savedRow?.dataset.row === String(rowNumber)) {
-        savedRow._xlSheetEpoch = S.sheetEpoch;
-        savedRow._xlDecorVersion = -1;
-        if (savedRow.parentElement !== rowsLayer) newNodes.appendChild(savedRow);
-      }
-      if (oldRow && oldRow !== row) replacedRows.push(oldRow);
-      if (row && (row.dataset.row !== String(rowNumber) || row._xlSheetEpoch !== S.sheetEpoch)) {
-        replacedRows.push(row);
-        row = undefined;
-      }
-      if (!row) {
-        createdRows++;
-        row = document.createElement('div');
-        row.className = 'grid-row';
-        row.dataset.visualIndex = String(visual);
-        row.dataset.row = String(rowNumber);
-        row._xlSheetEpoch = S.sheetEpoch;
-        row.style.width = rowPaintWidth;
-        row._xlCells = new Map<number, GridCellElement>();
-        const rowHead = document.createElement('div');
-        rowHead.className = 'row-head';
-        rowHead.textContent = String(rowNumber);
-        const grip = document.createElement('span');
-        grip.className = 'row-resize-grip';
-        this.sizing.bindResizeGrip(grip, 'row', rowNumber);
-        rowHead.append(grip);
-        row.appendChild(rowHead);
-        newNodes.appendChild(row);
-      } else {
-        reusedRows++;
-        if (row.style.width !== rowPaintWidth) row.style.width = rowPaintWidth;
-      }
-      const logicalTop = this.rowTop(visual) + pinnedHeight;
-      const topScroll = sliced && virtualScroll.scale !== 1 ? S.renderedScrollTop : physicalScroll;
-      const topPx = `${virtualScroll.rowPosition(logicalTop, topScroll)}px`;
-      const heightPx = `${this.rowHeight(visual)}px`;
-      if (row.style.top !== topPx) row.style.top = topPx;
-      if (row.style.height !== heightPx) {
-        row.style.height = heightPx;
-        row.style.setProperty('--row-height', heightPx);
-      }
-      const headChild = row.firstElementChild;
-      if (headChild instanceof HTMLElement && headChild.style.height !== heightPx) {
-        headChild.style.height = heightPx;
-      }
-      row.classList.toggle('active-row', focus.hasRow(rowNumber, visual));
-      row.classList.toggle('whole-row-selected', S.wholeRowSelected && S.selected?.row === rowNumber);
-      const tableMode = isTableHeader(S.autoFilter);
-      row.classList.toggle('table-header-row', tableMode && S.autoFilter?.row === rowNumber);
-      row.classList.toggle(
-        'table-band',
-        Boolean(
-          tableMode &&
-            S.autoFilter &&
-            rowNumber > S.autoFilter.row &&
-            (visual - S.autoFilter.row) % 2 === 0,
-        ),
-      );
-      let byColumn: Record<number, CellData | undefined> = rowColumns(rowData) ?? {};
-      if (panels.editCopy?.grid.active) {
-        byColumn = { ...byColumn };
-        for (const { col, letter } of columnLayouts) {
-          byColumn[col] =
-            panels.editCopy.grid.project(sheet, `${letter}${rowNumber}`, byColumn[col]) ??
-            undefined;
-        }
-      }
-      const belowRow = S.filtered
-        ? data.rows[visual + 1 - request.displayStart]
-        : rowDataByNumber.get(this.nextVisibleRow(rowNumber + 1));
-      const belowColumns: Record<number, CellData | undefined> = rowColumns(belowRow) ?? {};
-      const redecorate = row._xlDecorVersion !== S.decorVersion;
-      const newCells = document.createDocumentFragment();
-      const existingCells = (row._xlCells ??= new Map<number, GridCellElement>());
-      const cells = retain ? new Map(existingCells) : new Map<number, GridCellElement>();
-      const remove: GridCellElement[] = [];
-      const stableRows =
-        row._xlBelow === belowRow?.number &&
-        row._xlLayoutVersion === layoutVersion &&
-        !panels.editCopy?.grid.active;
-      const stableColumns = row._xlGridKey === headerKey;
-      const mergeFree =
-        S.filtered ||
-        !mergedCells.root ||
-        !mergedCells.intersect(
-          rowNumber,
-          belowRow?.number ?? rowNumber + 1,
-          bodyLayouts[0]?.col ?? 1,
-          lastCol,
-        ).length;
-      row._xlHeavy = Boolean(
-        rowData?.cells.some(
-          (c) =>
-            Boolean(c.richText) ||
-            Boolean(c.conditional) ||
-            c.raw.length + c.display.length + (c.formula?.length ?? 0) > 512,
-        ),
-      );
-
-      for (let layoutIndex = 0; layoutIndex < columnLayouts.length; layoutIndex++) {
-        if (
-          sliced &&
-          columnLayouts.length > 48 &&
-          (layoutIndex & 7) === 0 &&
-          performance.now() - sliceStart >= sliceBudget
-        ) {
-          cpuMs += performance.now() - sliceStart;
-          yield;
-          sliceStart = performance.now();
-        }
-        const layout = columnLayouts[layoutIndex];
-        if (!layout) continue;
-        const col = layout.col;
-        const cellData = byColumn[col];
-        const ref = `${layout.letter}${rowNumber}`;
-        if (col < mountStart) {
-          const merge = this.activeMerge(rowNumber, col);
-          if (
-            !(merge?.row === rowNumber && merge.col === col && merge.endCol >= mountStart) &&
-            !(
-              cellData &&
-              layout.left +
-                this.cellPresenter.spillWidth(
-                  cellData,
-                  byColumn,
-                  columnLayouts,
-                  layoutIndex,
-                  rowData?.style,
-                  rowNumber,
-                ) >
-                mountLeft
-            )
-          ) {
-            continue;
-          }
-        }
-        let cell = existingCells.get(col);
-        if (cell) cells.set(col, cell);
-        const nextCol = columnLayouts[layoutIndex + 1]?.col;
-        if (
-          sliced &&
-          cell &&
-          stableRows &&
-          !redecorate &&
-          !cellData?.richText &&
-          !cellData?.conditional &&
-          !cellData?.hyperlink &&
-          cell._xlRowPresentationNotice === (rowData?.presentationNotice ?? '') &&
-          cell._xlRowStyle === (rowData?.style ?? 0) &&
-          cell._xlModel === (cellData ?? null) &&
-          (mergeFree ||
-            (!this.activeMerge(rowNumber, col) &&
-              !this.activeMerge(rowNumber, nextCol ?? col + 1) &&
-              !this.activeMerge(belowRow?.number ?? rowNumber + 1, col) &&
-              !this.activeMerge(belowRow?.number ?? rowNumber + 1, nextCol ?? col + 1)))
-        ) {
-          const interior =
-            layoutIndex > 0 &&
-            cell._xlNextCol === nextCol &&
-            cell._xlColumnLeft === layout.left &&
-            cell._xlColumnWidth === layout.width;
-          if (stableColumns || (interior && !isTextCell(cellData))) continue;
-        }
-        const replaced = Boolean(
-          cell &&
-            (!sameRenderedCell(cell._xlModel, cellData) ||
-              cell._xlRowStyle !== (rowData?.style ?? 0) ||
-              this.cellPresenter.needsPaint(cell, cellData, rowData)),
-        );
-        if (replaced && cell) {
-          const freshNode = this.makeGridCell(cellData, rowData, rowNumber, visual, layout);
-          remove.push(cell);
-          newCells.appendChild(freshNode);
-          cells.set(col, freshNode);
-          cell = freshNode;
-          createdCells++;
-        }
-        const fresh = !cell || replaced;
-        const needsDecoration = fresh || redecorate;
-        let templateKey: string | null = null;
-        let cloned = false;
-        if (
-          !cell &&
-          mergeFree &&
-          belowRow &&
-          nextCol &&
-          cellData &&
-          (!cellData.type || cellData.type === 'n') &&
-          !cellData.conditional &&
-          !cellData.richText &&
-          !cellData.hyperlink &&
-          !cellData.cacheMissing &&
-          !byColumn[nextCol]?.conditional &&
-          !belowColumns[col]?.conditional &&
-          !belowColumns[nextCol]?.conditional &&
-          !rowData?.presentationNotice &&
-          !S.showFormulas &&
-          !panels.editCopy?.grid.active &&
-          rowNumber !== S.autoFilter?.row
-        ) {
-          const metric = this.cellPresenter.numberMetrics(cellData, rowData?.style);
-          if (metric && metric.width <= layout.width - numericPadding + 0.25) {
-            const outerLeft = layoutIndex === 0 && col > 1 && layout.left === this.rowHeadWidth;
-            templateKey = [
-              cellData.style ?? rowData?.style ?? 0,
-              cellData.valueColor ?? '',
-              cellData.hasFormula,
-              byColumn[nextCol]?.style ?? rowData?.style ?? 0,
-              belowColumns[col]?.style ?? belowRow.style ?? 0,
-              belowColumns[nextCol]?.style ?? belowRow.style ?? 0,
-              this.rowTop(visual) === 0,
-              outerLeft,
-            ].join('|');
-            const saved = this.finishedCells.get(templateKey);
-            if (saved) {
-              cell = saved.node.cloneNode(false) as GridCellElement;
-              cell.textContent = metric.text;
-              cell.dataset.ref = ref;
-              cell.dataset.row = String(rowNumber);
-              cell.dataset.col = String(col);
-              cell.dataset.visualIndex = String(visual);
-              Object.assign(cell, saved.metadata, {
-                _xlModel: cellData,
-                _xlRowStyle: rowData?.style ?? 0,
-              });
-              cells.set(col, cell);
-              newCells.appendChild(cell);
-              createdCells++;
-              cloned = true;
-            }
-          }
-        }
-        if (!cell) {
-          cell = this.makeGridCell(cellData, rowData, rowNumber, visual, layout);
-          cells.set(col, cell);
-          newCells.appendChild(cell);
-          createdCells++;
-        }
-        this.updateGridCellGeometry(cell, layout);
-        cell._xlNextCol = nextCol;
-        if (!cloned) {
-          this.appearance.updateSharedBorders(
-            cell,
-            cellData,
-            rowData,
-            nextCol ? byColumn[nextCol] : null,
-            rowData,
-            belowColumns[col],
-            belowRow,
-            {
-              nextCol,
-              belowRightCell: nextCol ? belowColumns[nextCol] : null,
-              mergeFree,
-              columns: visibleColumns,
-              firstRow: firstVisual,
-              lastRow: lastVisual,
-              rows: rowDataByNumber,
-              cellMap: models,
-              outerLeft: layoutIndex === 0 && col > 1,
-              outerTop: this.rowTop(visual) === 0,
-            },
-          );
-        }
-        if (layoutIndex === 0 && headChild instanceof HTMLElement &&
-            (!pinned.cols || !frozen.paintLeftRowHeader(headChild, visual, rowNumber))) {
-          if (col === 1) {
-            this.appearance.paintRowHeaderBorder(headChild, cellData, rowData, belowColumns[1], belowRow);
-          } else if (headChild.classList.contains('row-head-bordered')) {
-            this.appearance.paintRowHeaderBorder(headChild);
-          }
-        }
-        if (!mergeFree || cell._xlMerge || cell._xlCovered) {
-          this.decorateMergedCell(cell, rowNumber, col, focus);
-        }
-        if (
-          !templateKey &&
-          (!restoring || !savedRow || replaced) &&
-          (cellData || cell._xlOverflowSpan || cell._xlNumericSpan)
-        ) {
-          this.cellPresenter.overflow(cell, cellData, byColumn, columnLayouts, layoutIndex);
-        }
-        if (templateKey && !cloned && !cell.childElementCount && !cell.title) {
-          const metadata: FinishedCellTemplate['metadata'] = {
-            _xlColumnLeft: cell._xlColumnLeft,
-            _xlColumnWidth: cell._xlColumnWidth,
-            _xlPaintKey: cell._xlPaintKey,
-            _xlRichAllowed: cell._xlRichAllowed,
-            _xlRowPresentationNotice: cell._xlRowPresentationNotice,
-            _xlborderRight: cell._xlborderRight,
-            _xlborderBottom: cell._xlborderBottom,
-            _xlOuterLeft: cell._xlOuterLeft,
-            _xlOuterTop: cell._xlOuterTop,
-            _xlNextCol: cell._xlNextCol,
-          };
-          if (this.finishedCells.size >= 1024) this.finishedCells.clear();
-          this.finishedCells.set(templateKey, {
-            node: cell.cloneNode(false) as GridCellElement,
-            metadata,
-          });
-        }
-        if (fresh && !extraMarks) {
-          if (S.selected?.ref === ref) cell.classList.add('selected');
-          if (focus.hasCol(col)) cell.classList.add('active-column');
-        } else if (needsDecoration) {
-          this.decorateGridCell(cell, rowNumber, col, ref, focus);
-        }
-      }
-      if (!oldRow && newCells.childNodes.length) row.appendChild(newCells);
-      for (const [col, existingCell] of existingCells) {
-        if (!cells.has(col)) remove.push(existingCell);
-      }
-      if (sliced && liveRoom > 0 && (!oldRow || row === oldRow)) {
-        const additions: [number, GridCellElement][] = [];
-        for (const [col, node] of cells) {
-          if (!oldRow?._xlCells?.has(col)) additions.push([col, node]);
-        }
-        if (additions.length && additions.length <= liveRoom) {
-          liveRoom -= additions.length;
-          if (!oldRow) {
-            if (virtualScroll.scale !== 1) {
-              row.style.top = `${virtualScroll.rowPosition(logicalTop, S.renderedScrollTop)}px`;
-            }
-            rowsLayer.append(row);
-            previous.set(visual, row);
-          }
-          const ready = document.createDocumentFragment();
-          for (const [col, node] of additions) {
-            if (node.parentNode !== row) ready.appendChild(node);
-            existingCells.set(col, node);
-            if (node._xlModel && node.dataset.ref) S.cellMap.set(node.dataset.ref, node._xlModel);
-          }
-          if (ready.childNodes.length) row.appendChild(ready);
-          S.rowNumberByVisual.set(visual, rowNumber);
-        }
-      }
-      updates.push({ row, cells, newCells, remove, below: belowRow?.number });
-      next.set(visual, row);
-      const spent = sliced ? performance.now() - sliceStart : 0;
-      if (
-        sliced &&
-        (spent >= sliceBudget ||
-          (spent >= 3 && navScheduling?.isInputPending?.({ includeContinuous: true })))
-      ) {
-        cpuMs += performance.now() - sliceStart;
-        yield;
-        sliceStart = performance.now();
-      }
-    }
-
-    commitHeaders();
-    for (const { row, cells, newCells, remove, below } of updates) {
-      if (newCells.childNodes.length) row.appendChild(newCells);
-      for (const cell of remove) {
-        if (cell.parentNode === row) cell.remove();
-      }
-      row._xlCells = cells;
-      row._xlGridKey = headerKey;
-      row._xlBelow = below;
-      row._xlLayoutVersion = layoutVersion;
-      row._xlDecorVersion = initialDecor;
-    }
-    if (retain) {
-      for (const [visual, row] of next) {
-        if (!rowNumbers.has(visual)) rowNumbers.set(visual, Number(row.dataset.row));
-        for (const node of row._xlCells?.values() ?? []) {
-          if (node._xlModel && node.dataset.ref && !models.has(node.dataset.ref)) {
-            models.set(node.dataset.ref, node._xlModel);
-          }
-        }
-      }
-    }
-    S.cellMap = models;
-    S.rowNumberByVisual = rowNumbers;
-    rowsLayer.appendChild(newNodes);
-    for (const row of replacedRows) row.remove();
-    for (const [visual, row] of previous) {
-      if (!next.has(visual)) this.retireRow(row);
-    }
-    S.renderedRows = next;
-    S.renderedScrollTop = physicalScroll;
-    if (sliced) this.followGridScroll(true);
-    if (!sliced) syncTableColumnHeaders();
-    if (sliced && S.decorVersion !== initialDecor) {
-      const current = selectionHighlight();
-      for (const [visual, row] of next) {
-        const number = Number(row.dataset.row);
-        row.classList.toggle('active-row', current.hasRow(number, visual));
-        row.classList.toggle(
-          'whole-row-selected',
-          S.wholeRowSelected && S.selected?.row === number,
-        );
-        for (const [col, node] of row._xlCells ?? []) {
-          this.decorateMergedCell(node, number, col, current);
-          this.decorateGridCell(node, number, col, node.dataset.ref ?? '', current);
-        }
-        row._xlDecorVersion = S.decorVersion;
-      }
-    }
-    if (S.selected || S.range || S.multiRanges.length) {
-      if (sliced) this.scheduleRangeFrames();
-      else this.paintRangeFrames();
-    }
-    const hasVisibleRows = S.filtered ? data.rows.length > 0 : this.visibleSourceCount(1, S.maxRow) > 0;
-    const gridEmpty = requireEl('gridEmpty');
-    gridEmpty.hidden = hasVisibleRows;
-    if (!hasVisibleRows) {
-      gridEmpty.textContent = S.filtered
-        ? localize('ui.viewportPipeline.thereNoVisibleFilterRecords')
-        : localize('ui.viewportPipeline.thereNoVisibleRowsAll');
-    }
-    this.updateGridStatus(data);
-    panels.editCopy?.grid.schedulePosition();
-    panels.traceUI?.refreshPulse();
-    updateSearchNavButtons();
-    S.renderMetrics = {
-      commits: S.renderMetrics.commits + 1,
-      reusedRows,
-      createdRows,
-      createdCells,
-      lastMs: Math.round((cpuMs + performance.now() - sliceStart) * 100) / 100,
-    };
-    motion.observe('render', performance.now() - started);
-  }
-
-  private renderColumnHeaders(
-    columns: readonly number[],
-    width: number,
-    focus: SelectionHighlight,
-  ): void {
-    const {
-      S,
-      colName,
-      selectedColumnSpan,
-      decorateTableColumnHeader,
-      selectColumnSpan,
-      captureColumnSelection,
-      paintColumnSelection,
-    } = this.d;
-    const fragment = document.createDocumentFragment();
-    const corner = document.createElement('div');
-    corner.className = 'column-head corner';
-    corner.textContent = '';
-    corner.style.width = `${this.rowHeadWidth}px`;
-    corner.style.height = `${this.headerHeight()}px`;
-    fragment.appendChild(corner);
-    for (const col of columns) {
-      const head = document.createElement('div');
-      const span = selectedColumnSpan();
-      const activeCol = focus.hasCol(col);
-      head.className =
-        'column-head' +
-        (activeCol ? ' active' : '') +
-        (span && col >= span.start && col <= span.end ? ' column-selected' : '');
-      head.style.left = `${this.rowHeadWidth + this.colLeft(col)}px`;
-      head.style.width = `${this.colWidth(col)}px`;
-      head.style.height = `${this.headerHeight()}px`;
-      head.dataset.col = String(col);
-      if (!decorateTableColumnHeader(head, col)) {
-        const label = document.createElement('span');
-        label.textContent = colName(col);
-        head.appendChild(label);
-      }
-      const grip = document.createElement('span');
-      grip.className = 'column-resize-grip';
-      this.sizing.bindResizeGrip(grip, 'col', col);
-      head.append(grip);
-      head.addEventListener('click', (event: MouseEvent) => {
-        if (
-          event.target instanceof Element &&
-          event.target.closest('.column-resize-grip,.column-filter,.auto-filter-button')
-        ) {
-          return;
-        }
-        if (event.detail === 0) {
-          selectColumnSpan(event.shiftKey ? (S.columnAnchor || col) : col, col);
-          captureColumnSelection();
-        }
-      });
-      fragment.appendChild(head);
-    }
-    const headers = requireEl('columnHeaders');
-    headers.style.width = `${width}px`;
-    headers.style.height = `${this.headerHeight()}px`;
-    headers.replaceChildren(fragment);
-    paintColumnSelection();
-  }
-
-  private updateGridStatus(data: SheetViewportResponse): void {
-    const { S } = this.d;
-    const sheet = S.sheet ?? '';
-    if (S.previewOnly) {
-      requireEl('gridStatus').textContent = localize('ui.viewportPipeline.firstScreenPreviewCompleteIndex7822e2f', { sheet });
-      return;
-    }
-    const total = S.filtered ? data.totalRows : S.maxRow;
-    const filterText = S.filtered ? ` ${localize('ui.viewportPipeline.rowsAfterFilteringMarked', { total: total.toLocaleString(interfaceLocale()) })}` : '';
-    const tableText = isTableHeader(S.autoFilter)
-      ? ` ${localize('ui.viewportPipeline.headerRow', { row: S.autoFilter.row, detail: S.autoFilter.detected ? localize('ui.viewportPipeline.automatic') : '' })}`
-      : '';
-    const label = localize('ui.viewportPipeline.usedArea', { sheet, dimension: S.dimension, filterText, tableText });
-    const gridStatus = requireEl('gridStatus');
-    if (gridStatus.textContent !== label) gridStatus.textContent = label;
-    requireEl('filterStatus').hidden = !S.filtered;
-    requireButton('clearFilterBtn').disabled = !S.filtered;
+    this.dom.renderGrid(data, request);
   }
 
   applySelectionClasses(): void {
-    const { S, mergedCells, crosshairCell, getFrozenPanes, panels } = this.d;
-    ++S.decorVersion;
-    panels.selectionQuick?.changed();
-    panels.transposeCenter?.changed();
-    panels.cellExplanation?.changed();
-    panels.profileCenter?.changed();
-    const old = S.lastHighlight;
-    const areas = MultiSelection.areas(S);
-    const focus = crosshairCell();
-    const hl = MultiSelection.highlight(S, focus, areas);
-    const selectedCol = hl.singleCol;
-    const anchorCol = S.selected?.col ?? 0;
-    const selectedRef = S.selected?.ref ?? '';
-    const multiCol = old.hadMultiCol || hl.hasMultiCol;
-    for (const [visual, row] of S.renderedRows) {
-      const rowNumber = Number(row.dataset.row);
-      const active = hl.hasRow(rowNumber, visual);
-      row.classList.toggle('active-row', active);
-      row.classList.toggle('whole-row-selected', S.wholeRowSelected && rowNumber === S.selected?.row);
-      const cells = row._xlCells;
-      if (!cells) continue;
-      if (multiCol) {
-        for (const [col, cell] of cells) cell.classList.toggle('active-column', hl.hasCol(col));
-      } else {
-        if (old.col && old.col !== selectedCol) cells.get(old.col)?.classList.remove('active-column');
-        if (selectedCol) cells.get(selectedCol)?.classList.add('active-column');
-      }
-      if (old.ref && old.ref !== selectedRef) {
-        const previous = cells.get(old.anchorCol);
-        if (previous?.dataset.ref === old.ref) previous.classList.remove('selected');
-      }
-      if (rowNumber === S.selected?.row) cells.get(anchorCol)?.classList.add('selected');
-    }
-    if (mergedCells.root && old.key !== hl.key) {
-      for (const node of document.getElementsByClassName('merged-cell')) {
-        if (node instanceof HTMLElement) {
-          mergedCells.paintCrosshair(
-            node,
-            hl.mergeTarget,
-            (c) => this.colLeft(c),
-            (r) => this.rowTop(r),
-          );
-        }
-      }
-    }
-    this.paintRangeFrames(areas);
-    const frozenPanes = getFrozenPanes();
-    const hasFreeze = S.freeze.rows > 0 || S.freeze.cols > 0 || frozenPanes.cells.size > 0;
-    const pinnedCells = hasFreeze
-      ? [...document.querySelectorAll<HTMLDivElement>('.grid-region .pinned-cell')]
-      : [];
-    for (const node of pinnedCells) {
-      const row = Number(node.dataset.row);
-      const col = Number(node.dataset.col);
-      const visual = Number(node.dataset.visualIndex) || row;
-      node.classList.toggle('selected', node.dataset.ref === selectedRef);
-      node.classList.toggle('crosshair-row', hl.hasRow(row, visual));
-      node.classList.toggle('active-column', hl.hasCol(col));
-    }
-    if (old.hadRange || areas.length) {
-      for (const [visual, row] of S.renderedRows) {
-        for (const [col, cell] of row._xlCells ?? []) {
-          this.paintRangeCell(cell, Number(row.dataset.row), col, visual, areas);
-        }
-      }
-      for (const node of pinnedCells) {
-        this.paintRangeCell(
-          node,
-          Number(node.dataset.row),
-          Number(node.dataset.col),
-          Number(node.dataset.visualIndex),
-          areas,
-        );
-      }
-    }
-    if (multiCol) {
-      for (const node of document.querySelectorAll<HTMLElement>('.grid-region .column-head[data-col]')) {
-        node.classList.toggle('active', hl.hasCol(Number(node.dataset.col)));
-      }
-    } else {
-      if (old.col && old.col !== selectedCol) {
-        for (const node of document.querySelectorAll(
-          `.grid-region .column-head[data-col="${old.col}"]`,
-        )) {
-          node.classList.remove('active');
-        }
-      }
-      if (selectedCol) {
-        for (const node of document.querySelectorAll(
-          `.grid-region .column-head[data-col="${selectedCol}"]`,
-        )) {
-          node.classList.add('active');
-        }
-      }
-    }
-    if (hasFreeze) {
-      for (const node of document.querySelectorAll<HTMLElement>('.grid-region .pinned-row-head')) {
-        const r = Number(node.dataset.row);
-        node.classList.toggle('active', hl.hasRow(r, r));
-      }
-    }
-    S.lastHighlight = {
-      key: hl.key,
-      col: selectedCol,
-      hadMultiCol: hl.hasMultiCol,
-      anchorCol,
-      ref: selectedRef,
-      hadRange: areas.length > 0,
-    };
+    this.overlay.applySelectionClasses();
   }
 
   inSelectedRange(row: number, col: number, visualIndex = 0): boolean {
-    const { S, getFrozenPanes } = this.d;
-    const through = S.filtered ? getFrozenPanes().effective().rows : 0;
-    return MultiSelection.areas(S).some((area) =>
-      MultiSelection.contains(area, row, col, visualIndex, S.filtered, through),
-    );
+    return this.overlay.inSelectedRange(row, col, visualIndex);
   }
 
   traceVisibleRect(
@@ -2632,55 +1488,8 @@ export class ViewportPipeline {
   }) | null;
   traceVisibleRect(node: Element, forEditor?: false): VisibleRectInfo | null;
   traceVisibleRect(node: Element, forEditor = false): VisibleRectInfo | null {
-    const { S, getFrozenPanes } = this.d;
-    const grid = requireEl('grid');
-    if (!S.indexReady || grid.inert) return null;
-    const row = node.closest<GridRowElement>('.grid-row');
-    if (row && row._xlSheetEpoch !== S.sheetEpoch) return null;
-    const rect = node.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    const g = grid.getBoundingClientRect();
-    const p = getFrozenPanes().effective();
-    const fw = this.colLeft(p.cols + 1);
-    const fh = this.sourceRowTop(p.rows + 1);
-    const hh = this.headerHeight();
-    let left = g.left + this.rowHeadWidth + fw;
-    let top = g.top + hh + fh;
-    let right = g.left + grid.clientWidth;
-    let bottom = g.top + grid.clientHeight;
-    let pane: 'body' | 'corner' | 'top' | 'left' = 'body';
-    if (node.closest('#freezeCorner')) {
-      pane = 'corner';
-      left = g.left + this.rowHeadWidth;
-      top = g.top + hh;
-      right = left + fw;
-      bottom = top + fh;
-    } else if (node.closest('#freezeTop')) {
-      pane = 'top';
-      top = g.top + hh;
-      bottom = top + fh;
-    } else if (node.closest('#freezeLeft')) {
-      pane = 'left';
-      left = g.left + this.rowHeadWidth;
-      right = left + fw;
-    }
-    const visible: VisibleRectInfo = {
-      left: Math.max(left, rect.left),
-      top: Math.max(top, rect.top),
-      right: Math.min(right, rect.right),
-      bottom: Math.min(bottom, rect.bottom),
-      pane,
-    };
-    if (visible.right <= visible.left || visible.bottom <= visible.top) return null;
-    if (forEditor) {
-      visible.viewport = {
-        left,
-        top,
-        right: g.left + grid.clientWidth,
-        bottom: g.top + grid.clientHeight,
-      };
-    }
-    return visible;
+    if (forEditor) return this.overlay.traceVisibleRect(node, true);
+    return this.overlay.traceVisibleRect(node, false);
   }
 
   renderGridFromCurrentWindow(): void {

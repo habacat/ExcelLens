@@ -6,15 +6,61 @@ import (
 	"context"
 	"io"
 	"slices"
+	"sync"
+
+	kflate "github.com/klauspost/compress/flate"
 
 	"excellens/internal/opc"
 	"excellens/internal/workbook"
 )
 
+var editfileFlatePool = sync.Pool{
+	New: func() any {
+		fw, _ := kflate.NewWriter(io.Discard, kflate.BestSpeed)
+		return fw
+	},
+}
+
+type pooledKlauspostFlate struct {
+	fw     *kflate.Writer
+	closed bool
+}
+
+func (p *pooledKlauspostFlate) Write(b []byte) (int, error) { return p.fw.Write(b) }
+func (p *pooledKlauspostFlate) Flush() error                { return p.fw.Flush() }
+func (p *pooledKlauspostFlate) Reset(w io.Writer)           { p.fw.Reset(w) }
+func (p *pooledKlauspostFlate) Close() error {
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	err := p.fw.Close()
+	p.fw.Reset(io.Discard)
+	editfileFlatePool.Put(p.fw)
+	p.fw = nil
+	return err
+}
+
+func opcRewriteOptions() opc.RewriteOptions {
+	return opc.RewriteOptions{
+		NewDeflate: func(dst io.Writer) (opc.DeflateWriter, error) {
+			if fw, ok := editfileFlatePool.Get().(*kflate.Writer); ok && fw != nil {
+				fw.Reset(dst)
+				return &pooledKlauspostFlate{fw: fw}, nil
+			}
+			fw, err := kflate.NewWriter(dst, kflate.BestSpeed)
+			if err != nil {
+				return nil, err
+			}
+			return &pooledKlauspostFlate{fw: fw}, nil
+		},
+	}
+}
+
 // Both cell-edit strategies produce offsets into original worksheet parts.
 // The package layer owns byte preservation and integrity for either strategy.
 func (p *xlsxPackage) writePackage(ctx context.Context, dst io.Writer, source *workbook.EditSourceFile, proof string, result XLSXResult, plan func(string) ([]xmlPatch, error)) (XLSXResult, error) {
-	receipt, err := opc.RewriteWithAdditions(ctx, dst, p.zip, result.addedParts, func(part *zip.File) (opc.Change, error) {
+	receipt, err := opc.RewriteWithAdditionsOptions(ctx, dst, p.zip, result.addedParts, opcRewriteOptions(), func(part *zip.File) (opc.Change, error) {
 		if result.removedCalcChain && part.Name == calcChainPart {
 			return opc.Change{Remove: true}, nil
 		}

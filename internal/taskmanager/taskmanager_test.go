@@ -147,3 +147,121 @@ func TestLeaseValueDuringFinalClose(t *testing.T) {
 		}
 	}
 }
+
+func TestByteReservationIncrementalRefundReleaseAndNilSafety(t *testing.T) {
+	// Nil budget and nil receiver safety.
+	var nilBudget *ByteBudget
+	nilRes := nilBudget.NewReservation()
+	if err := nilRes.Reserve(100, nil); err != nil || nilRes.Bytes() != 0 {
+		t.Fatalf("nil budget reservation failed: err=%v bytes=%d", err, nilRes.Bytes())
+	}
+	nilRes.Refund(50)
+	nilRes.Release()
+	var nilPtr *ByteReservation
+	if err := nilPtr.Reserve(100, nil); err != nil || nilPtr.Bytes() != 0 {
+		t.Fatalf("nil reservation failed: err=%v bytes=%d", err, nilPtr.Bytes())
+	}
+	nilPtr.Refund(10)
+	nilPtr.Release()
+
+	full := errors.New("stage budget full")
+	if err := nilPtr.Reserve(-1, full); !errors.Is(err, full) {
+		t.Fatalf("negative delta on nil reservation: got %v, want %v", err, full)
+	}
+
+	budget := NewByteBudget(100)
+	r1 := budget.NewReservation()
+	r2 := budget.NewReservation()
+
+	if err := r1.Reserve(40, full); err != nil {
+		t.Fatal(err)
+	}
+	if err := r1.Reserve(30, full); err != nil {
+		t.Fatal(err)
+	}
+	if r1.Bytes() != 70 || budget.Used() != 70 {
+		t.Fatalf("unexpected accounting: r1=%d used=%d", r1.Bytes(), budget.Used())
+	}
+	if err := r2.Reserve(31, full); !errors.Is(err, full) {
+		t.Fatalf("expected full error, got %v", err)
+	}
+	if err := r2.Reserve(30, full); err != nil {
+		t.Fatal(err)
+	}
+	if budget.Used() != 100 || r2.Bytes() != 30 {
+		t.Fatalf("expected full utilization: used=%d r2=%d", budget.Used(), r2.Bytes())
+	}
+
+	// Refund short write and clamp over-refund safely.
+	r1.Refund(20)
+	if r1.Bytes() != 50 || budget.Used() != 80 {
+		t.Fatalf("after refund 20: r1=%d used=%d", r1.Bytes(), budget.Used())
+	}
+	r1.Refund(-5)
+	r1.Refund(0)
+	if r1.Bytes() != 50 || budget.Used() != 80 {
+		t.Fatalf("non-positive refund mutated state: r1=%d used=%d", r1.Bytes(), budget.Used())
+	}
+	r1.Refund(999)
+	if r1.Bytes() != 0 || budget.Used() != 30 {
+		t.Fatalf("over-refund leaked into r2: r1=%d used=%d", r1.Bytes(), budget.Used())
+	}
+
+	// Releasing is idempotent and prevents further reservations on that handle.
+	r2.Release()
+	r2.Release()
+	if r2.Bytes() != 0 || budget.Used() != 0 {
+		t.Fatalf("after r2 release: r2=%d used=%d", r2.Bytes(), budget.Used())
+	}
+	if err := r2.Reserve(1, full); !errors.Is(err, full) {
+		t.Fatalf("released reservation admitted new bytes: %v", err)
+	}
+	r1.Release()
+	if budget.Used() != 0 {
+		t.Fatalf("budget leaked: %d", budget.Used())
+	}
+}
+
+func TestByteReservationZeroAllocsAndConcurrentRace(t *testing.T) {
+	budget := NewByteBudget(1 << 20)
+	res := budget.NewReservation()
+	defer res.Release()
+	full := errors.New("full")
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := res.Reserve(64, full); err != nil {
+			t.Fatal(err)
+		}
+		res.Refund(64)
+	})
+	if allocs != 0 {
+		t.Fatalf("Reserve/Refund allocated %.1f times per run, want 0", allocs)
+	}
+
+	// Concurrent workers reserving, refunding, reading Bytes(), and releasing concurrently.
+	shared := NewByteBudget(4096)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			for range 200 {
+				r := shared.NewReservation()
+				for range 8 {
+					if err := r.Reserve(64, full); err == nil {
+						r.Refund(16)
+					}
+					_ = r.Bytes()
+				}
+				var relWG sync.WaitGroup
+				for range 3 {
+					relWG.Go(func() {
+						r.Release()
+					})
+				}
+				relWG.Wait()
+			}
+		})
+	}
+	wg.Wait()
+	if shared.Used() != 0 {
+		t.Fatalf("concurrent reservation leaked %d bytes", shared.Used())
+	}
+}

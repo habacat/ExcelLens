@@ -407,6 +407,9 @@ func (a *App) handleExportStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, 404, "service.export.exportTaskDoesNotExist")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	resp := map[string]any{"id": job.ID, "status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "error": job.Error, "progress": job.Progress, "doneRows": job.DoneRows, "totalRows": job.TotalRows, "size": job.Size, "fileName": job.FileName, "elapsedMs": time.Since(job.Started).Milliseconds()}
 	if job.TaskID != "" {

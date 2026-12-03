@@ -558,3 +558,72 @@ func BenchmarkFlateLevelsXML(b *testing.B) {
 		})
 	}
 }
+
+func TestRewriteWithOptionsCustomDeflateAndPoolReuse(t *testing.T) {
+	var sheet bytes.Buffer
+	sheet.Grow(3 << 20)
+	for r := 1; r <= 28000; r++ {
+		fmt.Fprintf(&sheet, `<row r="%d"><c r="A%d"><v>%d</v></c></row>`, r, r, r)
+	}
+	orig := sheet.Bytes()
+	var input bytes.Buffer
+	zw := zip.NewWriter(&input)
+	w, err := zw.Create("xl/worksheets/sheet1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srcZip, err := zip.NewReader(bytes.NewReader(input.Bytes()), int64(input.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	opts := RewriteOptions{
+		NewDeflate: func(dst io.Writer) (DeflateWriter, error) {
+			calls++
+			return flate.NewWriter(dst, flate.BestSpeed)
+		},
+	}
+	edited := bytes.Replace(orig, []byte("<v>1</v>"), []byte("<v>999</v>"), 1)
+	for iter := range 2 {
+		var out bytes.Buffer
+		receipt, err := RewriteWithAdditionsOptions(t.Context(), &out, srcZip, map[string][]byte{"xl/extra.xml": []byte("<extra/>")}, opts, func(part *zip.File) (Change, error) {
+			if part.Name == "xl/worksheets/sheet1.xml" {
+				return Change{Write: func(_ io.Reader, dst io.Writer) error {
+					_, err := dst.Write(edited)
+					return err
+				}}, nil
+			}
+			return Change{}, nil
+		})
+		if err != nil {
+			t.Fatalf("iter %d: RewriteWithAdditionsOptions: %v", iter, err)
+		}
+		outZip, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
+		if err != nil {
+			t.Fatalf("iter %d: zip.NewReader: %v", iter, err)
+		}
+		var got []byte
+		if err := receipt.VerifyWith(t.Context(), outZip, func(part *zip.File, r io.Reader) error {
+			if part.Name == "xl/worksheets/sheet1.xml" {
+				var rerr error
+				got, rerr = io.ReadAll(r)
+				return rerr
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("iter %d: VerifyWith: %v", iter, err)
+		}
+		if !bytes.Equal(got, edited) {
+			t.Fatalf("iter %d: content mismatch", iter)
+		}
+	}
+	if calls == 0 {
+		t.Fatal("custom NewDeflate factory was never invoked")
+	}
+}

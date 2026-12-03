@@ -8,6 +8,7 @@ const assert=require('node:assert/strict');
 const {launch,pause,isProfileCleanupError}=require('../qa/browser_harness.cjs');
 const config=require('../qa/project_config.cjs');
 const {compareBaseline}=require('./compare.cjs');
+const {installIndexTimingHook,resetIndexTimingSample}=require('./index_timing.cjs');
 const root=path.resolve(__dirname,'../..');
 const args=process.argv.slice(2);
 const smoke=args.includes('--smoke');
@@ -97,45 +98,30 @@ async function waitFor(test,description,ms=900000){
   throw Error('Timeout: '+description);
 }
 async function open(page,file,rows,measureIndex=false){
-  await page.run(()=>{
-    if(!window.benchFetch){
-      const actual=window.fetch;window.benchFetch=true;
-      window.fetch=async(...args)=>{
-        const route=String(args[0]),sample=window.benchOpen;
-        const isIndexStart = route === '/api/index/start';
-        const isIndexStatus = route.startsWith('/api/index/status?');
-        if (sample && isIndexStart) sample.indexStart = performance.now();
-        const res=await actual(...args);
-        if (sample && res.ok && (isIndexStart || isIndexStatus)) {
-          const response = await res.clone().json();
-          const ready = isIndexStart ? response.ready === true : response.status === 'done';
-          if (ready && !sample.indexDone) {
-            sample.indexDone = performance.now();
-            sample.indexReadyResponse = isIndexStart ? 'start' : 'status';
-            sample.rows = response.totalRows;
-          }
-        }
-        return res;
-      };
-    }
-    window.benchOpen={};
+  await page.run(installIndexTimingHook);
+  await page.run(resetIndexTimingSample);
+  await page.run((requireIndexStart)=>{
     const sample=window.benchOpen;
+    const beforeCommits=window.ExcelLensPerformance?.().commits??0;
+    const hadExistingCells=document.querySelectorAll('#rowsLayer .grid-cell').length>0;
     document.querySelector('#fileInput').addEventListener('change',()=>{
       sample.start=performance.now();
       const frame=()=>{
         if(sample!==window.benchOpen)return;
+        const perf=window.ExcelLensPerformance?.();
+        const committed=!hadExistingCells||((perf?.commits??0)>beforeCommits&&(!requireIndexStart||sample.indexStart!==undefined));
         const cells=document.querySelectorAll('#rowsLayer .grid-cell');
-        if(cells.length&&!sample.first)sample.first=performance.now();
-        if(window.ExcelLensPerformance?.().hasVisibleCoverage&&!window.ExcelLensPerformance().sheetLoading&&sample.first){sample.ready=performance.now();return;}
+        if(committed&&cells.length&&sample.first===undefined)sample.first=performance.now();
+        if(committed&&perf?.hasVisibleCoverage&&!perf.sheetLoading&&sample.first!==undefined){sample.ready=performance.now();return;}
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
     },{once:true});
-  });
+  },measureIndex);
   await page.file('#fileInput',file);
   const ready = measureIndex
-    ? '!!window.benchOpen.ready && !!window.benchOpen.indexDone'
-    : '!!window.benchOpen.ready';
+    ? 'window.benchOpen.ready != null && window.benchOpen.indexDone != null'
+    : 'window.benchOpen.ready != null';
   await waitFor(()=>page.evaluate(ready),path.basename(file));
   const time=await page.evaluate('window.benchOpen');
   const status=await page.api('/api/status');assert.equal(status.fileName,path.basename(file));

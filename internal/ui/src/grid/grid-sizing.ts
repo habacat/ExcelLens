@@ -146,12 +146,10 @@ export class GridSizing {
       const previous = kind === 'row' ? this.d.rowHeight(index) : this.d.colWidth(index);
       const guide = requireEl('resizeGuide');
       let next = previous / this.d.scale();
+      let latestDelta = 0;
+      let guideFrame = 0;
       const host = requireEl('grid').getBoundingClientRect();
-      const update = (delta: number): void => {
-        next = Math.max(
-          kind === 'row' ? 14 : 32,
-          Math.min(kind === 'row' ? 500 : 800, (previous + delta) / this.d.scale()),
-        );
+      const applyGuide = (delta: number): void => {
         guide.hidden = false;
         guide.className = `resize-guide ${kind === 'row' ? 'horizontal' : 'vertical'}`;
         if (kind === 'row') {
@@ -166,12 +164,28 @@ export class GridSizing {
           guide.style.width = '';
         }
       };
+      const updateNext = (delta: number): void => {
+        latestDelta = delta;
+        next = Math.max(
+          kind === 'row' ? 14 : 32,
+          Math.min(kind === 'row' ? 500 : 800, (previous + delta) / this.d.scale()),
+        );
+      };
       const move = (e: PointerEvent): void => {
         if (e.pointerId !== pointer) return;
         e.preventDefault();
-        update((kind === 'row' ? e.clientY : e.clientX) - start);
+        updateNext((kind === 'row' ? e.clientY : e.clientX) - start);
+        if (guideFrame) return;
+        guideFrame = requestAnimationFrame(() => {
+          guideFrame = 0;
+          applyGuide(latestDelta);
+        });
       };
       const cleanup = (): void => {
+        if (guideFrame) {
+          cancelAnimationFrame(guideFrame);
+          guideFrame = 0;
+        }
         document.removeEventListener('pointermove', move, true);
         document.removeEventListener('pointerup', end, true);
         document.removeEventListener('pointercancel', cancel, true);
@@ -195,7 +209,8 @@ export class GridSizing {
       document.addEventListener('pointerup', end, true);
       document.addEventListener('pointercancel', cancel, true);
       window.addEventListener('blur', cleanup);
-      update(0);
+      updateNext(0);
+      applyGuide(0);
     });
     grip.addEventListener('click', (event: MouseEvent) => {
       event.preventDefault();

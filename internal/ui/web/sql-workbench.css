@@ -1901,6 +1901,25 @@ body.sql-is-resizing-row * {
   background: color-mix(in srgb, var(--danger) 16%, var(--surface));
 }
 
+.sql-msg-action {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-1);
+  background: var(--active);
+  color: var(--accent-strong);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.sql-msg-action:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
 .sql-msg-sql {
   color: var(--muted);
   font-family: var(--font-mono);

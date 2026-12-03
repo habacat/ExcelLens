@@ -233,12 +233,12 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 		hasFilters := len(prepared.report)+len(prepared.dashboard) > 0
 
 		err := scanShard(shardCtx, s, shardCount, need, func(rec SlotRecord) error {
-			if err := shardCtx.Err(); err != nil {
-				return err
-			}
 			sh.scanned++
 			unflushed++
 			if unflushed == 256 {
+				if err := shardCtx.Err(); err != nil {
+					return err
+				}
 				total := globalScanned.Add(256)
 				unflushed = 0
 				if progress != nil {
@@ -279,26 +279,29 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 				return nil
 			}
 			included := !hasFilters || prepared.matchesSlots(rowVals)
+			hasIssue := false
 			if included {
-				plan.prepareSlots(rowVals, inputs)
+				hasIssue = plan.prepareSlots(rowVals, inputs)
 			}
-			if err := issues.visitSlots(rowVals, inputs, included, func(kind string, field issueField, reason string) error {
-				switch kind {
-				case "conversion":
-					sh.invalidConversions++
-				case "missing_cache":
-					sh.missingFormulaCaches++
-				case "number":
-					sh.invalidNumbers++
+			if hasTransforms || hasIssue {
+				if err := issues.visitSlots(rowVals, inputs, included, func(kind string, field issueField, reason string) error {
+					switch kind {
+					case "conversion":
+						sh.invalidConversions++
+					case "missing_cache":
+						sh.missingFormulaCaches++
+					case "number":
+						sh.invalidNumbers++
+					}
+					if len(sh.issues) < MaxIssueSamples {
+						sh.issues = append(sh.issues, makeIssueSlots(rec, rowVals, kind, field, reason, IssueSampleChars))
+					} else {
+						sh.issuesTruncated = true
+					}
+					return nil
+				}); err != nil {
+					return err
 				}
-				if len(sh.issues) < MaxIssueSamples {
-					sh.issues = append(sh.issues, makeIssueSlots(rec, rowVals, kind, field, reason, IssueSampleChars))
-				} else {
-					sh.issuesTruncated = true
-				}
-				return nil
-			}); err != nil {
-				return err
 			}
 			if !included {
 				return nil
@@ -335,12 +338,8 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 			var bucket []accumulator
 			if !hasCol {
 				bucket = g.singleBucket
-			} else if len(g.columns) == 1 && g.columns[0] == column {
-				// A group that contributes to just one cross-tab column is
-				// common. Its cell already proves that the column was admitted.
-				bucket = g.singleBucket
 			} else {
-				bucket = g.buckets[column]
+				bucket = g.lookupColBucket(column)
 			}
 			if bucket == nil {
 				colCount := 1
@@ -368,17 +367,16 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 					return errors.New("透视表维度组合过大，请先筛选数据")
 				}
 				bucket = make([]accumulator, stateCount)
-				if len(g.columns) == 0 {
+				if !hasCol {
 					g.singleBucket = bucket
+					g.columns = append(g.columns, column)
+				} else {
+					g.addColBucket(column, bucket)
 				}
-				if hasCol {
-					g.buckets[column] = bucket
-				}
-				g.columns = append(g.columns, column)
 			}
 
-			for i, field := range plan.fields {
-				if err := bucket[i].add(inputs[i], field.needs, &sh.distinctUsed, &sh.memory); err != nil {
+			for i := range plan.fields {
+				if err := bucket[i].addPtr(&inputs[i], plan.fields[i].needs, &sh.distinctUsed, &sh.memory); err != nil {
 					return err
 				}
 			}
@@ -387,6 +385,9 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 		})
 		if unflushed > 0 {
 			globalScanned.Add(unflushed)
+		}
+		if err == nil {
+			err = shardCtx.Err()
 		}
 		if err != nil {
 			shardErrs[s] = err
@@ -567,13 +568,12 @@ func runLevelSharded(ctx context.Context, q Query, fields []Field, rowFields, pa
 					seenCols[col] = struct{}{}
 				}
 				srcBkt, _ := sg.bucketFor(col)
-				dstBkt, exists := mg.buckets[col]
+				dstBkt, exists := mg.bucketFor(col)
 				if !exists {
 					if mergedGroups.len()*len(seenCols)*count > MaxCells {
 						return Result{}, errors.New("透视表维度组合过大，请先筛选数据")
 					}
-					mg.buckets[col] = srcBkt
-					mg.columns = append(mg.columns, col)
+					mg.addColBucket(col, srcBkt)
 					if err := countBucketDistinct(srcBkt); err != nil {
 						return Result{}, err
 					}

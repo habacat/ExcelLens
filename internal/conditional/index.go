@@ -47,6 +47,7 @@ const (
 // Each viewport reuses one read-only transaction on the immutable file.
 type indexPlan struct {
 	values, issues *bolt.Bucket
+	cursor         *bolt.Cursor
 	firstIssue     int
 	issue          Result
 	ordered        bool
@@ -176,6 +177,8 @@ func openRead(file, key string, plans int) (*Index, error) {
 			_ = idx.Close()
 			return nil, errIncomplete
 		}
+		p.cursor = p.values.Cursor()
+		p.cursor.First() // pre-allocate cursor traversal stack once
 		p.ordered = bucket.Get([]byte("ordered")) != nil
 		if pos, value := p.issues.Cursor().First(); pos != nil {
 			if len(pos) != 4 {
@@ -200,6 +203,7 @@ func openRead(file, key string, plans int) (*Index, error) {
 		}
 		t := &idx.plans[target]
 		idx.plans[id].values = t.values
+		idx.plans[id].cursor = t.cursor
 		idx.plans[id].issues = t.issues
 		idx.plans[id].firstIssue = t.firstIssue
 		idx.plans[id].issue = t.issue
@@ -380,9 +384,10 @@ func publishIndex(ctx context.Context, tmp, file string, size int64, policy *Bud
 
 type Writer struct {
 	values, issues         []*bolt.Bucket
-	groups                 []map[string]*groupedValue
-	groupSlab              []groupedValue
+	groups                 []groupTable
 	groupBytes, groupLimit int
+	spillValTmp            []byte
+	spillValChunk          []byte
 	dirty                  bool
 	dbPath                 string
 	db                     *bolt.DB
@@ -465,7 +470,7 @@ func writeIndex(ctx context.Context, dbPath, key string, plans int, maxBytes int
 	w := &Writer{
 		values:       make([]*bolt.Bucket, plans),
 		issues:       make([]*bolt.Bucket, plans),
-		groups:       make([]map[string]*groupedValue, plans),
+		groups:       make([]groupTable, plans),
 		groupLimit:   formats.ConditionalStatsGroupBufferBytes,
 		dirty:        false,
 		dbPath:       dbPath,
@@ -527,6 +532,11 @@ func (w *Writer) commit() error {
 	}
 	err := w.tx.Commit()
 	w.tx = nil
+	if cap(w.spillValChunk) <= 64<<10 {
+		w.spillValChunk = w.spillValChunk[:0]
+	} else {
+		w.spillValChunk = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -798,7 +808,11 @@ func (i *Index) LookupFloat(id int, key []byte, match bool) (LookupResult, error
 		return LookupResult{}, errors.New("条件统计方案不存在")
 	}
 	p := &i.plans[id]
-	r, err := decodeFloat(p.values.Get(key), p.countOnly)
+	k, v := p.cursor.Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		v = nil
+	}
+	r, err := decodeFloat(v, p.countOnly)
 	if err != nil {
 		return LookupResult{}, err
 	}
@@ -818,14 +832,18 @@ func (i *Index) Lookup(id int, key []byte, match bool) (Result, error) {
 		return Result{}, errors.New("条件统计方案不存在")
 	}
 	p := &i.plans[id]
+	k, v := p.cursor.Seek(key)
+	if k == nil || !bytes.Equal(k, key) {
+		v = nil
+	}
 	var (
 		r   Result
 		err error
 	)
 	if p.countOnly {
-		r, err = decodeCountOnly(p.values.Get(key))
+		r, err = decodeCountOnly(v)
 	} else {
-		r, err = decode(p.values.Get(key))
+		r, err = decode(v)
 	}
 	if err != nil {
 		return Result{}, err

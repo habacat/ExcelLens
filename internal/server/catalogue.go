@@ -140,20 +140,7 @@ func waitCatalogueTasks(jobs []*catalogueTask) {
 }
 
 func (a *App) handleCatalogueStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	a.mu.RLock()
-	job := a.catalogueJobs[r.URL.Query().Get("id")]
-	if job == nil || a.wb != job.Workbook || job.discarded {
-		a.mu.RUnlock()
-		writeMessage(w, 404, "service.catalogue.catalogTaskBecomeInvalidRead")
-		return
-	}
-	payload := metadataTaskPayload(responseLocale(w), job)
-	a.mu.RUnlock()
-	writeJSON(w, payload)
+	serveMetadataTaskStatus(a, w, r, a.catalogueJobs, "service.catalogue.catalogTaskBecomeInvalidRead", nil)
 }
 
 func (a *App) catalogueSnapshot(r *http.Request) (*workbook.Workbook, *catalogueSnapshot, error) {

@@ -10,7 +10,12 @@ import { byId, requireButton, requireDialog, requireEl, requireInput } from '../
 import type { ApiClient } from '../core/transport.ts';
 import type { AutoFilterDropdown } from './autofilter.ts';
 import type { ColumnController } from './columns.ts';
-import type { FrozenPanes } from './freeze.ts';
+import {
+  invalidateGridClientSize,
+  readGridClientSize,
+  setGridClientSize,
+  type FrozenPanes,
+} from './freeze.ts';
 import type { GridClipboard } from './grid-clipboard.ts';
 import type { GridControls } from './grid-context-menu.ts';
 import type { WorkbookIO } from './grid-workbook-io.ts';
@@ -345,11 +350,12 @@ export class GridInteractions {
     const rh = rowHead();
     const localX = event.clientX - rect.left - grid.clientLeft - rh;
     const localY = event.clientY - rect.top - grid.clientTop - headerHeight();
+    const gridSize = readGridClientSize(grid);
     if (
       localX < pw ||
       localY < ph ||
-      localX + rh >= grid.clientWidth ||
-      localY + headerHeight() >= grid.clientHeight
+      localX + rh >= gridSize.width ||
+      localY + headerHeight() >= gridSize.height
     ) {
       return null;
     }
@@ -895,13 +901,16 @@ export class GridInteractions {
       return;
     }
     if (alt && !ctrl && (event.key === 'PageUp' || event.key === 'PageDown')) {
-      const width = requireEl('grid').clientWidth - rowHead();
+      const width = readGridClientSize(requireEl('grid')).width - rowHead();
       const count = Math.max(1, Math.floor(width / Math.max(32, colWidth(S.selected?.col ?? 1))) - 1);
       take(() => moveSelection(0, (event.key === 'PageUp' ? -1 : 1) * count, shift));
       return;
     }
     if (!ctrl && !alt && (event.key === 'PageUp' || event.key === 'PageDown')) {
-      const step = Math.max(1, Math.floor(requireEl('grid').clientHeight / rowHeight()) - 2);
+      const step = Math.max(
+        1,
+        Math.floor(readGridClientSize(requireEl('grid')).height / rowHeight()) - 2,
+      );
       take(() => moveSelection(event.key === 'PageDown' ? step : -step, 0, shift));
     }
   }
@@ -1236,7 +1245,7 @@ export class GridInteractions {
           event,
           grid.scrollTop,
           rowHeight(),
-          grid.clientHeight - headerHeight(),
+          readGridClientSize(grid).height - headerHeight(),
         );
         grid.scrollLeft += next.left;
         grid.scrollTop = next.top;
@@ -1439,14 +1448,24 @@ export class GridInteractions {
       if (file) void workbookIO.uploadFile(file);
     });
 
+    const gridEl = requireEl('grid');
     new ResizeObserver(() => {
+      const { width: prevW, height: prevH } = readGridClientSize(gridEl);
+      const width = gridEl.clientWidth;
+      const height = gridEl.clientHeight;
+      setGridClientSize(gridEl, width, height);
       syncFreezeScrollGutters();
       scheduleRangeFrames();
-    }).observe(requireEl('grid'));
+      if ((width !== prevW || height !== prevH) && S.indexReady) {
+        scheduleViewport();
+        panels.frozenPanes.schedule();
+      }
+    }).observe(gridEl);
 
     let gridPixelRatio = window.devicePixelRatio || 1;
     let resizeFrame = 0;
     const resizeWorkspace = (): void => {
+      invalidateGridClientSize(gridEl);
       const ratio = window.devicePixelRatio || 1;
       const changed = ratio !== gridPixelRatio;
       gridPixelRatio = ratio;

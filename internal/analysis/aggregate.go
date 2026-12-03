@@ -28,11 +28,25 @@ type metricPlan struct {
 	slots    []int
 	formulas []*compiledExpr
 }
+
+var (
+	countOneValue = Value{Text: "1"}
+	zeroValue     Value
+)
+
 type metricInput struct {
+	val      *Value // optional fast pointer into row slice; nil falls back to value
 	value    Value
 	exact    ExactNum
 	hasExact bool
 	number   *big.Rat // legacy caller/test field; used when !hasExact
+}
+
+func (m *metricInput) valuePtr() *Value {
+	if m.val != nil {
+		return m.val
+	}
+	return &m.value
 }
 
 func (m metricInput) hasNumber() bool {
@@ -111,36 +125,88 @@ func (p metricPlan) evalMetric(ctx context.Context, index int, metric Metric, ac
 	return accs[slot].result(ctx, metric.Aggregate, precision)
 }
 
-func (p metricPlan) prepare(values map[string]Value, inputs []metricInput) {
-	for i, field := range p.fields {
-		v := values[field.id]
+func (p metricPlan) prepare(values map[string]Value, inputs []metricInput) bool {
+	hasIssue := false
+	for i := range p.fields {
+		field := &p.fields[i]
+		in := &inputs[i]
+		in.val = nil
+		in.number = nil
 		if field.id == "" { // COUNT records, including empty and missing-cache rows.
-			v = Value{Text: "1"}
+			in.value = countOneValue
+			in.hasExact = false
+			continue
 		}
+		v := values[field.id]
+		in.value = v
 		if field.needs.number {
-			exact, ok := numericExactOrEmpty(v)
-			inputs[i] = metricInput{value: v, exact: exact, hasExact: ok}
+			if !v.Numeric || v.MissingCache {
+				in.hasExact = false
+			} else if v.exactState == exactStateFixed {
+				in.exact.lo = v.exactLo
+				in.exact.hi = v.exactHi
+				in.exact.scale = v.exactScale
+				in.exact.rat = nil
+				in.hasExact = true
+			} else {
+				in.exact, in.hasExact = in.value.exactNumberPtr()
+			}
+			if v.MissingCache || (v.Text != "" && !in.hasExact) {
+				hasIssue = true
+			}
 		} else {
-			inputs[i] = metricInput{value: v}
+			in.hasExact = false
+			if v.MissingCache {
+				hasIssue = true
+			}
 		}
 	}
+	return hasIssue
 }
 
-func (p metricPlan) prepareSlots(values []Value, inputs []metricInput) {
-	for i, field := range p.fields {
-		var v Value
-		if field.slot < 0 { // COUNT records, including empty and missing-cache rows.
-			v = Value{Text: "1"}
-		} else if field.slot < len(values) {
-			v = values[field.slot]
+func (p metricPlan) prepareSlots(values []Value, inputs []metricInput) bool {
+	hasIssue := false
+	nvals := len(values)
+	for i := range p.fields {
+		field := &p.fields[i]
+		in := &inputs[i]
+		in.number = nil
+		slot := field.slot
+		if slot < 0 { // COUNT records, including empty and missing-cache rows.
+			in.val = &countOneValue
+			in.hasExact = false
+			continue
 		}
-		if field.needs.number {
-			exact, ok := numericExactOrEmpty(v)
-			inputs[i] = metricInput{value: v, exact: exact, hasExact: ok}
+		var vp *Value
+		if slot < nvals {
+			vp = &values[slot]
 		} else {
-			inputs[i] = metricInput{value: v}
+			vp = &zeroValue
+		}
+		in.val = vp
+		if field.needs.number {
+			if !vp.Numeric || vp.MissingCache {
+				in.hasExact = false
+			} else if vp.exactState == exactStateFixed {
+				in.exact.lo = vp.exactLo
+				in.exact.hi = vp.exactHi
+				in.exact.scale = vp.exactScale
+				in.exact.rat = nil
+				in.hasExact = true
+			} else {
+				in.exact, in.hasExact = vp.exactNumberPtr()
+			}
+			if vp.MissingCache || (vp.Text != "" && !in.hasExact) {
+				hasIssue = true
+			}
+		} else {
+			in.hasExact = false
+			if vp.MissingCache {
+				hasIssue = true
+			}
 		}
 	}
+	return hasIssue
 }
 
 const (
@@ -161,6 +227,7 @@ type accumulator struct {
 	fixedSamples        []fixed128
 	sum, sumSq          *big.Rat
 	min, max            *big.Rat
+	lastDistinct        string // 1-entry cache to skip map probes on repeated values
 	distinct            map[string]struct{}
 	samples             []*big.Rat
 	numericBytes        int64 // maximum charged capacity of the four retained rational states
@@ -246,7 +313,11 @@ func (a *accumulator) promoteToRat(memory *queryMemory) error {
 }
 
 func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) error {
+	if a.lastDistinct != "" && value == a.lastDistinct {
+		return nil
+	}
 	if _, exists := a.distinct[value]; exists {
+		a.lastDistinct = value
 		return nil
 	}
 	if err := memory.reserve(int64(len(value)) + 64); err != nil {
@@ -260,6 +331,7 @@ func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) 
 		a.distinct = make(map[string]struct{})
 	}
 	a.distinct[value] = struct{}{}
+	a.lastDistinct = value
 	return nil
 }
 
@@ -286,7 +358,11 @@ func (a *accumulator) addFixedSample(f fixed128, memory *queryMemory) error {
 }
 
 func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *int, memory *queryMemory) error {
-	v := input.value
+	return a.addPtr(&input, needs, distinctUsed, memory)
+}
+
+func (a *accumulator) addPtr(input *metricInput, needs metricNeeds, distinctUsed *int, memory *queryMemory) error {
+	v := input.valuePtr()
 	if v.Text == "" || v.MissingCache {
 		return nil
 	}
@@ -298,16 +374,18 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 	if needs.count {
 		a.count++
 	}
-	var num ExactNum
+	var numLo, numHi uint64
+	var numScale uint8
+	var numRat *big.Rat
 	if input.hasExact {
-		num = input.exact
+		numLo, numHi, numScale, numRat = input.exact.lo, input.exact.hi, input.exact.scale, input.exact.rat
 	} else if input.number != nil {
-		num = ExactNum{rat: input.number}
+		numRat = input.number
 	} else {
 		return nil
 	}
 
-	if !a.isRatMode() && num.rat == nil {
+	if !a.isRatMode() && numRat == nil {
 		newSumLo, newSumHi, newSumScale := a.sumLo, a.sumHi, a.sumScale
 		newHasSum := a.flags&accFlagHasFixedSum != 0
 		newSqLo, newSqHi, newSqScale := a.sumSqLo, a.sumSqHi, a.sumSqScale
@@ -316,17 +394,17 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 
 		if needs.sum {
 			if !newHasSum {
-				newSumLo, newSumHi, newSumScale = num.lo, num.hi, num.scale
+				newSumLo, newSumHi, newSumScale = numLo, numHi, numScale
 			} else {
 				var ok bool
-				newSumLo, newSumHi, newSumScale, ok = addFixed128(newSumLo, newSumHi, newSumScale, num.lo, num.hi, num.scale)
+				newSumLo, newSumHi, newSumScale, ok = addFixed128(newSumLo, newSumHi, newSumScale, numLo, numHi, numScale)
 				if !ok {
 					overflow = true
 				}
 			}
 		}
 		if !overflow && needs.sumSq {
-			sqLo, sqHi, sqScale, ok := squareFixed128(num.lo, num.hi, num.scale)
+			sqLo, sqHi, sqScale, ok := squareFixed128(numLo, numHi, numScale)
 			if !ok {
 				overflow = true
 			} else if !newHasSq {
@@ -340,7 +418,7 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 		}
 		if !overflow {
 			if needs.samples {
-				if err := a.addFixedSample(fixed128{lo: num.lo, hi: num.hi, scale: num.scale}, memory); err != nil {
+				if err := a.addFixedSample(fixed128{lo: numLo, hi: numHi, scale: numScale}, memory); err != nil {
 					return err
 				}
 			}
@@ -353,12 +431,12 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 				a.sumSqLo, a.sumSqHi, a.sumSqScale = newSqLo, newSqHi, newSqScale
 				a.flags |= accFlagHasFixedSq
 			}
-			if needs.min && (a.flags&accFlagHasFixedMin == 0 || cmpFixed128(num.lo, num.hi, num.scale, a.minLo, a.minHi, a.minScale) < 0) {
-				a.minLo, a.minHi, a.minScale = num.lo, num.hi, num.scale
+			if needs.min && (a.flags&accFlagHasFixedMin == 0 || cmpFixed128(numLo, numHi, numScale, a.minLo, a.minHi, a.minScale) < 0) {
+				a.minLo, a.minHi, a.minScale = numLo, numHi, numScale
 				a.flags |= accFlagHasFixedMin
 			}
-			if needs.max && (a.flags&accFlagHasFixedMax == 0 || cmpFixed128(num.lo, num.hi, num.scale, a.maxLo, a.maxHi, a.maxScale) > 0) {
-				a.maxLo, a.maxHi, a.maxScale = num.lo, num.hi, num.scale
+			if needs.max && (a.flags&accFlagHasFixedMax == 0 || cmpFixed128(numLo, numHi, numScale, a.maxLo, a.maxHi, a.maxScale) > 0) {
+				a.maxLo, a.maxHi, a.maxScale = numLo, numHi, numScale
 				a.flags |= accFlagHasFixedMax
 			}
 			return nil
@@ -369,10 +447,10 @@ func (a *accumulator) add(input metricInput, needs metricNeeds, distinctUsed *in
 		return err
 	}
 	var d *big.Rat
-	if num.rat != nil {
-		d = num.rat
+	if numRat != nil {
+		d = numRat
 	} else {
-		d = fixed128ToRat(num.lo, num.hi, num.scale)
+		d = fixed128ToRat(numLo, numHi, numScale)
 	}
 	if needs.samples {
 		if err := a.addSample(d, memory); err != nil {

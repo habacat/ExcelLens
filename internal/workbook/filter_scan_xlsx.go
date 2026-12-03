@@ -113,11 +113,20 @@ func (ws *filterWorkerState) evalFastXLSXRow(pos int, header, needSortKeys bool,
 					}
 					if col <= formats.ExcelColumns {
 						refValid := false
-						if rdLen := len(rowDigits); rdLen > 0 && j+rdLen+1 < len(row) &&
-							string(row[j:j+rdLen]) == string(rowDigits) && row[j+rdLen] == '"' {
-							j += rdLen + 1
-							refValid = true
-						} else {
+						if rdLen := len(rowDigits); rdLen > 0 && j+rdLen+1 < len(row) && row[j+rdLen] == '"' {
+							eq := true
+							for d := 0; d < rdLen; d++ {
+								if row[j+d] != rowDigits[d] {
+									eq = false
+									break
+								}
+							}
+							if eq {
+								j += rdLen + 1
+								refValid = true
+							}
+						}
+						if !refValid {
 							rowNum := 0
 							digStart := j
 							for j < len(row) {
@@ -143,56 +152,94 @@ func (ws *filterWorkerState) evalFastXLSXRow(pos int, header, needSortKeys bool,
 							} else {
 								want = col >= phase1First && col <= phase1Last && phase1Filter.contains(col)
 							}
-							switch row[j] {
-							case '>':
-								end = j
-								fastTag = true
-							case ' ':
-								if j+7 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' && row[j+4] == 's' && row[j+5] == '"' && row[j+6] == '>' {
-									end = j + 6
-									cellType = fastSTypeBytes
+							if !want {
+								if row[j] == '>' {
+									end = j
 									fastTag = true
-								} else if j+15 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' &&
+								} else if row[j] == '/' && j+1 < len(row) && row[j+1] == '>' {
+									end = j + 1
+									selfClosing = true
+									fastTag = true
+								} else if row[j] == ' ' && j+7 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' && row[j+4] == 's' && row[j+5] == '"' && row[j+6] == '>' {
+									end = j + 6
+									fastTag = true
+								} else if row[j] == ' ' && j+15 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' &&
 									string(row[j+4:j+13]) == "inlineStr" && row[j+13] == '"' && row[j+14] == '>' {
 									end = j + 14
-									cellType = fastInlineStrBytes
 									fastTag = true
-								} else if j+5 < len(row) && row[j+1] == 's' && row[j+2] == '=' && row[j+3] == '"' {
-									sStart := j + 4
-									k := sStart
-									for k < len(row) && row[k] >= '0' && row[k] <= '9' {
+								} else if isXMLSpace(row[j]) {
+									k := j + 1
+									var q byte
+									for k < len(row) {
+										c := row[k]
+										if q != 0 {
+											if c == q {
+												q = 0
+											}
+										} else if c == '>' {
+											break
+										} else if c == '"' || c == '\'' {
+											q = c
+										}
 										k++
 									}
-									if k < len(row) && row[k] == '"' {
-										cellStyle = row[sStart:k]
-										k++
-										if k < len(row) {
-											switch row[k] {
-											case '>':
-												end = k
-												fastTag = true
-											case ' ':
-												if k+7 <= len(row) && row[k+1] == 't' && row[k+2] == '=' && row[k+3] == '"' && row[k+4] == 's' && row[k+5] == '"' && row[k+6] == '>' {
-													end = k + 6
-													cellType = fastSTypeBytes
+									if k >= len(row) {
+										return false, false, nil
+									}
+									end = k
+									selfClosing = row[k-1] == '/' || (isXMLSpace(row[k-1]) && isSelfClosingTag(row[p:k+1]))
+									fastTag = true
+								}
+							} else {
+								switch row[j] {
+								case '>':
+									end = j
+									fastTag = true
+								case '/':
+									if j+1 < len(row) && row[j+1] == '>' {
+										end = j + 1
+										selfClosing = true
+										fastTag = true
+									}
+								case ' ':
+									if j+7 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' && row[j+4] == 's' && row[j+5] == '"' && row[j+6] == '>' {
+										end = j + 6
+										cellType = fastSTypeBytes
+										fastTag = true
+									} else if j+15 <= len(row) && row[j+1] == 't' && row[j+2] == '=' && row[j+3] == '"' &&
+										string(row[j+4:j+13]) == "inlineStr" && row[j+13] == '"' && row[j+14] == '>' {
+										end = j + 14
+										cellType = fastInlineStrBytes
+										fastTag = true
+									} else if j+5 < len(row) && row[j+1] == 's' && row[j+2] == '=' && row[j+3] == '"' {
+										sStart := j + 4
+										k := sStart
+										for k < len(row) && row[k] >= '0' && row[k] <= '9' {
+											k++
+										}
+										if k < len(row) && row[k] == '"' {
+											cellStyle = row[sStart:k]
+											k++
+											if k < len(row) {
+												switch row[k] {
+												case '>':
+													end = k
 													fastTag = true
-												} else if k+15 <= len(row) && row[k+1] == 't' && row[k+2] == '=' && row[k+3] == '"' &&
-													string(row[k+4:k+13]) == "inlineStr" && row[k+13] == '"' && row[k+14] == '>' {
-													end = k + 14
-													cellType = fastInlineStrBytes
-													fastTag = true
+												case ' ':
+													if k+7 <= len(row) && row[k+1] == 't' && row[k+2] == '=' && row[k+3] == '"' && row[k+4] == 's' && row[k+5] == '"' && row[k+6] == '>' {
+														end = k + 6
+														cellType = fastSTypeBytes
+														fastTag = true
+													} else if k+15 <= len(row) && row[k+1] == 't' && row[k+2] == '=' && row[k+3] == '"' &&
+														string(row[k+4:k+13]) == "inlineStr" && row[k+13] == '"' && row[k+14] == '>' {
+														end = k + 14
+														cellType = fastInlineStrBytes
+														fastTag = true
+													}
 												}
 											}
 										}
 									}
-								}
-								if !fastTag && !want {
-									end = fastTagEnd(row, j)
-									if end < 0 {
-										return false, false, nil
-									}
-									selfClosing = isSelfClosingTag(row[p : end+1])
-									fastTag = true
 								}
 							}
 						}
@@ -246,7 +293,7 @@ func (ws *filterWorkerState) evalFastXLSXRow(pos int, header, needSortKeys bool,
 			}
 
 			// Ultra-fast direct path for <c ...><v>...</v></c>.
-			if bodyStart+11 <= len(row) && row[bodyStart] == '<' && row[bodyStart+1] == 'v' && row[bodyStart+2] == '>' {
+			if (!want || !bytes.Equal(cellType, fastInlineStrBytes)) && bodyStart+11 <= len(row) && row[bodyStart] == '<' && row[bodyStart+1] == 'v' && row[bodyStart+2] == '>' {
 				valStart := bodyStart + 3
 				k := valStart
 				lim := min(len(row), valStart+32)

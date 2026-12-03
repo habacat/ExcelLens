@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/zipread"
 )
 
 const (
@@ -241,6 +242,7 @@ func (w *Workbook) loadSheetImages(meta SheetMeta) ([]EmbeddedImage, error) {
 		return nil, err
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	if len(zr.File) > maxArchiveEntries {
 		return nil, errors.New("工作簿归档条目数超过安全限制")
 	}
@@ -426,6 +428,7 @@ func (w *Workbook) PictureRaw(meta SheetMeta, id int) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	if len(zr.File) > maxArchiveEntries {
 		return nil, "", errors.New("工作簿归档条目数超过安全限制")
 	}

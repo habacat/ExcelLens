@@ -235,13 +235,44 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 				if start >= end {
 					return shardCtx.Err()
 				}
+				slotValues := make([]analysis.Value, len(neededFields))
+				needsNumeric := analysisSlotNeedsNumeric(q, neededFields)
+				if wb.CanVisitDenseExternalRows(idx) {
+					colSlots := make([]int, len(columns))
+					for i, col := range columns {
+						colSlots[i] = lookupAnalysisSlot(col, &colToSlot, colToSlotHigh)
+					}
+					memo := make([]denseTextMemo, len(neededFields))
+					err = wb.VisitDenseExternalRowsContext(shardCtx, idx, start, end, columns, func(rowNumber int, raw [][]byte, present []bool) error {
+						for i, slot := range colSlots {
+							if slot < 0 {
+								continue
+							}
+							if !present[i] {
+								if slotValues[slot].Text != "" {
+									slotValues[slot] = analysis.Value{}
+								}
+								continue
+							}
+							b := raw[i]
+							if len(b) > 0 && len(slotValues[slot].Text) == len(b) && string(b) == slotValues[slot].Text {
+								continue
+							}
+							slotValues[slot] = memo[slot].read(b, textAmounts, textClustering, needsNumeric[slot])
+						}
+						return visit(analysis.SlotRecord{Number: rowNumber, Values: slotValues})
+					})
+					if err == nil {
+						err = shardCtx.Err()
+					}
+					return err
+				}
 				opts := workbook.RowReadOptions{
 					FormatValue:    needsDisplay,
 					IncludeFormula: false,
 					OmitRef:        true,
 					Columns:        columns,
 				}
-				slotValues := make([]analysis.Value, len(neededFields))
 				memo := make([]analysisCellMemo, len(neededFields))
 				err = wb.VisitRowRangeWithOptionsContext(shardCtx, idx, start, end, opts, func(row workbook.RowData) error {
 					clear(slotValues)
@@ -251,7 +282,7 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 						if slot < 0 {
 							continue
 						}
-						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering)
+						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering, needsNumeric[slot])
 					}
 					return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
 				})

@@ -24,6 +24,47 @@ export interface BorderEdgeContext {
   readonly outerTop?: boolean;
 }
 
+interface CachedGridClientSize {
+  width: number;
+  height: number;
+}
+
+const gridClientSizeCache = new WeakMap<HTMLElement, CachedGridClientSize>();
+
+export function setGridClientSize(grid: HTMLElement, width: number, height: number): void {
+  const w = width > 0 ? width : 0;
+  const h = height > 0 ? height : 0;
+  const existing = gridClientSizeCache.get(grid);
+  if (existing) {
+    existing.width = w;
+    existing.height = h;
+    return;
+  }
+  gridClientSizeCache.set(grid, { width: w, height: h });
+}
+
+export function refreshGridClientSize(grid: HTMLElement, width: number, height: number): void {
+  const existing = gridClientSizeCache.get(grid);
+  if (!existing) return;
+  if (width > 0 && height > 0) {
+    existing.width = width;
+    existing.height = height;
+  }
+}
+
+export function invalidateGridClientSize(grid: HTMLElement): void {
+  const existing = gridClientSizeCache.get(grid);
+  if (!existing) return;
+  existing.width = 0;
+  existing.height = 0;
+}
+
+export function readGridClientSize(grid: HTMLElement): { readonly width: number; readonly height: number } {
+  const cached = gridClientSizeCache.get(grid);
+  if (cached && cached.width > 0 && cached.height > 0) return cached;
+  return { width: grid.clientWidth, height: grid.clientHeight };
+}
+
 export interface FrozenPanesOptions {
   readonly state: WorkbookState;
   readonly grid: HTMLElement;
@@ -113,9 +154,23 @@ export class FrozenPanes {
   private coverage: { readonly key: string; readonly bounds: ViewportBounds } | null = null;
   private leftRows: ReadonlyMap<number, RowData> | null = null;
   public base: { readonly left: number; readonly top: number } | null = null;
+  private topCellsEl: HTMLElement | null = null;
+  private leftCellsEl: HTMLElement | null = null;
 
   constructor(options: FrozenPanesOptions) {
     this.o = options;
+  }
+
+  private getTopCellsEl(): HTMLElement | null {
+    if (this.topCellsEl?.isConnected) return this.topCellsEl;
+    this.topCellsEl = document.getElementById('freezeTopCells');
+    return this.topCellsEl;
+  }
+
+  private getLeftCellsEl(): HTMLElement | null {
+    if (this.leftCellsEl?.isConnected) return this.leftCellsEl;
+    this.leftCellsEl = document.getElementById('freezeLeftCells');
+    return this.leftCellsEl;
   }
 
   effective(): { readonly rows: number; readonly cols: number } {
@@ -124,8 +179,9 @@ export class FrozenPanes {
     let cols = 0;
     let rowUsed = 0;
     let colUsed = 0;
-    const heightLimit = s.freeze.rows ? grid.clientHeight - headerHeight() - 105 : 0;
-    const widthLimit = s.freeze.cols ? grid.clientWidth - rowHead - 230 : 0;
+    const size = s.freeze.rows || s.freeze.cols ? readGridClientSize(grid) : null;
+    const heightLimit = s.freeze.rows && size ? size.height - headerHeight() - 105 : 0;
+    const widthLimit = s.freeze.cols && size ? size.width - rowHead - 230 : 0;
     for (let i = 1; i <= s.freeze.rows; i++) {
       const size = (this.o.sourceRowHeight ?? rowHeight)(i);
       if (rowUsed + size > heightLimit) break;
@@ -179,19 +235,19 @@ export class FrozenPanes {
       document.getElementById(id)?.replaceChildren();
     }
     this.base = null;
-    const topCells = document.getElementById('freezeTopCells');
+    const topCells = this.getTopCellsEl();
     if (topCells) topCells.style.transform = '';
-    const leftCells = document.getElementById('freezeLeftCells');
+    const leftCells = this.getLeftCellsEl();
     if (leftCells) leftCells.style.transform = '';
   }
 
   followScroll(): void {
     if (!this.base) return;
-    const topCells = document.getElementById('freezeTopCells');
+    const topCells = this.getTopCellsEl();
     if (topCells) {
       topCells.style.transform = `translateX(${-(this.o.grid.scrollLeft - this.base.left)}px)`;
     }
-    const leftCells = document.getElementById('freezeLeftCells');
+    const leftCells = this.getLeftCellsEl();
     if (leftCells) {
       leftCells.style.transform = `translateY(${-(this.o.getVirtualScrollTop() - this.base.top)}px)`;
     }
@@ -442,6 +498,7 @@ export class FrozenPanes {
     const build = (init: Record<string, string>): URLSearchParams =>
       new URLSearchParams({
         sheet: activeSheet,
+        compact: '1',
         rowWindow: '1',
         ...(s.showStyles ? {} : { conditional: '0' }),
         ...(viewId ? { viewId, filterId: s.filtered ? s.filterId : '' } : {}),
@@ -571,6 +628,8 @@ export class FrozenPanes {
         ) {
           return;
         }
+        this.topCellsEl = freezeTopCells;
+        this.leftCellsEl = freezeLeftCells;
 
         s.frozenCellMap.clear();
         this.cells.clear();

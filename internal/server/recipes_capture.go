@@ -268,6 +268,13 @@ func (a *App) handleRecipeCaptureStatus(w http.ResponseWriter, r *http.Request) 
 		writeMessage(w, 404, "service.recipesCapture.analysisPlanCapturedExpiredData")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
+	if a.currentWorkbook() != job.Workbook {
+		writeMessage(w, 404, "service.recipesCapture.analysisPlanCapturedExpiredData")
+		return
+	}
 	job.mu.RLock()
 	out := map[string]any{"status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "error": job.Error, "progress": job.Progress, "total": job.Total}
 	if job.Status == "done" {

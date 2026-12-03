@@ -39,6 +39,21 @@ const BORDER_CSS_PATTERN = /^([\d.]+)px\s+(solid|double|dashed|dotted|groove|rid
 
 const weights = new Map<string, number>();
 const parsedBorders = new Map<string, ParsedBorder | null>();
+const insetBorderStrokes = new WeakMap<BorderLayerElement, string>();
+
+export function snapBorderWidth(width: number, step: number): number {
+  if (width <= 0) return 0;
+  if (step <= 0) return width;
+  return width < step ? step : Math.floor(width / step + 1e-4) * step;
+}
+
+function parseCssBorderWidth(value: string): number {
+  if (!value || value === '0px' || value === '0' || value === 'none') return 0;
+  const parsed = parseBorder(value);
+  if (parsed) return parsed.width;
+  const width = parseFloat(value);
+  return Number.isFinite(width) && width > 0 ? width : 0;
+}
 
 export function parseBorder(value: string | undefined): ParsedBorder | null {
   if (!value || value === '0px' || value === 'none') return null;
@@ -193,6 +208,7 @@ export function paintBorder(
 
   if (!mixed && !insetDefault && !insetSolid) {
     if (layer) {
+      insetBorderStrokes.delete(layer);
       layer.remove();
       if (property === 'borderRight') node._xlborderRightParts = null;
       else node._xlborderBottomParts = null;
@@ -217,16 +233,19 @@ export function paintBorder(
     layer.className = className;
     if (!mixed && layer.children.length) layer.replaceChildren();
     if (!insetSolid) {
+      insetBorderStrokes.delete(layer);
       layer.style.removeProperty('border-right');
       layer.style.removeProperty('border-bottom');
     }
   }
   if (insetSolid) {
     const strokeCss = stroke as string;
+    insetBorderStrokes.set(layer, strokeCss);
     if (layer.style[property] !== strokeCss) layer.style[property] = strokeCss;
     layer.style.removeProperty(property === 'borderRight' ? 'border-bottom' : 'border-right');
     return;
   }
+  insetBorderStrokes.delete(layer);
   if (insetDefault || !Array.isArray(stroke)) return;
 
   const segments = stroke as readonly BorderSegment[];
@@ -349,11 +368,18 @@ export interface StyleLookupCache {
   set(key: Element, value: CSSStyleDeclaration): unknown;
 }
 
+export interface BorderWidthMetrics {
+  readonly defaultSeam: number;
+  readonly noGridlines?: boolean;
+  readonly rasterStep?: number;
+}
+
 export function usedBorderWidth(
   cell: Element | null | undefined,
   side: BorderSideCapitalized,
   index: number,
   styles: StyleLookupCache,
+  metrics?: BorderWidthMetrics,
 ): number {
   if (!cell) return 0;
   const gridCell = cell as GridCellElement;
@@ -363,6 +389,47 @@ export function usedBorderWidth(
       : side === 'Bottom'
         ? gridCell._xlborderBottomParts
         : null;
+  if (metrics) {
+    const hasMeta =
+      gridCell._xlborderRight !== undefined ||
+      gridCell._xlborderBottom !== undefined ||
+      gridCell._xlOuterLeft !== undefined ||
+      gridCell._xlOuterTop !== undefined ||
+      parts?.parentNode === cell;
+    if (hasMeta) {
+      const step = metrics.rasterStep ?? 0;
+      if (side === 'Top') {
+        const raw = gridCell._xlOuterTop ?? '';
+        return raw ? snapBorderWidth(parseCssBorderWidth(raw), step) : 0;
+      }
+      if (side === 'Left') {
+        const raw = gridCell._xlOuterLeft ?? '';
+        return raw ? snapBorderWidth(parseCssBorderWidth(raw), step) : 0;
+      }
+      const defaultWidth =
+        metrics.noGridlines && cell.classList.contains('grid-cell') ? 0 : metrics.defaultSeam;
+      if (parts?.parentNode === cell) {
+        if (parts.className === 'grid-border-segments') {
+          const run = parts._xlRuns?.find((entry) => entry.start <= index && index < entry.end);
+          if (!run) return 0;
+          return run.style ? snapBorderWidth(parseCssBorderWidth(run.style), step) : defaultWidth;
+        }
+        if (parts.className === 'grid-default-right' || parts.className === 'grid-default-bottom') {
+          return defaultWidth;
+        }
+        if (parts.className === 'grid-inset-border') {
+          const stroke =
+            insetBorderStrokes.get(parts) ??
+            (side === 'Right' ? parts.style.borderRight : parts.style.borderBottom);
+          return snapBorderWidth(parseCssBorderWidth(stroke), step);
+        }
+      }
+      const raw = side === 'Right' ? gridCell._xlborderRight : gridCell._xlborderBottom;
+      if (raw !== undefined) {
+        return raw === '' ? defaultWidth : snapBorderWidth(parseCssBorderWidth(raw), step);
+      }
+    }
+  }
   let node: Element = cell;
   if (parts?.parentNode === cell) {
     if (parts.className === 'grid-border-segments') {

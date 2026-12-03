@@ -9,6 +9,7 @@ import { installDom } from '../test-helpers/dom-mock.ts';
 import {
   drawChart,
   drawSparkline,
+  repaintActiveCharts,
   resetChartListeners,
   resizeCharts,
   type ChartResultLike,
@@ -932,6 +933,73 @@ test('pareto and treemap sort all valid positive categories before applying capa
     h.text.length = 0;
     paintChart(ctx, 640, 300, truncData, 'pareto');
     assert.ok(h.text.some((t) => t.value.includes('非全量合计') && t.value.includes('2')));
+  } finally {
+    h.restore();
+  }
+});
+
+test('repaintActiveCharts batches all layout reads before canvas writes and caches theme across charts', () => {
+  const h = setup();
+  try {
+    const second = document.createElement('canvas');
+    second.width = 0;
+    second.height = 0;
+    second.getContext = h.canvas.getContext.bind(h.canvas);
+    second.getBoundingClientRect = h.canvas.getBoundingClientRect.bind(h.canvas);
+    second.getClientRects = h.canvas.getClientRects.bind(h.canvas);
+    h.panel.append(second);
+
+    drawChart(h.canvas, h.result);
+    drawChart(second, h.result);
+
+    const events: string[] = [];
+    const origGetComputedStyle = globalThis.getComputedStyle;
+    let styleCalls = 0;
+    globalThis.getComputedStyle = (el: Element, pseudo?: string | null) => {
+      styleCalls++;
+      events.push('style');
+      return origGetComputedStyle(el, pseudo);
+    };
+
+    for (const [label, target] of [
+      ['c1', h.canvas],
+      ['c2', second],
+    ] as const) {
+      const origRect = target.getBoundingClientRect.bind(target);
+      target.getBoundingClientRect = () => {
+        events.push(`read:${label}`);
+        return origRect();
+      };
+      let w = 0;
+      Object.defineProperty(target, 'width', {
+        get: () => w,
+        set: (next: number) => {
+          events.push(`write:${label}`);
+          w = next;
+        },
+        configurable: true,
+      });
+    }
+
+    try {
+      repaintActiveCharts();
+      const firstWrite = events.findIndex((entry) => entry.startsWith('write:'));
+      const lastRead = events.reduce(
+        (max, entry, idx) => (entry.startsWith('read:') || entry === 'style' ? idx : max),
+        -1,
+      );
+      assert.ok(firstWrite > 0 && lastRead >= 0);
+      assert.ok(
+        lastRead < firstWrite,
+        `expected all reads before writes, got ${events.join(', ')}`,
+      );
+      assert.equal(styleCalls, 0, 'theme cache should be reused without calling getComputedStyle');
+
+      h.changeTheme(true);
+      assert.equal(styleCalls, 1, 'theme change invalidates cache once across both charts');
+    } finally {
+      globalThis.getComputedStyle = origGetComputedStyle;
+    }
   } finally {
     h.restore();
   }

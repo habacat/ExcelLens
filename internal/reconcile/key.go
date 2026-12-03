@@ -35,6 +35,8 @@ func valueKind(v Value) string {
 	}
 }
 
+var ratHundred = big.NewRat(100, 1)
+
 func exactNumber(v Value, explicit bool) (*big.Rat, bool) {
 	kind := valueKind(v)
 	if kind != "number" && (!explicit || kind != "text") {
@@ -53,7 +55,7 @@ func exactNumber(v Value, explicit bool) (*big.Rat, bool) {
 		number, ok = analysis.Decimal(text)
 	}
 	if ok && percent {
-		number.Quo(number, big.NewRat(100, 1))
+		number.Quo(number, ratHundred)
 	}
 	return number, ok
 }
@@ -335,8 +337,8 @@ func (p JoinKeyPart) AppendTo(out *strings.Builder) bool {
 
 func recordKey(record Record, keys []Pair, right bool, rules int) (string, string) {
 	var out strings.Builder
-	out.WriteByte(1)
-	for _, pair := range keys {
+	grown := false
+	for i, pair := range keys {
 		col := pair.Left
 		if right {
 			col = pair.Right
@@ -353,34 +355,143 @@ func recordKey(record Record, keys []Pair, right bool, rules int) (string, strin
 		if reason != "" {
 			return "", reason
 		}
+		if !grown {
+			est := 1 + len(kind) + len(text) + 12
+			for _, rem := range keys[i+1:] {
+				rc := rem.Left
+				if right {
+					rc = rem.Right
+				}
+				est += len(record.Values[rc].Raw) + 16
+			}
+			if est > MaxKeyBytes {
+				est = MaxKeyBytes
+			}
+			out.Grow(est)
+			out.WriteByte(1)
+			grown = true
+		}
 		if !appendKeyPart(&out, kind, text) {
 			return "", "主键超过1MiB核对限制"
 		}
 	}
+	if !grown {
+		out.WriteByte(1)
+	}
 	return out.String(), ""
 }
 
+func normalizeForCompare(v Value, pair Pair, rules int) (kind, text string, lo, hi uint64, scale uint8, isFixed bool, rat *big.Rat, reason string) {
+	if v.MissingCache {
+		return "", "", 0, 0, 0, false, nil, "公式缺少缓存值"
+	}
+	if v.Uncertain != "" {
+		return "", "", 0, 0, 0, false, nil, v.Uncertain
+	}
+	if v.TypeMissing && pair.Mode == "" {
+		return "", "", 0, 0, 0, false, nil, "此来源未保留原始值类型，请显式选择按文本或数值核对"
+	}
+	kind = valueKind(v)
+	if kind == "error" || kind == "unknown" {
+		return "", "", 0, 0, 0, false, nil, "源单元格为错误值或未支持的类型"
+	}
+	if pair.Mode == "number" || pair.Mode == "" && kind == "number" {
+		explicit := pair.Mode == "number"
+		if kind != "number" && (!explicit || kind != "text") {
+			return "", "", 0, 0, 0, false, nil, "无法按精确数值核对"
+		}
+		if flo, fhi, fsc, ok := parseFastCanonicalFixed(v.Raw); ok {
+			return "number", "", flo, fhi, fsc, true, nil, ""
+		}
+		if !explicit || kind != "text" {
+			n, ok := analysis.ParseExactNum(v.Raw, false)
+			if !ok {
+				return "", "", 0, 0, 0, false, nil, "无法按精确数值核对"
+			}
+			if flo, fhi, fsc, ok := n.CanonicalFixed(); ok {
+				return "number", "", flo, fhi, fsc, true, nil, ""
+			}
+			return "number", "", 0, 0, 0, false, n.Rat(), ""
+		}
+		number, ok := exactNumber(v, true)
+		if !ok {
+			return "", "", 0, 0, 0, false, nil, "无法按精确数值核对"
+		}
+		return "number", "", 0, 0, 0, false, number, ""
+	}
+	text = v.Raw
+	if pair.Mode == "text" {
+		kind = "text"
+		if v.Display != "" {
+			text = v.Display
+		}
+	}
+	if kind == "boolean" {
+		if rules >= 2 {
+			switch strings.ToLower(text) {
+			case "true":
+				text = "1"
+			case "false":
+				text = "0"
+			}
+		}
+		if text != "0" && text != "1" {
+			return "", "", 0, 0, 0, false, nil, "布尔源值无效"
+		}
+	}
+	if kind == "text" {
+		if pair.Trim {
+			text = strings.TrimSpace(text)
+		}
+		if pair.IgnoreCase {
+			text = workbook.FoldComparisonText(text)
+		}
+	}
+	return kind, text, 0, 0, 0, false, nil, ""
+}
+
 func compareValues(left, right Value, pair Pair, position, rules int, tolerance *big.Rat) Comparison {
-	leftKind, a, an, ae := normalize(left, pair, rules)
-	rightKind, b, bn, be := normalize(right, pair, rules)
+	leftKind, a, lLo, lHi, lScale, lFixed, an, ae := normalizeForCompare(left, pair, rules)
+	rightKind, b, rLo, rHi, rScale, rFixed, bn, be := normalizeForCompare(right, pair, rules)
 	comparison := Comparison{Pair: position}
 	if ae != "" || be != "" {
-		var reasons []string
-		if ae != "" {
-			reasons = append(reasons, "左侧："+ae)
+		switch {
+		case ae != "" && be != "":
+			comparison.Reason = "左侧：" + ae + "；右侧：" + be
+		case ae != "":
+			comparison.Reason = "左侧：" + ae
+		default:
+			comparison.Reason = "右侧：" + be
 		}
-		if be != "" {
-			reasons = append(reasons, "右侧："+be)
-		}
-		comparison.Reason = strings.Join(reasons, "；")
 		return comparison
 	}
-	comparison.Equal = leftKind == rightKind && a == b
-	if an != nil && bn != nil {
+	if leftKind != rightKind {
+		return comparison
+	}
+	if leftKind == "number" {
+		if lFixed && rFixed {
+			if lLo == rLo && lHi == rHi && lScale == rScale {
+				comparison.Equal = true
+				comparison.Delta = "0"
+				return comparison
+			}
+			an = analysis.ExactNumFromFixed(lLo, lHi, lScale).Rat()
+			bn = analysis.ExactNumFromFixed(rLo, rHi, rScale).Rat()
+		} else {
+			if lFixed {
+				an = analysis.ExactNumFromFixed(lLo, lHi, lScale).Rat()
+			}
+			if rFixed {
+				bn = analysis.ExactNumFromFixed(rLo, rHi, rScale).Rat()
+			}
+		}
 		delta := new(big.Rat).Sub(an, bn)
+		comparison.Equal = delta.Sign() == 0
 		comparison.Delta = analysis.ExactDecimalString(delta)
 		comparison.WithinTolerance = tolerance != nil && delta.Sign() != 0 && delta.Abs(delta).Cmp(tolerance) <= 0
+		return comparison
 	}
+	comparison.Equal = a == b
 	return comparison
 }
 

@@ -1,8 +1,6 @@
 package reconcile
 
 import (
-	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"io"
 	"strconv"
@@ -14,17 +12,20 @@ import (
 // CSVWriter serializes complete, borrowed comparison records. UI samples never
 // participate in this path. Protection, when supplied, is explicitly labelled.
 type CSVWriter struct {
-	out         *csv.Writer
+	out         fastCSVWriter
 	query       Query
 	left, right SourceInfo
 	protect     func(string) string
 	pairs       []Pair
 	pairNames   []string
+	rowBuf      []string
+	keyBuf      []byte
+	dupKey      []string
 	Rows        int64
 }
 
 func NewCSVWriter(dst io.Writer, query Query, left, right SourceInfo, protect func(string) string) (*CSVWriter, error) {
-	writer := &CSVWriter{out: csv.NewWriter(dst), query: query, left: left, right: right, protect: protect}
+	writer := &CSVWriter{out: newFastCSVWriter(dst), query: query, left: left, right: right, protect: protect}
 	if len(query.Keys) == 0 {
 		return nil, errors.New("CSV核对主键为空")
 	}
@@ -43,6 +44,7 @@ func NewCSVWriter(dst io.Writer, query Query, left, right SourceInfo, protect fu
 	if err := writer.out.Write(header); err != nil {
 		return nil, err
 	}
+	writer.rowBuf = make([]string, len(header))
 	return writer, nil
 }
 
@@ -78,7 +80,8 @@ func fieldName(info SourceInfo, column int) string {
 }
 
 func (writer *CSVWriter) row(kind, status, fieldStatus, keyID, keyJSON string, left, right *Record, leftCol, rightCol int, leftCount, rightCount, field, delta, reason string) error {
-	row := []string{kind, StatusLabel(status), fieldStatus, keyID, keyJSON}
+	defer clear(writer.rowBuf)
+	row := append(writer.rowBuf[:0], kind, StatusLabel(status), fieldStatus, keyID, keyJSON)
 	appendSource := func(info SourceInfo, record *Record, column int) {
 		row = append(row, info.Name, info.Fingerprint, info.Stamp, info.Sheet)
 		if record == nil || column < 1 {
@@ -86,7 +89,8 @@ func (writer *CSVWriter) row(kind, status, fieldStatus, keyID, keyJSON string, l
 			return
 		}
 		value := record.Values[column]
-		row = append(row, strconv.Itoa(record.Number), workbook.ColumnName(column)+strconv.Itoa(record.Number), value.Type, strconv.FormatBool(value.Exists), value.Raw)
+		rowNum := strconv.Itoa(record.Number)
+		row = append(row, rowNum, workbook.ColumnName(column)+rowNum, value.Type, strconv.FormatBool(value.Exists), value.Raw)
 		var state string
 		if value.MissingCache {
 			state = "公式缺少缓存值"
@@ -119,10 +123,18 @@ func (writer *CSVWriter) row(kind, status, fieldStatus, keyID, keyJSON string, l
 	return nil
 }
 
+func (writer *CSVWriter) encodeKeyJSON(items []string) string {
+	writer.keyBuf = appendJSONStringSlice(writer.keyBuf[:0], items)
+	s := string(writer.keyBuf)
+	if cap(writer.keyBuf) > 64<<10 {
+		writer.keyBuf = nil
+	}
+	return s
+}
+
 func (writer *CSVWriter) Sinks() Sinks {
 	return Sinks{Group: func(group Group) error {
-		encoded, _ := json.Marshal(group.Key)
-		keyJSON := string(encoded)
+		keyJSON := writer.encodeKeyJSON(group.Key)
 		leftCount, rightCount := strconv.FormatInt(group.LeftCount, 10), strconv.FormatInt(group.RightCount, 10)
 		if group.Status == "duplicate" {
 			return writer.row("主键汇总", group.Status, "未配对", group.KeyID, keyJSON, nil, nil, 0, 0, leftCount, rightCount, "", "", group.Reason)
@@ -156,7 +168,7 @@ func (writer *CSVWriter) Sinks() Sinks {
 		} else {
 			left = &record
 		}
-		var key []string
+		key := writer.dupKey[:0]
 		for _, pair := range writer.query.Keys {
 			col := pair.Left
 			if isRight {
@@ -164,8 +176,9 @@ func (writer *CSVWriter) Sinks() Sinks {
 			}
 			key = append(key, record.Values[col].Raw)
 		}
-		encoded, _ := json.Marshal(key)
-		keyJSON := string(encoded)
+		writer.dupKey = key
+		keyJSON := writer.encodeKeyJSON(key)
+		clear(key)
 		for i, pair := range writer.pairs {
 			if err := writer.row("重复键记录", "duplicate", "未配对", keyID, keyJSON, left, right, pair.Left, pair.Right, "", "", writer.pairNames[i], "", "逐条保留来源，未生成多对多组合"); err != nil {
 				return err
@@ -175,4 +188,4 @@ func (writer *CSVWriter) Sinks() Sinks {
 	}}
 }
 
-func (writer *CSVWriter) Flush() error { writer.out.Flush(); return writer.out.Error() }
+func (writer *CSVWriter) Flush() error { return writer.out.Flush() }

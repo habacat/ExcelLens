@@ -67,7 +67,7 @@ type App struct {
 	mediaTicket  string
 	shutdownOnce sync.Once
 	sessionGate  sync.RWMutex // serializes result handoff with new page acquisitions
-	sessionsMu   sync.Mutex
+	sessionsMu   sync.RWMutex
 	sessions     map[string]*browserSession
 	retiring     map[*App]struct{}
 	owner        *App

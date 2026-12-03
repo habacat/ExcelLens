@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -14,11 +15,137 @@ import (
 	"excellens/internal/workbook"
 )
 
+type borderSideVariantKey struct {
+	set       bool
+	styleSet  bool
+	style     string
+	colorSet  bool
+	color     string
+	autoColor bool
+}
+
+type styleVariantKey struct {
+	baseStyle       int
+	fontName        string
+	fontSize        float64
+	fontColor       string
+	fontAutoColor   bool
+	fontBoldSet     bool
+	fontBold        bool
+	fontItalicSet   bool
+	fontItalic      bool
+	fontStrikeSet   bool
+	fontStrike      bool
+	fontUnderline   string
+	fontVertical    string
+	backgroundSet   bool
+	background      string
+	borderSet       bool
+	borderTop       borderSideVariantKey
+	borderBottom    borderSideVariantKey
+	borderLeft      borderSideVariantKey
+	borderRight     borderSideVariantKey
+	numberFormatSet bool
+	numberFormatID  int
+	numberFormat    string
+	horizontalSet   bool
+	horizontal      string
+	verticalSet     bool
+	vertical        string
+	wrapSet         bool
+	wrap            bool
+	rotationSet     bool
+	rotation        int
+	notice          string
+}
+
+func makeBorderSideVariantKey(side *workbook.DifferentialBorderSide) borderSideVariantKey {
+	if side == nil {
+		return borderSideVariantKey{}
+	}
+	k := borderSideVariantKey{set: true, autoColor: side.AutoColor}
+	if side.Style != nil {
+		k.styleSet = true
+		k.style = *side.Style
+	}
+	if side.Color != nil {
+		k.colorSet = true
+		k.color = *side.Color
+	}
+	return k
+}
+
+func makeStyleVariantKey(baseStyle int, diff workbook.DifferentialStyle) (styleVariantKey, bool) {
+	if math.IsNaN(diff.Font.Size) || math.IsInf(diff.Font.Size, 0) {
+		return styleVariantKey{}, false
+	}
+	size := diff.Font.Size
+	if size == 0 {
+		size = 0
+	}
+	k := styleVariantKey{
+		baseStyle:     baseStyle,
+		fontName:      diff.Font.Name,
+		fontSize:      size,
+		fontColor:     diff.Font.Color,
+		fontAutoColor: diff.Font.AutoColor,
+		fontUnderline: diff.Font.Underline,
+		fontVertical:  diff.Font.Vertical,
+		notice:        diff.Notice,
+	}
+	if diff.Font.Bold != nil {
+		k.fontBoldSet = true
+		k.fontBold = *diff.Font.Bold
+	}
+	if diff.Font.Italic != nil {
+		k.fontItalicSet = true
+		k.fontItalic = *diff.Font.Italic
+	}
+	if diff.Font.Strike != nil {
+		k.fontStrikeSet = true
+		k.fontStrike = *diff.Font.Strike
+	}
+	if diff.Background != nil {
+		k.backgroundSet = true
+		k.background = *diff.Background
+	}
+	if diff.Border != nil {
+		k.borderSet = true
+		k.borderTop = makeBorderSideVariantKey(diff.Border.Top)
+		k.borderBottom = makeBorderSideVariantKey(diff.Border.Bottom)
+		k.borderLeft = makeBorderSideVariantKey(diff.Border.Left)
+		k.borderRight = makeBorderSideVariantKey(diff.Border.Right)
+	}
+	if diff.NumberFormat != nil {
+		k.numberFormatSet = true
+		k.numberFormatID = diff.NumberFormat.ID
+		k.numberFormat = diff.NumberFormat.Code
+	}
+	if diff.Horizontal != nil {
+		k.horizontalSet = true
+		k.horizontal = *diff.Horizontal
+	}
+	if diff.Vertical != nil {
+		k.verticalSet = true
+		k.vertical = *diff.Vertical
+	}
+	if diff.Wrap != nil {
+		k.wrapSet = true
+		k.wrap = *diff.Wrap
+	}
+	if diff.Rotation != nil {
+		k.rotationSet = true
+		k.rotation = *diff.Rotation
+	}
+	return k, true
+}
+
 type xlsxStylePalette struct {
 	ctx            context.Context
 	raw            string
 	doc            *styleXMLDoc
 	variants       map[string]int
+	fastVariants   map[styleVariantKey]int
 	components     map[string]int
 	numberCodes    map[string]int
 	numberByID     map[int]string
@@ -29,7 +156,14 @@ type xlsxStylePalette struct {
 }
 
 func newXLSXStylePalette(ctx context.Context, raw string) *xlsxStylePalette {
-	return &xlsxStylePalette{ctx: ctx, raw: raw, variants: make(map[string]int), components: make(map[string]int), nextNumber: 164}
+	return &xlsxStylePalette{
+		ctx:          ctx,
+		raw:          raw,
+		variants:     make(map[string]int),
+		fastVariants: make(map[styleVariantKey]int),
+		components:   make(map[string]int),
+		nextNumber:   164,
+	}
 }
 
 func (p *xlsxStylePalette) ensure() error {
@@ -226,12 +360,21 @@ func (p *xlsxStylePalette) styleID(cell workbook.CellData) (int, error) {
 		return 0, fmt.Errorf("源单元格样式编号不存在：%d", cell.Style)
 	}
 	diff := cell.Conditional.Style
+	fk, fastOK := makeStyleVariantKey(cell.Style, diff)
+	if fastOK {
+		if id, ok := p.fastVariants[fk]; ok {
+			return id, nil
+		}
+	}
 	encoded, err := json.Marshal(diff)
 	if err != nil {
 		return 0, err
 	}
 	key := strconv.Itoa(cell.Style) + ":" + string(encoded)
 	if id, ok := p.variants[key]; ok {
+		if fastOK {
+			p.fastVariants[fk] = id
+		}
 		return id, nil
 	}
 	base, err := p.fragment("cellXfs", cell.Style)
@@ -334,6 +477,9 @@ func (p *xlsxStylePalette) styleID(cell workbook.CellData) (int, error) {
 		return 0, err
 	}
 	p.variants[key] = id
+	if fastOK {
+		p.fastVariants[fk] = id
+	}
 	return id, nil
 }
 

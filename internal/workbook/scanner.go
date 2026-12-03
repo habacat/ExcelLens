@@ -9,10 +9,18 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 
 	"excellens/internal/formats"
 	"excellens/internal/rowindex"
 )
+
+var ioBuf1MPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1<<20)
+		return &b
+	},
+}
 
 type countingReader struct {
 	r io.Reader
@@ -111,6 +119,7 @@ type worksheetChunkSource struct {
 	// Direct io.Reader mode (< 4 MiB, cached XML rebuilds, tests).
 	r          io.Reader
 	buf        []byte
+	pooled     *[]byte
 	eof        bool
 	pendingErr error
 }
@@ -120,7 +129,8 @@ func newReaderChunkSource(r io.Reader, sizeHint int64) worksheetChunkSource {
 	if sizeHint > 0 && sizeHint < int64(bufSize) {
 		bufSize = max(64<<10, int(sizeHint)+64)
 	}
-	return worksheetChunkSource{r: r, buf: make([]byte, bufSize)}
+	bp := ioBuf1MPool.Get().(*[]byte)
+	return worksheetChunkSource{r: r, buf: (*bp)[:bufSize], pooled: bp}
 }
 
 func (s *worksheetChunkSource) release() {
@@ -129,6 +139,15 @@ func (s *worksheetChunkSource) release() {
 		s.cur = nil
 		if c.refs.Add(-1) == 0 {
 			s.free <- c
+		}
+	}
+	if s.pooled != nil {
+		bp := s.pooled
+		s.pooled = nil
+		s.buf = nil
+		if cap(*bp) == 1<<20 {
+			*bp = (*bp)[:1<<20]
+			ioBuf1MPool.Put(bp)
 		}
 	}
 }

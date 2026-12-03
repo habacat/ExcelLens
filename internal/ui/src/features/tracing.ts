@@ -377,8 +377,9 @@ export class Tracing {
       this.job = { id: start.jobId, owned: !start.reused };
       const sourceSheet = this.source.sheet;
       while (ticket === this.request) {
+        const pollStarted = performance.now();
         const data = await this.o.api(
-          `/api/search/status?id=${encodeURIComponent(start.jobId)}`,
+          `/api/search/status?id=${encodeURIComponent(start.jobId)}&wait=1`,
           undefined,
           decodeTraceStatusApiResponse,
         );
@@ -424,15 +425,17 @@ export class Tracing {
         }
         this.o.summary.textContent =
           localize('ui.tracing.location', { stage: data.stage || localize('ui.tracing.searching'), round: Math.round(data.progress || 0), count: this.refs.length });
-        await new Promise<void>((resolve) => {
-          this.waiting = {
-            resolve,
-            timer: this.timers.setTimeout(() => {
-              this.waiting = null;
-              resolve();
-            }, 250),
-          };
-        });
+        if (performance.now() - pollStarted < 50) {
+          await new Promise<void>((resolve) => {
+            this.waiting = {
+              resolve,
+              timer: this.timers.setTimeout(() => {
+                this.waiting = null;
+                resolve();
+              }, 250),
+            };
+          });
+        }
       }
     } catch (error: unknown) {
       if (ticket === this.request) {

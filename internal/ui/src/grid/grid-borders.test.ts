@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import type { RowData } from '../contracts/workbook.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { makeCellData, makeDefaultViewportPipelineDeps } from '../test-helpers/grid-fixture.ts';
-import { borderRuns, paintBorder, parseBorder, resolveBorderCorner } from './grid-borders.ts';
+import {
+  borderRuns,
+  paintBorder,
+  parseBorder,
+  resolveBorderCorner,
+  snapBorderWidth,
+  usedBorderWidth,
+} from './grid-borders.ts';
 import { MergedCells } from './merges.ts';
 import type { GridCellElement } from './state.ts';
 import { ViewportPipeline } from './viewport-pipeline.ts';
@@ -575,6 +582,97 @@ test('merged cells suppress phantom interior corners and close interior T-juncti
     assert.equal(hCap.style.backgroundColor, '#000000');
     assert.equal(hCap.style.bottom, '0');
     assert.ok(hCap.style.right.startsWith('calc(100% - '));
+  } finally {
+    dom.restore();
+  }
+});
+
+test('usedBorderWidth fast-paths from cell border metadata without calling getComputedStyle', () => {
+  const { dom, makeNode } = setupBorders();
+  const origGetComputedStyle = globalThis.getComputedStyle;
+  let computedStyleCalls = 0;
+  globalThis.getComputedStyle = (el: Element, pseudo?: string | null) => {
+    computedStyleCalls++;
+    return origGetComputedStyle(el, pseudo);
+  };
+  try {
+    const styles = new Map<Element, CSSStyleDeclaration>();
+    const metrics = { defaultSeam: 0.5, noGridlines: false, rasterStep: 0.5 };
+    const solid = makeNode(1, 1);
+    paintBorder(solid, 'right', '3px solid #000000', () => 0);
+    paintBorder(solid, 'bottom', '', () => 0);
+    assert.equal(usedBorderWidth(solid, 'Right', 0, styles, metrics), 3);
+    assert.equal(usedBorderWidth(solid, 'Bottom', 0, styles, metrics), 0.5);
+
+    const inset = makeNode(1, 2);
+    paintBorder(inset, 'right', '1px solid #888888', () => 0, '1px', true);
+    assert.equal(usedBorderWidth(inset, 'Right', 0, styles, metrics), 1);
+
+    const segmented = makeNode(2, 1);
+    segmented.className = 'grid-cell';
+    paintBorder(
+      segmented,
+      'right',
+      [
+        { start: 2, end: 3, style: '2px solid #000000' },
+        { start: 3, end: 4, style: '' },
+      ],
+      (r) => (r - 2) * 20,
+    );
+    assert.equal(usedBorderWidth(segmented, 'Right', 2, styles, metrics), 2);
+    assert.equal(usedBorderWidth(segmented, 'Right', 3, styles, metrics), 0.5);
+    assert.equal(
+      usedBorderWidth(segmented, 'Right', 3, styles, {
+        defaultSeam: 0.5,
+        noGridlines: true,
+        rasterStep: 0.5,
+      }),
+      0,
+    );
+    const rowHead = makeNode(2, 0);
+    rowHead.className = 'row-head';
+    paintBorder(rowHead, 'right', '', () => 0);
+    assert.equal(
+      usedBorderWidth(rowHead, 'Right', 2, styles, {
+        defaultSeam: 0.5,
+        noGridlines: true,
+        rasterStep: 0.5,
+      }),
+      0.5,
+    );
+    assert.equal(computedStyleCalls, 0, 'metadata fast-path must never trigger getComputedStyle');
+  } finally {
+    globalThis.getComputedStyle = origGetComputedStyle;
+    dom.restore();
+  }
+});
+
+test('snapBorderWidth and usedBorderWidth preserve physical pixels at Windows 150% and 175% DPI', () => {
+  const { dom, makeNode } = setupBorders();
+  try {
+    const cases: readonly { readonly dpr: number; readonly step: number }[] = [
+      { dpr: 1.5, step: 0.666667 },
+      { dpr: 1.75, step: 0.571429 },
+    ];
+    const styles = new Map<Element, CSSStyleDeclaration>();
+
+    for (const { dpr, step } of cases) {
+      const metrics = { defaultSeam: step, noGridlines: false, rasterStep: step };
+      for (const width of [1, 2, 3, 4]) {
+        const expectedPhysicalPx = Math.floor(width * dpr);
+        const snapped = snapBorderWidth(width, step);
+        assert.equal(
+          Math.round(snapped / step),
+          expectedPhysicalPx,
+          `dpr=${dpr} width=${width}px must snap to ${expectedPhysicalPx} physical pixels`,
+        );
+        assert.ok(Math.abs(snapped - expectedPhysicalPx * step) < 1e-9);
+
+        const cell = makeNode(1, width);
+        paintBorder(cell, 'right', `${width}px solid #000000`, () => 0);
+        assert.equal(usedBorderWidth(cell, 'Right', 0, styles, metrics), snapped);
+      }
+    }
   } finally {
     dom.restore();
   }

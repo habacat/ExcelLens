@@ -6,10 +6,43 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"sync"
 )
+
+// NewExternalHasher returns a streaming SHA-256 hash.Hash pre-seeded with the
+// external-source fingerprint domain prefix for ext.
+func NewExternalHasher(ext string) hash.Hash {
+	h := sha256.New()
+	_, _ = io.WriteString(h, "ExcelLens-external-source-v2:\x00"+ext+"\x00")
+	return h
+}
+
+// RememberExternalFile records a verified pre-computed digest for path/ext in
+// the process-local revision memo when the platform provides a stable file
+// revision stamp.
+func RememberExternalFile(path, ext, digest string) {
+	if ext == "sqlite" || digest == "" {
+		return
+	}
+	f, stable, err := Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if !stable {
+		return
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if stamp, ok := Revision(f, info); ok {
+		Remember(stamp, ext, digest)
+	}
+}
 
 // os.File.WriteTo would bypass an explicit buffer. For large sources,
 // read full blocks into a reusable buffer rather than issuing a syscall per 32 KiB.
@@ -70,8 +103,7 @@ func Fingerprint(path string, ext string) (string, os.FileInfo, error) {
 			return digest, info, nil
 		}
 	}
-	h := sha256.New()
-	_, _ = io.WriteString(h, "ExcelLens-external-source-v2:\x00"+ext+"\x00")
+	h := NewExternalHasher(ext)
 	if err := hashFile(h, f, info.Size()); err != nil {
 		return "", nil, err
 	}

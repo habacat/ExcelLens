@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"math/big"
 	"sort"
@@ -203,6 +205,8 @@ func Run(ctx context.Context, dir string, query Query, left, right Source, sinks
 	}
 	sampleBytes := 0
 	lastReport := time.Now()
+	keyHasher := sha256.New()
+	var keyDigest [sha256.Size]byte
 	for hasLeft || hasRight {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -211,12 +215,20 @@ func Run(ctx context.Context, dir string, query Query, left, right Source, sinks
 		if !hasLeft || hasRight && r.key < key {
 			key = r.key
 		}
-		digest := sha256.Sum256([]byte(key))
-		group := Group{KeyID: fmt.Sprintf("%x", digest[:16])}
+		var group Group
+		ensureKeyID := func() string {
+			if group.KeyID == "" {
+				keyHasher.Reset()
+				_, _ = io.WriteString(keyHasher, key)
+				keyHasher.Sum(keyDigest[:0])
+				group.KeyID = hex.EncodeToString(keyDigest[:16])
+			}
+			return group.KeyID
+		}
 		duplicateStarted := false
 		writeDuplicate := func(side string, record Record) error {
 			if sinks.Duplicate != nil {
-				return sinks.Duplicate(group.KeyID, side, record)
+				return sinks.Duplicate(ensureKeyID(), side, record)
 			}
 			return nil
 		}
@@ -340,11 +352,13 @@ func Run(ctx context.Context, dir string, query Query, left, right Source, sinks
 		}
 		if query.IncludeEqual || group.Status != "equal" {
 			if sinks.Group != nil {
+				ensureKeyID()
 				if err := sinks.Group(group); err != nil {
 					return Result{}, err
 				}
 			}
 			if !result.SamplesTruncated && len(result.Samples) < MaxSamples && sampleBytes < MaxSampleBytes {
+				ensureKeyID()
 				sample, bytes := sampleGroup(group)
 				if sampleBytes+bytes <= MaxSampleBytes {
 					result.Samples = append(result.Samples, sample)

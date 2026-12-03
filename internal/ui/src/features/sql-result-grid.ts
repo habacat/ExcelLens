@@ -717,32 +717,62 @@ export class SQLResultGrid {
 
     this.activeResizeCleanup?.();
     const startX = event.clientX;
+    let latestClientX = startX;
+    let rafId: number | null = null;
     document.body.classList.add('sql-is-resizing-col');
 
-    const onMove = (moveEvent: PointerEvent): void => {
+    const applyWidth = (): void => {
+      rafId = null;
       const nextWidth = Math.max(
         MIN_COL_WIDTH,
-        Math.min(MAX_COL_WIDTH, Math.round(startWidth + (moveEvent.clientX - startX))),
+        Math.min(MAX_COL_WIDTH, Math.round(startWidth + (latestClientX - startX))),
       );
+      if (this.colWidths[colIdx] === nextWidth) return;
       this.colWidths[colIdx] = nextWidth;
       colEl.style.width = `${nextWidth}px`;
       this.syncTableWidth();
     };
 
-    const cleanup = (): void => {
+    const onMove = (moveEvent: PointerEvent): void => {
+      latestClientX = moveEvent.clientX;
+      if (rafId !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(applyWidth);
+      } else {
+        applyWidth();
+      }
+    };
+
+    const finish = (commit: boolean): void => {
+      const hadPending = rafId !== null;
+      if (rafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+        rafId = null;
+      }
+      if (commit && hadPending) {
+        applyWidth();
+      }
       document.body.classList.remove('sql-is-resizing-col');
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onPointerCancel);
       if (this.activeResizeCleanup === cleanup) {
         this.activeResizeCleanup = null;
       }
     };
 
+    const onPointerUp = (): void => finish(true);
+    const onPointerCancel = (): void => finish(false);
+    const cleanup = (): void => finish(false);
+
     this.activeResizeCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', onPointerCancel);
   }
 
   private autoFitColumn(colIdx: number): void {

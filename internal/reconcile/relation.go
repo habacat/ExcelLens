@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"slices"
 	"sync"
 
@@ -296,12 +297,11 @@ func (p *Relation) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func relationHash(h hash.Hash, position int, key string) {
-	var raw [12]byte
-	binary.LittleEndian.PutUint32(raw[:], uint32(position))
-	binary.LittleEndian.PutUint64(raw[4:], uint64(len(key)))
-	_, _ = h.Write(raw[:])
-	_, _ = h.Write([]byte(key))
+func relationHash(h hash.Hash, scratch *[12]byte, position int, key string) {
+	binary.LittleEndian.PutUint32(scratch[:4], uint32(position))
+	binary.LittleEndian.PutUint64(scratch[4:], uint64(len(key)))
+	_, _ = h.Write(scratch[:])
+	_, _ = io.WriteString(h, key)
 }
 
 func projectRelationRecord(record Record, columns []int) Record {
@@ -314,8 +314,48 @@ func projectRelationRecord(record Record, columns []int) Record {
 	return out
 }
 
+func checkedKeyProjected(record Record, columns []int, keys []Pair, right bool, rules int) (string, string, error) {
+	if record.Position < 0 || record.Number < 1 || record.Number > formats.ExternalRows {
+		return "", "", errors.New("核对源行坐标无效")
+	}
+	var bytes int64
+	for _, column := range columns {
+		if value, exists := record.Values[column]; exists {
+			bytes += int64(len(value.Raw))
+			if value.Display != value.Raw {
+				bytes += int64(len(value.Display))
+			}
+		}
+	}
+	if bytes > MaxRecordBytes {
+		return "", "", fmt.Errorf("源行%d所选核对字段超过8MiB限制，请减少比较字段", record.Number)
+	}
+	key, reason := recordKey(record, keys, right, rules)
+	if reason != "" {
+		key = invalidRecordKey(record.Position, right)
+	}
+	return key, reason, nil
+}
+
 func relationKey(record Record, keys []Pair, right bool) (string, string, error) {
 	key, reason, err := checkedKey(record, Query{Keys: keys}, right)
+	if err != nil || reason != "" {
+		return key, reason, err
+	}
+	for _, pair := range keys {
+		column := pair.Left
+		if right {
+			column = pair.Right
+		}
+		if record.Values[column].Truncated {
+			return invalidRecordKey(record.Position, right), "关联键原文未完整读取", nil
+		}
+	}
+	return key, "", nil
+}
+
+func relationKeyProjected(record Record, columns []int, keys []Pair, right bool) (string, string, error) {
+	key, reason, err := checkedKeyProjected(record, columns, keys, right, CurrentRuleVersion)
 	if err != nil || reason != "" {
 		return key, reason, err
 	}

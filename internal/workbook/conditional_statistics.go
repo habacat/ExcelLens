@@ -172,35 +172,51 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		}
 		q.Lo, q.Hi = lo, hi
 	}
-	parts := r.statParts[:0]
+	r.statDepth++
+	defer func() { r.statDepth-- }()
+	ownBuf := r.statDepth == 1
+	var keyBuf []byte
+	if ownBuf {
+		keyBuf = r.statKeyBuf[:0]
+	}
+	partCount := 0
+	isMatch := q.Plan.Kind == "match"
 	for i, t := range q.Terms {
 		if q.Plan.Kind == "group" && q.Plan.Literals[i] != "" {
 			continue
 		}
 		v, notice, err := eng.Eval(t, anchorRow, anchorCol, ranges)
 		if notice != "" || err != nil {
-			clear(parts)
-			r.statParts = parts[:0]
+			if ownBuf {
+				r.statKeyBuf = keyBuf[:0]
+			}
 			return conditionalValue{}, notice, eng.Pending, err, true
 		}
-		if q.Plan.Kind == "match" && v.Kind == "error" {
-			clear(parts)
-			r.statParts = parts[:0]
+		if isMatch && v.Kind == "error" {
+			if ownBuf {
+				r.statKeyBuf = keyBuf[:0]
+			}
 			return v, "", false, nil, true
 		}
-		lookupKey, valid := conditional.LookupKey(v, q.Plan.Kind == "match")
+		var valid bool
+		keyBuf, valid = conditional.AppendLookupKeyPart(keyBuf, v, isMatch)
 		if !valid {
-			clear(parts)
-			r.statParts = parts[:0]
+			if ownBuf {
+				r.statKeyBuf = keyBuf[:0]
+			}
 			return conditionalValue{}, "", false, nil, false
 		}
-		parts = append(parts, lookupKey)
+		partCount++
+	}
+	if partCount == 0 && q.Plan.Kind != "prefix" {
+		keyBuf = append(keyBuf, 0)
+	}
+	if ownBuf {
+		r.statKeyBuf = keyBuf
 	}
 
 	if r.readOnlyStats {
 		if r.statPending {
-			clear(parts)
-			r.statParts = parts[:0]
 			return conditionalValue{}, r.statNotice, true, nil, true
 		}
 		if r.statistics == nil && r.statNotice == "" {
@@ -209,8 +225,6 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 				if errors.Is(err, conditional.ErrMissing) || errors.Is(err, conditional.ErrDamaged) {
 					r.statNeedsBuild = true
 					r.statDamaged = errors.Is(err, conditional.ErrDamaged)
-					clear(parts)
-					r.statParts = parts[:0]
 					switch r.statsStatus {
 					case "cancelled":
 						r.statNotice = "条件统计索引已取消，尚未应用该规则样式"
@@ -236,8 +250,6 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 			}
 		}
 		if r.statNotice != "" {
-			clear(parts)
-			r.statParts = parts[:0]
 			if r.statsStatus == "cancelled" || r.statsStatus == "error" {
 				return conditionalValue{}, r.statNotice, false, nil, true
 			}
@@ -249,8 +261,6 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		}
 		if r.statistics == nil && r.statNotice == "" {
 			if err := r.openStatistics(nil); err != nil {
-				clear(parts)
-				r.statParts = parts[:0]
 				if r.ctx.Err() != nil {
 					return conditionalValue{}, "", false, r.ctx.Err(), true
 				}
@@ -258,15 +268,11 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 			}
 		}
 		if r.statNotice != "" {
-			clear(parts)
-			r.statParts = parts[:0]
 			return conditionalValue{}, r.statNotice, false, nil, false
 		}
 	}
 
 	if q.Plan.Kind == "prefix" {
-		clear(parts)
-		r.statParts = parts[:0]
 		result, err := r.statistics.Sum(id, q.Lo, q.Hi)
 		if err != nil {
 			return conditionalValue{}, "条件统计查询失败：" + conditionalNotice(err.Error()), false, nil, false
@@ -280,10 +286,7 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		return conditional.SumResult(result.Number), "", false, nil, true
 	}
 
-	r.statKeyBuf = conditional.AppendTuple(r.statKeyBuf[:0], parts)
-	clear(parts)
-	r.statParts = parts[:0]
-	res, err := r.statistics.LookupFloat(id, r.statKeyBuf, q.Plan.Kind == "match")
+	res, err := r.statistics.LookupFloat(id, keyBuf, isMatch)
 	if err != nil {
 		return conditionalValue{}, "条件统计查询失败：" + conditionalNotice(err.Error()), false, nil, false
 	}

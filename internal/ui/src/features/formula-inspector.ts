@@ -808,10 +808,10 @@ ${localize('ui.formulaInspector.formula', { formula: cell.formula || localize('u
         return;
       }
       for (;;) {
-        await new Promise<void>((r) => setTimeout(r, 270));
         signal.throwIfAborted();
+        const pollStarted = performance.now();
         const result = await this.o.api(
-          `/api/index/status?id=${encodeURIComponent(started.jobId)}`,
+          `/api/index/status?id=${encodeURIComponent(started.jobId)}&wait=1`,
           { signal },
           decodeIndexStatusResponse,
         );
@@ -829,6 +829,23 @@ ${localize('ui.formulaInspector.formula', { formula: cell.formula || localize('u
         }
         if (result.status === 'error' || result.status === 'cancelled') {
           throw new Error(result.error || localize('ui.formulaInspector.indexingFailure'));
+        }
+        if (performance.now() - pollStarted < 50) {
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            const finish = (): void => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              signal.removeEventListener('abort', finish);
+              resolve();
+            }, 270);
+            signal.addEventListener('abort', finish, { once: true });
+          });
         }
       }
     })();

@@ -3,16 +3,144 @@ package server
 import (
 	"bufio"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"excellens/internal/formats"
 	"excellens/internal/i18n"
 	"excellens/internal/workbook"
 )
+
+const (
+	uploadPipeChunkSize = 512 << 10
+	uploadPipeDepth     = 4
+)
+
+var uploadPipeBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, uploadPipeChunkSize)
+		return &b
+	},
+}
+
+type uploadPipeChunk struct {
+	bp *[]byte
+	n  int
+}
+
+func writeAllFile(f *os.File, p []byte) (int, error) {
+	total := 0
+	for total < len(p) {
+		n, err := f.Write(p[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, io.ErrShortWrite
+		}
+	}
+	return total, nil
+}
+
+// spoolUploadWithHasher pipelines 512 KiB chunks concurrently to the upload
+// file and a background SHA-256 hasher. Each pooled buffer is only recycled
+// after both disk write and hasher.Write finish reading it, and all buffers
+// are returned only after the hasher goroutine exits.
+func spoolUploadWithHasher(src io.Reader, dst *os.File, hasher hash.Hash) (size int64, readErr, writeErr, hashErr error) {
+	hashCh := make(chan uploadPipeChunk, uploadPipeDepth)
+	recycleCh := make(chan *[]byte, uploadPipeDepth)
+	hashDone := make(chan struct{})
+	var bgHashErr error
+
+	go func() {
+		defer close(hashDone)
+		for chunk := range hashCh {
+			if bgHashErr == nil {
+				if _, err := hasher.Write((*chunk.bp)[:chunk.n]); err != nil {
+					bgHashErr = err
+				}
+			}
+			recycleCh <- chunk.bp
+		}
+	}()
+
+	allocated := make([]*[]byte, 0, uploadPipeDepth)
+	closedHashCh := false
+	finishHasher := func() {
+		if !closedHashCh {
+			close(hashCh)
+			closedHashCh = true
+		}
+		<-hashDone
+		for _, bp := range allocated {
+			if cap(*bp) == uploadPipeChunkSize {
+				*bp = (*bp)[:uploadPipeChunkSize]
+				uploadPipeBufPool.Put(bp)
+			}
+		}
+		allocated = nil
+	}
+	defer finishHasher()
+
+	limited := io.LimitReader(src, formats.MaxUploadBytes+1)
+	for {
+		var bp *[]byte
+		select {
+		case bp = <-recycleCh:
+		default:
+			if len(allocated) < uploadPipeDepth {
+				bp = uploadPipeBufPool.Get().(*[]byte)
+				allocated = append(allocated, bp)
+			} else {
+				bp = <-recycleCh
+			}
+		}
+
+		buf := (*bp)[:uploadPipeChunkSize]
+		filled := 0
+		var rErr error
+		for filled < len(buf) {
+			nr, err := limited.Read(buf[filled:])
+			filled += nr
+			if err != nil {
+				rErr = err
+				break
+			}
+		}
+
+		if filled > 0 {
+			hashCh <- uploadPipeChunk{bp: bp, n: filled}
+			nw, wErr := writeAllFile(dst, buf[:filled])
+			size += int64(nw)
+			if wErr != nil {
+				writeErr = wErr
+				break
+			}
+		} else {
+			recycleCh <- bp
+		}
+
+		if rErr != nil {
+			if !errors.Is(rErr, io.EOF) {
+				readErr = rErr
+			}
+			break
+		}
+		if size > formats.MaxUploadBytes {
+			break
+		}
+	}
+
+	finishHasher()
+	hashErr = bgHashErr
+	return size, readErr, writeErr, hashErr
+}
 
 type workbookUpload struct {
 	path, name               string
@@ -32,6 +160,7 @@ func receiveWorkbookUpload(r *http.Request, create func(string) (*os.File, error
 		return u, err
 	}
 	var file *os.File
+	var commitHash func(string)
 	defer func() {
 		if file != nil {
 			_ = file.Close()
@@ -85,6 +214,29 @@ func receiveWorkbookUpload(r *http.Request, create func(string) (*os.File, error
 			return u, e
 		}
 		u.path = file.Name()
+		if hasher, commit := workbook.NewTextUploadHasher(ext); hasher != nil {
+			var readErr, writeErr, hashErr error
+			u.size, readErr, writeErr, hashErr = spoolUploadWithHasher(part, file, hasher)
+			if writeErr != nil {
+				u.status, u.message = 500, "service.handlers.failedSaveLocalTemporaryFiles"
+				return u, writeErr
+			}
+			if readErr != nil {
+				return u, readErr
+			}
+			if u.size == 0 {
+				u.message = "service.handlers.fileEmpty"
+				return u, errors.New("empty upload")
+			}
+			if u.size > formats.MaxUploadBytes {
+				u.status, u.message = 413, "service.handlers.fileExceedsTibUploadLimit"
+				return u, errors.New("upload exceeds limit")
+			}
+			if hashErr == nil {
+				commitHash = commit
+			}
+			continue
+		}
 		// Multipart may return a few KiB at a time. Buffer disk writes and
 		// suppress os.File.ReadFrom's direct-copy path for these small chunks.
 		spool := bufio.NewWriterSize(struct{ io.Writer }{file}, 256<<10)
@@ -123,8 +275,12 @@ func receiveWorkbookUpload(r *http.Request, create func(string) (*os.File, error
 	}
 	if err != nil {
 		u.status, u.message = 500, "service.handlers.failedSaveLocalTemporaryFiles"
+		return u, err
 	}
-	return u, err
+	if commitHash != nil {
+		commitHash(u.path)
+	}
+	return u, nil
 }
 
 func newUploadFile(ext string) (*os.File, error) {

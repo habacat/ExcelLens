@@ -9,10 +9,61 @@ import (
 )
 
 const (
-	maxStreamInternEntries = 4096
-	maxStreamInternSoftCap = 2048
-	maxStreamInternLen     = 64
+	maxStreamInternEntries  = 4096
+	maxStreamInternSoftCap  = 2048
+	maxStreamInternLen      = 64
+	streamInternMissLimit   = 64
+	streamInternBypassCount = 255
 )
+
+// streamInternState tracks a single-goroutine bounded string intern table and
+// automatically throttles map probes on high-cardinality streams once the soft
+// cap is reached and consecutive misses exceed streamInternMissLimit.
+type streamInternState struct {
+	m          map[string]string
+	missStreak uint32
+	skipLeft   uint32
+}
+
+func (st *streamInternState) intern(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if len(raw) > maxStreamInternLen {
+		return string(raw)
+	}
+	if st.skipLeft > 0 {
+		st.skipLeft--
+		return string(raw)
+	}
+	if s, ok := st.m[string(raw)]; ok {
+		st.missStreak = 0
+		return s
+	}
+	s := string(raw)
+	n := len(st.m)
+	if n < maxStreamInternEntries {
+		// Keep the upper half of the table available for text dimension keys
+		// so high-cardinality decimal amounts in CSV cannot crowd them out.
+		if n < maxStreamInternSoftCap || !looksLikeDecimalAmount(raw) {
+			st.m[s] = s
+		}
+	}
+	if n >= maxStreamInternSoftCap {
+		st.missStreak++
+		if st.missStreak >= streamInternMissLimit {
+			st.skipLeft = streamInternBypassCount
+		}
+	}
+	return s
+}
+
+func internFastBytesState(st *streamInternState, intern map[string]string, raw []byte) string {
+	if st != nil && st.m != nil {
+		return st.intern(raw)
+	}
+	return internFastBytes(intern, raw)
+}
 
 func internFastBytes(intern map[string]string, raw []byte) string {
 	if len(raw) == 0 {
@@ -55,7 +106,7 @@ type indexedStream struct {
 	idx          *SheetIndex
 	block        []byte
 	pooled       *[]byte
-	intern       map[string]string
+	internState  streamInternState
 	start, end   int64
 	lastStart    int64
 	maxEnd       int64
@@ -75,7 +126,7 @@ var streamBlockPool = sync.Pool{
 }
 
 func (s *indexedStream) release() {
-	s.intern = nil
+	s.internState = streamInternState{}
 	if s.pooled != nil {
 		if cap(s.block) <= int(indexedReadAhead) {
 			*s.pooled = s.block[:0]
@@ -92,11 +143,11 @@ func (s *indexedStream) read(w *Workbook, row, first, last int, selected map[int
 
 func (s *indexedStream) readWithOptions(w *Workbook, row, first, last int, selected map[int]struct{}, options RowReadOptions) (RowData, error) {
 	options = prepareRichRead(options)
-	if s.enableIntern && options.stringIntern == nil {
-		if s.intern == nil {
-			s.intern = make(map[string]string, 128)
+	if s.enableIntern && options.stringIntern == nil && options.internState == nil {
+		if s.internState.m == nil {
+			s.internState.m = make(map[string]string, 128)
 		}
-		options.stringIntern = s.intern
+		options.internState = &s.internState
 	}
 	if row < 0 || row >= s.idx.RowCount() {
 		return RowData{}, errors.New("invalid row index")

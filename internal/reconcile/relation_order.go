@@ -16,6 +16,16 @@ import (
 
 var relationModes = [...]string{"left", "inner", "left_matched", "left_unmatched", "right_unmatched", "left_invalid", "right_invalid"}
 
+const (
+	relationModeLeft = iota
+	relationModeInner
+	relationModeLeftMatched
+	relationModeLeftUnmatched
+	relationModeRightUnmatched
+	relationModeLeftInvalid
+	relationModeRightInvalid
+)
+
 // Pair positions and a typed key digest are independent of source values.
 // The fixed encoding is only used inside disposable, CRC-checked sort runs.
 type relationPair struct {
@@ -33,6 +43,18 @@ func compareRelationPairs(a, b relationPair) int {
 }
 
 type relationCandidates struct{ rows []relationPair }
+
+func (c *relationCandidates) accepts(pos0, pos1 int) bool {
+	limit := formats.RelationPreviewRows
+	if len(c.rows) < limit {
+		return true
+	}
+	last := c.rows[limit-1]
+	if pos0 != last.positions[0] {
+		return pos0 < last.positions[0]
+	}
+	return pos1 < last.positions[1]
+}
 
 func (c *relationCandidates) add(pair relationPair) bool {
 	limit := formats.RelationPreviewRows
@@ -55,7 +77,8 @@ var errRelationGroupComplete = errors.New("relation group candidate prefix compl
 // Rejecting the first noncompetitive candidate skips the remaining product.
 func (p *Relation) groupPairs(ctx context.Context, orders [2]*workbook.RowOrder, group relationGroup, mode string, limit int, visit func(relationPair) error) error {
 	invalid, l, r := group.key[0] == 0, group.count[0], group.count[1]
-	keyHash := sha256.Sum256([]byte(group.key))
+	var keyHash [32]byte
+	var hashed bool
 	count := 0
 	emit := func(li, ri int, status string) error {
 		if limit > 0 && count >= limit {
@@ -64,14 +87,19 @@ func (p *Relation) groupPairs(ctx context.Context, orders [2]*workbook.RowOrder,
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !hashed {
+			keyHash = sha256.Sum256([]byte(group.key))
+			hashed = true
+		}
 		pair := relationPair{positions: [2]int{-1, -1}, keyHash: keyHash, status: status}
 		if status == "matched" {
 			pair.rightCount = int64(r)
 		}
-		for side, offset := range []int{li, ri} {
-			if offset >= 0 {
-				pair.positions[side] = orders[side].At(group.start[side] + offset)
-			}
+		if li >= 0 {
+			pair.positions[0] = orders[0].At(group.start[0] + li)
+		}
+		if ri >= 0 {
+			pair.positions[1] = orders[1].At(group.start[1] + ri)
 		}
 		if err := visit(pair); err != nil {
 			return err
@@ -124,14 +152,122 @@ func (p *Relation) groupPairs(ctx context.Context, orders [2]*workbook.RowOrder,
 }
 
 func (p *Relation) collectPreviews(ctx context.Context, group relationGroup, candidates *[len(relationModes)]relationCandidates) error {
-	for i, mode := range relationModes {
-		err := p.groupPairs(ctx, p.orders, group, mode, formats.RelationPreviewRows, func(pair relationPair) error {
-			if !candidates[i].add(pair) {
-				return errRelationGroupComplete
+	invalid, l, r := group.key[0] == 0, group.count[0], group.count[1]
+	limit := formats.RelationPreviewRows
+	var keyHash [32]byte
+	var hashed bool
+	getHash := func() [32]byte {
+		if !hashed {
+			keyHash = sha256.Sum256([]byte(group.key))
+			hashed = true
+		}
+		return keyHash
+	}
+	addMatchedProduct := func(modeIdx int) error {
+		c := &candidates[modeIdx]
+		emitted := 0
+		for li := 0; li < l; li++ {
+			posL := p.orders[0].At(group.start[0] + li)
+			posR0 := p.orders[1].At(group.start[1])
+			if !c.accepts(posL, posR0) {
+				return nil
 			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, errRelationGroupComplete) {
+			for ri := 0; ri < r; ri++ {
+				if emitted >= limit {
+					return nil
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				posR := posR0
+				if ri > 0 {
+					posR = p.orders[1].At(group.start[1] + ri)
+					if !c.accepts(posL, posR) {
+						return nil
+					}
+				}
+				c.add(relationPair{positions: [2]int{posL, posR}, keyHash: getHash(), status: "matched", rightCount: int64(r)})
+				emitted++
+			}
+		}
+		return nil
+	}
+	addLeftSide := func(modeIdx int, status string, rightCount int64) error {
+		c := &candidates[modeIdx]
+		n := min(l, limit)
+		for li := 0; li < n; li++ {
+			posL := p.orders[0].At(group.start[0] + li)
+			if !c.accepts(posL, -1) {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c.add(relationPair{positions: [2]int{posL, -1}, keyHash: getHash(), status: status, rightCount: rightCount})
+		}
+		return nil
+	}
+	addRightSide := func(modeIdx int, status string) error {
+		c := &candidates[modeIdx]
+		n := min(r, limit)
+		for ri := 0; ri < n; ri++ {
+			posR := p.orders[1].At(group.start[1] + ri)
+			if !c.accepts(-1, posR) {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c.add(relationPair{positions: [2]int{-1, posR}, keyHash: getHash(), status: status})
+		}
+		return nil
+	}
+
+	switch {
+	case invalid:
+		if l > 0 {
+			posL := p.orders[0].At(group.start[0])
+			if candidates[relationModeLeft].accepts(posL, -1) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				candidates[relationModeLeft].add(relationPair{positions: [2]int{posL, -1}, keyHash: getHash(), status: "invalid_key"})
+			}
+			if candidates[relationModeLeftInvalid].accepts(posL, -1) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				candidates[relationModeLeftInvalid].add(relationPair{positions: [2]int{posL, -1}, keyHash: getHash(), status: "invalid_key"})
+			}
+		}
+		if r > 0 {
+			posR := p.orders[1].At(group.start[1])
+			if candidates[relationModeRightInvalid].accepts(-1, posR) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				candidates[relationModeRightInvalid].add(relationPair{positions: [2]int{-1, posR}, keyHash: getHash(), status: "invalid_key"})
+			}
+		}
+	case l > 0 && r > 0:
+		if err := addMatchedProduct(relationModeLeft); err != nil {
+			return err
+		}
+		if err := addMatchedProduct(relationModeInner); err != nil {
+			return err
+		}
+		if err := addLeftSide(relationModeLeftMatched, "matched", int64(r)); err != nil {
+			return err
+		}
+	case l > 0:
+		if err := addLeftSide(relationModeLeft, "unmatched", 0); err != nil {
+			return err
+		}
+		if err := addLeftSide(relationModeLeftUnmatched, "unmatched", 0); err != nil {
+			return err
+		}
+	case r > 0:
+		if err := addRightSide(relationModeRightUnmatched, "unmatched"); err != nil {
 			return err
 		}
 	}
@@ -175,6 +311,9 @@ func (p *Relation) sortedPairs(ctx context.Context, orders [2]*workbook.RowOrder
 			}
 			return err
 		}, func(record workbook.KeyRecord) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			pair, err := p.decodePair(record.Key)
 			if err != nil {
 				return err

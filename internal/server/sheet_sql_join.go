@@ -223,12 +223,13 @@ func bindSQLJoin(left, right *sqlSheet, j sheetsql.Join) (*sqlSheet, error) {
 	return joint, nil
 }
 
-// sqlJoinCell compacts typ, sourceType, and cacheMissing into a single tag byte
-// for common Excel/database cell shapes (24 bytes total, 1 string pointer),
-// falling back to an overflow table only for uncommon custom type strings.
+// sqlJoinCell compacts typ, sourceType, cacheMissing, and precomputed presence
+// into two tag bytes inside the string-aligned 24-byte struct, falling back to
+// an overflow table only for uncommon custom type strings.
 type sqlJoinCell struct {
-	raw string
-	tag uint8
+	raw     string
+	tag     uint8
+	present uint8
 }
 
 const (
@@ -296,7 +297,11 @@ func packJoinCellPtr(c *sqlCell, extras *[]sqlCell) (sqlJoinCell, bool) {
 	if c.cacheMissing {
 		tag |= joinTagMissing
 	}
-	return sqlJoinCell{raw: c.raw, tag: tag}, false
+	var present uint8
+	if !c.cacheMissing && c.sourceType != "null" && (c.raw != "" || (c.typ != "" && c.typ != "n")) {
+		present = 1
+	}
+	return sqlJoinCell{raw: c.raw, tag: tag, present: present}, false
 }
 
 func unpackJoinCell(jc sqlJoinCell, extras []sqlCell) sqlCell {
@@ -328,7 +333,7 @@ type sqlJoinFixedKey struct {
 
 func sqlTestsNullRejecting(tests []sqlTest) bool {
 	for _, t := range tests {
-		if t.op != "IS NULL" {
+		if t.opCode != sqlOpIsNull {
 			return true
 		}
 	}
@@ -363,10 +368,10 @@ func estimateSQLScanRows(src *sqlSheet, pushed []sqlTest) (int, bool) {
 		if t.col == 0 && isRowBoundOp(t) {
 			continue
 		}
-		switch t.op {
-		case "=":
+		switch t.opCode {
+		case sqlOpEq:
 			est = max(1, est/8)
-		case "IN":
+		case sqlOpIn:
 			factor := min(max(1, len(t.list)), 4)
 			est = max(1, (est*factor)/8)
 		default:
@@ -541,17 +546,18 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 	var compEntries []sqlCompositeEntry
 	var compArena []byte
 
+	maxInitCap := min(65536, max(64, int(formats.QuerySortMemoryBytes/int64(64+w*24))))
 	initCap := 64
 	if est, ok := estimateSQLScanRows(buildSide.src, buildPushed); ok {
 		if est > initCap {
-			initCap = min(est, 4096)
+			initCap = min(est, maxInitCap)
 		} else if est > 0 {
 			initCap = est
 		}
 	} else if buildSide.src.lastRow > buildSide.src.header {
 		est := buildSide.src.lastRow - buildSide.src.header
 		if est > initCap {
-			initCap = min(est, 4096)
+			initCap = min(est, maxInitCap)
 		}
 	}
 	if isComposite {
@@ -681,17 +687,17 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 					used += int64(len(scratch)) + 64
 				}
 			} else if lo, hi, scale, isFixed := single.Fixed128(); isFixed {
-				if hi == 0 && scale == 0 {
+				if pk, packed := packSQLFixedKey(lo, hi, scale); packed {
 					if indexInt == nil {
 						indexInt = make(map[uint64]sqlJoinBucket, initCap)
 					}
-					if bucket, seen := indexInt[lo]; seen {
+					if bucket, seen := indexInt[pk]; seen {
 						next[bucket.last] = rowIdx
 						bucket.last = rowIdx
-						indexInt[lo] = bucket
+						indexInt[pk] = bucket
 					} else {
 						used += 48
-						indexInt[lo] = sqlJoinBucket{first: rowIdx, last: rowIdx}
+						indexInt[pk] = sqlJoinBucket{first: rowIdx, last: rowIdx}
 					}
 				} else {
 					fk := sqlJoinFixedKey{lo: lo, hi: hi, scale: scale}
@@ -764,6 +770,7 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 	}
 	seq := 0
 	rowBuf := newSQLRowBuf(width + 2)
+	denseFast := width+2 < sqlDenseColLimit
 	err = probeSide.src.scan(ctx, probeScanTests, 0, func(r sqlInput) error {
 		var bucket sqlJoinBucket
 		var found bool
@@ -793,9 +800,9 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 			}
 			if valid && buildCount > 0 {
 				if lo, hi, scale, isFixed := single.Fixed128(); isFixed {
-					if hi == 0 && scale == 0 {
+					if pk, packed := packSQLFixedKey(lo, hi, scale); packed {
 						if indexInt != nil {
-							bucket, found = indexInt[lo]
+							bucket, found = indexInt[pk]
 						}
 					} else if indexFixed != nil {
 						bucket, found = indexFixed[sqlJoinFixedKey{lo: lo, hi: hi, scale: scale}]
@@ -829,17 +836,42 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 			}
 		}
 		rowBuf.reset()
-		for i, col := range probeSelected {
-			var c *sqlCell
-			var ok bool
-			if r.buf != nil {
-				c, ok = r.buf.cellPtr(col)
+		curGen := rowBuf.curGen
+		if denseFast {
+			dense := rowBuf.dense
+			gen := rowBuf.gen
+			for i, col := range probeSelected {
+				var c *sqlCell
+				var ok bool
+				if r.buf != nil {
+					c, ok = r.buf.cellPtr(col)
+				}
+				if c == nil {
+					c, ok = r.cellPtrSlow(col, &cellScratch)
+				}
+				if ok || c.cacheMissing {
+					slot := probeSlots[i]
+					dense[slot] = *c
+					g := curGen
+					if ok {
+						g |= 1
+					}
+					gen[slot] = g
+				}
 			}
-			if c == nil {
-				c, ok = r.cellPtrSlow(col, &cellScratch)
-			}
-			if ok || c.cacheMissing {
-				rowBuf.set(probeSlots[i], *c)
+		} else {
+			for i, col := range probeSelected {
+				var c *sqlCell
+				var ok bool
+				if r.buf != nil {
+					c, ok = r.buf.cellPtr(col)
+				}
+				if c == nil {
+					c, ok = r.cellPtrSlow(col, &cellScratch)
+				}
+				if ok || c.cacheMissing {
+					rowBuf.set(probeSlots[i], *c)
+				}
 			}
 		}
 		if !found {
@@ -865,17 +897,36 @@ func streamSQLJoin(ctx context.Context, joint *sqlSheet, sides [2]sqlJoinSide, m
 			}
 			if w > 0 {
 				base := int(idx) * w
-				for j := 0; j < w; j++ {
-					jc := &cellPool[base+j]
-					if jc.tag == joinTagExtra {
-						rowBuf.set(buildSlots[j], unpackJoinCellExtra(*jc, extraCells))
-					} else {
-						rowBuf.set(buildSlots[j], sqlCell{
-							raw:          jc.raw,
-							typ:          joinTypeStrings[jc.tag&joinTagTypeMask],
-							sourceType:   joinSrcStrings[(jc.tag>>joinTagSrcShift)&joinTagSrcMask],
-							cacheMissing: jc.tag&joinTagMissing != 0,
-						})
+				if denseFast {
+					dense := rowBuf.dense
+					gen := rowBuf.gen
+					for j := 0; j < w; j++ {
+						jc := &cellPool[base+j]
+						slot := buildSlots[j]
+						if jc.tag == joinTagExtra {
+							rowBuf.set(slot, unpackJoinCellExtra(*jc, extraCells))
+						} else {
+							dst := &dense[slot]
+							dst.raw = jc.raw
+							dst.typ = joinTypeStrings[jc.tag&joinTagTypeMask]
+							dst.sourceType = joinSrcStrings[(jc.tag>>joinTagSrcShift)&joinTagSrcMask]
+							dst.cacheMissing = jc.tag&joinTagMissing != 0
+							gen[slot] = curGen | uint32(jc.present)
+						}
+					}
+				} else {
+					for j := 0; j < w; j++ {
+						jc := &cellPool[base+j]
+						if jc.tag == joinTagExtra {
+							rowBuf.set(buildSlots[j], unpackJoinCellExtra(*jc, extraCells))
+						} else {
+							rowBuf.set(buildSlots[j], sqlCell{
+								raw:          jc.raw,
+								typ:          joinTypeStrings[jc.tag&joinTagTypeMask],
+								sourceType:   joinSrcStrings[(jc.tag>>joinTagSrcShift)&joinTagSrcMask],
+								cacheMissing: jc.tag&joinTagMissing != 0,
+							})
+						}
 					}
 				}
 			}

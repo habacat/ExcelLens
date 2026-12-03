@@ -238,8 +238,9 @@ export class SheetConditionalStats {
       const poll = async (): Promise<void> => {
         if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !S.showStyles) return;
         try {
+          const pollStarted = performance.now();
           const st = await api(
-            `/api/conditional-stats/status?id=${encodeURIComponent(jobId)}`,
+            `/api/conditional-stats/status?id=${encodeURIComponent(jobId)}&wait=1`,
             { activity: false },
             decodeConditionalStatsStatusResponse,
           );
@@ -278,9 +279,10 @@ export class SheetConditionalStats {
           this.updateConditionalStatsUI(st.status || 'running', `${label}${pct}${rowsText}`, {
             canCancel: true,
           });
+          const delay = performance.now() - pollStarted < 50 ? 280 : 0;
           S.conditionalStatsTimer = window.setTimeout(() => {
             void poll();
-          }, 280);
+          }, delay);
         } catch (error: unknown) {
           if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) return;
           S.conditionalStatsJob = null;
@@ -291,9 +293,7 @@ export class SheetConditionalStats {
           );
         }
       };
-      S.conditionalStatsTimer = window.setTimeout(() => {
-        void poll();
-      }, 120);
+      void poll();
     } catch (error: unknown) {
       if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch) return;
       S.conditionalStatsJob = null;

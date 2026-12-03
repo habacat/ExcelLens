@@ -1,9 +1,6 @@
 package excelformula
 
-import (
-	"strconv"
-	"strings"
-)
+import "strconv"
 
 // Decimal represents a canonical base-10 value without float rounding or
 // expanding hostile scientific exponents.
@@ -18,45 +15,64 @@ func ParseDecimal(raw string) (Decimal, bool) {
 	s := raw
 	negative := false
 	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
-		if s[0] == '-' {
-			negative = true
-		}
+		negative = s[0] == '-'
 		s = s[1:]
 	}
 	var exponent int64
-	if at := strings.IndexAny(s, "eE"); at >= 0 {
-		var err error
-		exponent, err = strconv.ParseInt(s[at+1:], 10, 32)
-		if err != nil {
-			return Decimal{}, false
-		}
-		s = s[:at]
-	}
-	point, digits := false, 0
-	for _, ch := range s {
-		if ch == '.' && !point {
-			point = true
+	dotPos := -1
+	digits := 0
+	firstNonZero := -1
+	lastNonZero := -1
+	mantissaEnd := len(s)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch >= '0' && ch <= '9' {
+			digits++
+			if ch != '0' {
+				if firstNonZero < 0 {
+					firstNonZero = i
+				}
+				lastNonZero = i
+			}
 			continue
 		}
-		if ch < '0' || ch > '9' {
-			return Decimal{}, false
+		if ch == '.' && dotPos < 0 {
+			dotPos = i
+			continue
 		}
-		digits++
-		if point {
-			exponent--
+		if ch == 'e' || ch == 'E' {
+			var err error
+			exponent, err = strconv.ParseInt(s[i+1:], 10, 32)
+			if err != nil {
+				return Decimal{}, false
+			}
+			mantissaEnd = i
+			break
 		}
+		return Decimal{}, false
 	}
 	if digits == 0 {
 		return Decimal{}, false
 	}
-	s = strings.TrimLeft(strings.ReplaceAll(s, ".", ""), "0")
-	if s == "" {
+	if firstNonZero < 0 {
 		return Decimal{Digits: "0"}, true
 	}
-	tail := len(s) - len(strings.TrimRight(s, "0"))
-	exponent += int64(tail)
-	s = s[:len(s)-tail]
-	return Decimal{Digits: s, Exponent: exponent, Negative: negative}, true
+	var sig string
+	switch {
+	case dotPos < 0:
+		exponent += int64(mantissaEnd - 1 - lastNonZero)
+		sig = s[firstNonZero : lastNonZero+1]
+	case lastNonZero < dotPos:
+		exponent += int64(dotPos - 1 - lastNonZero)
+		sig = s[firstNonZero : lastNonZero+1]
+	case firstNonZero > dotPos:
+		exponent += int64(dotPos - lastNonZero)
+		sig = s[firstNonZero : lastNonZero+1]
+	default:
+		exponent += int64(dotPos - lastNonZero)
+		sig = s[firstNonZero:dotPos] + s[dotPos+1:lastNonZero+1]
+	}
+	return Decimal{Digits: sig, Exponent: exponent, Negative: negative}, true
 }
 
 // CompareDecimal compares two canonical decimals without constructing large powers of ten.

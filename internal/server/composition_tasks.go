@@ -380,8 +380,24 @@ func (a *App) handleCompositionStatus(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	id := r.URL.Query().Get("id")
 	a.mu.RLock()
-	job := a.compositionJobs[r.URL.Query().Get("id")]
+	job := a.compositionJobs[id]
+	var done <-chan struct{}
+	found := job != nil && !job.discarded && a.wb == job.Primary
+	if found {
+		done = job.done
+	}
+	a.mu.RUnlock()
+	if !found {
+		writeMessage(w, 404, "service.compositionTasks.sourceTaskBecomeInvalid")
+		return
+	}
+	if !waitJobStatus(r, done) {
+		return
+	}
+	a.mu.RLock()
+	job = a.compositionJobs[id]
 	if job == nil || job.discarded || a.wb != job.Primary {
 		a.mu.RUnlock()
 		writeMessage(w, 404, "service.compositionTasks.sourceTaskBecomeInvalid")

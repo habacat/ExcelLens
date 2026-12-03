@@ -13,6 +13,7 @@ import (
 	"excellens/internal/formats"
 	"excellens/internal/opc"
 	"excellens/internal/workbook"
+	"excellens/internal/zipread"
 )
 
 func (p *xlsxPackage) clipStyleCatalog(ctx context.Context) (*clipStyleBook, error) {
@@ -34,6 +35,7 @@ func ReaderClipboardRange(ctx context.Context, file *workbook.EditSourceFile, fi
 	if err != nil {
 		return nil, err
 	}
+	zipread.UseDeflate(z)
 	var raw []byte
 	for _, f := range z.File {
 		if f.Name == entryStylePart {

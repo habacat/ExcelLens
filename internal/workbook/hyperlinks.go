@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"excellens/internal/zipread"
 )
 
 // CellHyperlink is a resolved, safe hyperlink target. External links are
@@ -364,6 +366,7 @@ func (w *Workbook) SheetHyperlinks(meta SheetMeta) (*SheetHyperlinkIndex, error)
 		return nil, err
 	}
 	defer zr.Close()
+	zipread.UseDeflate(&zr.Reader)
 	wanted := relsPart(meta.Path)
 	for _, entry := range zr.File {
 		if path.Clean(strings.ReplaceAll(entry.Name, "\\", "/")) != wanted {

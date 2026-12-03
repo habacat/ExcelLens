@@ -18,7 +18,10 @@ import (
 	"excellens/internal/workbook"
 )
 
-var errEarlyStop = errors.New("early stop")
+var (
+	errEarlyStop       = errors.New("early stop")
+	xmlSpacePreserveGT = []byte(` xml:space="preserve">`)
+)
 
 var sheetElements = map[string][]string{
 	"":                {"worksheet"},
@@ -442,6 +445,7 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 					}
 					pRow := pos + 5
 					rowNum := 0
+					var rowNumBytes []byte
 					var rSeen uint8 // 1=r, 2=spans, 4=s
 					rowOK := true
 					rowClosed := false
@@ -467,6 +471,7 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 								rowOK = false
 								break
 							}
+							rowNumStart := q
 							n := 0
 							for q < end && buf[q] >= '0' && buf[q] <= '9' {
 								n = n*10 + int(buf[q]-'0')
@@ -481,6 +486,7 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 								break
 							}
 							rowNum = n
+							rowNumBytes = buf[rowNumStart:q]
 							pRow = q + 1
 						} else if b == 's' && pRow+8 < end && buf[pRow+1] == 'p' && buf[pRow+2] == 'a' && buf[pRow+3] == 'n' && buf[pRow+4] == 's' && buf[pRow+5] == '=' && buf[pRow+6] == '"' {
 							if rSeen&2 != 0 {
@@ -581,7 +587,6 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 						}
 						p += 3
 						cCol := 0
-						cRow := 0
 						var cKind byte
 						var cSeen uint8 // 1=r, 2=s, 4=t
 						cSelfClose := false
@@ -627,25 +632,14 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 									letters++
 									q++
 								}
-								if letters == 0 || colAcc > formats.ExcelColumns || q >= end || buf[q] < '1' || buf[q] > '9' {
+								rnLen := len(rowNumBytes)
+								if letters == 0 || colAcc > formats.ExcelColumns || colAcc <= rowCol ||
+									q+rnLen >= end || !bytes.Equal(buf[q:q+rnLen], rowNumBytes) || buf[q+rnLen] != '"' {
 									cOK = false
 									break
 								}
-								rowAcc := 0
-								for q < end && buf[q] >= '0' && buf[q] <= '9' {
-									rowAcc = rowAcc*10 + int(buf[q]-'0')
-									if rowAcc > formats.ExcelRows {
-										cOK = false
-										break
-									}
-									q++
-								}
-								if !cOK || q >= end || buf[q] != '"' || rowAcc != rowNum || colAcc <= rowCol {
-									cOK = false
-									break
-								}
-								cCol, cRow = colAcc, rowAcc
-								p = q + 1
+								cCol = colAcc
+								p = q + rnLen + 1
 							case 's':
 								if cSeen&2 != 0 {
 									cOK = false
@@ -717,7 +711,7 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 								break
 							}
 						}
-						if !cClosed || !cOK || cSeen&1 == 0 || cRow != rowNum {
+						if !cClosed || !cOK || cSeen&1 == 0 {
 							break
 						}
 						if cSelfClose {
@@ -727,12 +721,19 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 						} else if cKind == 'i' {
 							if p+20 > end ||
 								buf[p] != '<' || buf[p+1] != 'i' || buf[p+2] != 's' || buf[p+3] != '>' ||
-								buf[p+4] != '<' || buf[p+5] != 't' || buf[p+6] != '>' {
+								buf[p+4] != '<' || buf[p+5] != 't' {
 								break
 							}
-							q := p + 7
+							q := p + 6
+							if buf[q] == '>' {
+								q++
+							} else if q+len(xmlSpacePreserveGT) <= end && bytes.Equal(buf[q:q+len(xmlSpacePreserveGT)], xmlSpacePreserveGT) {
+								q += len(xmlSpacePreserveGT)
+							} else {
+								break
+							}
 							tStart := q
-							nonASCII := false
+							firstNonASCII := -1
 							for q < end {
 								ch := buf[q]
 								if ch == '<' {
@@ -751,16 +752,16 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 										cOK = false
 										break
 									}
-								} else if ch >= 0x80 {
-									nonASCII = true
+								} else if ch >= 0x80 && firstNonASCII < 0 {
+									firstNonASCII = q
 								}
 								q++
 							}
 							if !cOK || q+13 > end {
 								break
 							}
-							if nonASCII {
-								for u := tStart; u < q; {
+							if firstNonASCII >= 0 {
+								for u := firstNonASCII; u < q; {
 									if buf[u] < 0x80 {
 										u++
 										continue
@@ -790,12 +791,42 @@ func (p *xlsxPackage) scanSheetStream(ctx context.Context, sbr *sheetBufReader, 
 							switch cKind {
 							case 0, 'n':
 								vStart := q
-								for q < end && buf[q] != '<' {
-									q++
-								}
-								vLen := q - vStart
-								if vLen > 128 || (vLen > 0 && !validDecimalBytes(buf[vStart:q])) {
-									cOK = false
+								if q < end && buf[q] != '<' {
+									if buf[q] == '+' || buf[q] == '-' {
+										q++
+									}
+									intDigits := 0
+									for q < end && buf[q] >= '0' && buf[q] <= '9' {
+										q++
+										intDigits++
+									}
+									fracDigits := 0
+									if q < end && buf[q] == '.' {
+										q++
+										for q < end && buf[q] >= '0' && buf[q] <= '9' {
+											q++
+											fracDigits++
+										}
+									}
+									if intDigits == 0 && fracDigits == 0 {
+										cOK = false
+									} else if q < end && (buf[q] == 'e' || buf[q] == 'E') {
+										q++
+										if q < end && (buf[q] == '+' || buf[q] == '-') {
+											q++
+										}
+										expDigits := 0
+										for q < end && buf[q] >= '0' && buf[q] <= '9' {
+											q++
+											expDigits++
+										}
+										if expDigits == 0 {
+											cOK = false
+										}
+									}
+									if q-vStart > 128 || q >= end || buf[q] != '<' {
+										cOK = false
+									}
 								}
 							case 's':
 								if q >= end {

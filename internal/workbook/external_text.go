@@ -4,19 +4,71 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"excellens/internal/fileidentity"
+	"excellens/internal/formats"
+)
+
+var (
+	bufioReader1MPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, 1<<20)
+		},
+	}
+	csvChunk512KPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 512<<10)
+			return &b
+		},
+	}
+	csvChunk1MPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 1<<20)
+			return &b
+		},
+	}
+	csvEncodedBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, (1<<20)+(128<<10))
+			return &b
+		},
+	}
+	parallelCSVMinBytes     int64 = 2 << 20
+	disableParallelCSVIndex bool
 )
 
 const maxTextLine = 64 << 20
+
+// NewTextUploadHasher returns a streaming hash.Hash pre-seeded for a text
+// workbook upload (.csv, .tsv, .txt) and a commit function that records the
+// verified digest into fileidentity after the file is synced and closed.
+// Returns (nil, nil) for non-text extensions.
+func NewTextUploadHasher(ext string) (hash.Hash, func(path string)) {
+	format := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	switch format {
+	case "csv", "tsv", "txt":
+	default:
+		return nil, nil
+	}
+	cacheFormat := format + ":text-layout-v3"
+	h := fileidentity.NewExternalHasher(cacheFormat)
+	return h, func(path string) {
+		digest := hex.EncodeToString(h.Sum(nil))
+		fileidentity.RememberExternalFile(path, cacheFormat, digest)
+	}
+}
 
 func openTextWorkbook(filePath string) (*Workbook, error) {
 	return openTextWorkbookMode(filePath, false)
@@ -188,7 +240,7 @@ func (s *utf8BOMSkipper) Read(p []byte) (int, error) {
 }
 
 func (w *Workbook) streamTextRows(emit func([]string) error, progress func(int64, int64, string)) error {
-	return w.streamTextRowsCore(emit, nil, nil, progress)
+	return w.streamTextRowsCore(emit, nil, nil, nil, progress)
 }
 
 func (w *Workbook) streamTextRowsToWriter(writer *externalRowWriter, cancel <-chan struct{}, progress func(int64, int64, string)) error {
@@ -212,10 +264,21 @@ func (w *Workbook) streamTextRowsToWriter(writer *externalRowWriter, cancel <-ch
 		}
 		return writer.rowBytes(fields)
 	}
-	return w.streamTextRowsCore(emitStrings, emitBytes, writer, progress)
+	return w.streamTextRowsCore(emitStrings, emitBytes, writer, cancel, progress)
 }
 
-func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitBytes func([][]byte) error, writer *externalRowWriter, progress func(int64, int64, string)) error {
+func isParallelCSVDelimiter(format string, delim rune) bool {
+	switch delim {
+	case ',', '\t', ';':
+		return true
+	case '|':
+		return format != "txt"
+	default:
+		return false
+	}
+}
+
+func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitBytes func([][]byte) error, writer *externalRowWriter, cancel <-chan struct{}, progress func(int64, int64, string)) error {
 	f, err := os.Open(w.Path)
 	if err != nil {
 		return err
@@ -226,6 +289,14 @@ func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitByte
 	if w.source.textReadLimit > 0 {
 		raw = io.NewSectionReader(f, 0, w.source.textReadLimit)
 		totalSize = w.source.textReadLimit
+	}
+	directUTF8 := w.source.encoding == "UTF-8" || w.source.encoding == "UTF-8 BOM"
+	if writer != nil && !disableParallelCSVIndex &&
+		w.source.fixed == nil && w.source.oracle == nil &&
+		w.source.textReadLimit == 0 && directUTF8 &&
+		isParallelCSVDelimiter(w.Format, w.source.delimiter) &&
+		totalSize >= parallelCSVMinBytes && runtime.GOMAXPROCS(0) > 1 {
+		return w.streamDelimitedParallelToWriter(f, totalSize, writer, emitStrings, emitBytes, cancel, progress)
 	}
 	input := &countingReader{r: raw}
 	if writer != nil {
@@ -243,7 +314,6 @@ func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitByte
 		})
 	}
 	var source io.Reader
-	directUTF8 := w.source.encoding == "UTF-8" || w.source.encoding == "UTF-8 BOM"
 	if directUTF8 {
 		if w.source.encoding == "UTF-8 BOM" {
 			source = &utf8BOMSkipper{r: input}
@@ -280,6 +350,501 @@ func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitByte
 	return w.streamTextRecords(source, track)
 }
 
+type csvChunkJob struct {
+	id            int
+	startOff      int64
+	endOff        int64
+	data          []byte
+	pooled        *[]byte
+	chunkTarget   int
+	forceFallback bool
+	readErr       error
+}
+
+type csvChunkResult struct {
+	id         int
+	startOff   int64
+	endOff     int64
+	encoded    []byte
+	encodedPoo *[]byte
+	rowLens    []uint32
+	maxCols    int
+	failed     bool
+	readErr    error
+}
+
+func getCSVChunkBuf(target int) (*[]byte, []byte) {
+	if target == 512<<10 {
+		bp := csvChunk512KPool.Get().(*[]byte)
+		return bp, *bp
+	}
+	bp := csvChunk1MPool.Get().(*[]byte)
+	return bp, *bp
+}
+
+func putCSVChunkBuf(target int, bp *[]byte) {
+	if bp == nil {
+		return
+	}
+	if target == 512<<10 && cap(*bp) == 512<<10 {
+		*bp = (*bp)[:512<<10]
+		csvChunk512KPool.Put(bp)
+	} else if target == 1<<20 && cap(*bp) == 1<<20 {
+		*bp = (*bp)[:1<<20]
+		csvChunk1MPool.Put(bp)
+	}
+}
+
+func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
+	defer putCSVChunkBuf(job.chunkTarget, job.pooled)
+	if job.readErr != nil {
+		return csvChunkResult{id: job.id, startOff: job.startOff, readErr: job.readErr}
+	}
+	if job.forceFallback {
+		return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+	}
+	buf := job.data
+	if !utf8.Valid(buf) {
+		return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+	}
+
+	encPool := csvEncodedBufPool.Get().(*[]byte)
+	encoded := (*encPool)[:0]
+	releaseEnc := func() {
+		if cap(encoded) <= 2<<20 {
+			*encPool = encoded[:0]
+			csvEncodedBufPool.Put(encPool)
+		}
+	}
+	rowLens := make([]uint32, 0, max(64, len(buf)/64))
+	var fieldBytes [][]byte
+	var quotedScratch []byte
+
+	nextQuote := bytes.IndexByte(buf, '"')
+	if nextQuote < 0 {
+		nextQuote = len(buf)
+	}
+	nextCR := bytes.IndexByte(buf, '\r')
+	if nextCR < 0 {
+		nextCR = len(buf)
+	}
+	pos := 0
+	maxCols := 0
+	for pos < len(buf) {
+		b0 := buf[pos]
+		if b0 == '\n' {
+			pos++
+			continue
+		}
+		if b0 == '\r' {
+			if pos+1 < len(buf) && buf[pos+1] == '\n' {
+				pos += 2
+				if nextCR < pos {
+					if rel := bytes.IndexByte(buf[pos:], '\r'); rel >= 0 {
+						nextCR = pos + rel
+					} else {
+						nextCR = len(buf)
+					}
+				}
+				continue
+			}
+			releaseEnc()
+			return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+		}
+		nl := bytes.IndexByte(buf[pos:], '\n')
+		var lineEnd, contentEnd int
+		if nl < 0 {
+			lineEnd = len(buf)
+			contentEnd = len(buf)
+			if nextCR < contentEnd {
+				releaseEnc()
+				return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+			}
+		} else {
+			lineEnd = pos + nl + 1
+			contentEnd = pos + nl
+			if nextCR < contentEnd {
+				if nextCR == contentEnd-1 {
+					contentEnd--
+					if rel := bytes.IndexByte(buf[lineEnd:], '\r'); rel >= 0 {
+						nextCR = lineEnd + rel
+					} else {
+						nextCR = len(buf)
+					}
+				} else {
+					releaseEnc()
+					return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+				}
+			}
+		}
+		if lineEnd-pos > maxTextLine {
+			releaseEnc()
+			return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+		}
+		content := buf[pos:contentEnd]
+		if nextQuote < contentEnd {
+			var ok bool
+			fieldBytes, quotedScratch, ok = splitQuotedCSVLine(content, delim, fieldBytes[:0], quotedScratch[:0])
+			if !ok {
+				releaseEnc()
+				return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+			}
+			nextQuote = len(buf)
+			if lineEnd < len(buf) {
+				if rel := bytes.IndexByte(buf[lineEnd:], '"'); rel >= 0 {
+					nextQuote = lineEnd + rel
+				}
+			}
+		} else {
+			fieldBytes = fieldBytes[:0]
+			start := 0
+			for {
+				idx := bytes.IndexByte(content[start:], delim)
+				if idx < 0 {
+					fieldBytes = append(fieldBytes, content[start:])
+					break
+				}
+				fieldBytes = append(fieldBytes, content[start:start+idx])
+				start += idx + 1
+			}
+		}
+		if len(fieldBytes) > formats.ExcelColumns {
+			releaseEnc()
+			return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+		}
+		if len(fieldBytes) > maxCols {
+			maxCols = len(fieldBytes)
+		}
+		trimmed := len(fieldBytes)
+		for trimmed > 0 && len(fieldBytes[trimmed-1]) == 0 {
+			trimmed--
+		}
+		count := 0
+		for i := 0; i < trimmed; i++ {
+			n := len(fieldBytes[i])
+			if n > 0 {
+				if n > maxExternalCell {
+					releaseEnc()
+					return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+				}
+				count++
+			}
+		}
+		dense := count > 0 && trimmed <= count*4
+		rowStart := len(encoded)
+		encoded = appendEncodedTextRowBytes(encoded, fieldBytes, trimmed, count, dense)
+		rowLen := len(encoded) - rowStart
+		if rowLen > maxExternalRowBytes {
+			releaseEnc()
+			return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
+		}
+		rowLens = append(rowLens, uint32(rowLen))
+		pos = lineEnd
+	}
+	return csvChunkResult{
+		id:         job.id,
+		startOff:   job.startOff,
+		endOff:     job.endOff,
+		encoded:    encoded,
+		encodedPoo: encPool,
+		rowLens:    rowLens,
+		maxCols:    maxCols,
+	}
+}
+
+func (w *Workbook) streamDelimitedParallelToWriter(
+	f *os.File,
+	totalSize int64,
+	writer *externalRowWriter,
+	emitStrings func([]string) error,
+	emitBytes func([][]byte) error,
+	cancel <-chan struct{},
+	progress func(int64, int64, string),
+) error {
+	startOff := int64(0)
+	if w.source.encoding == "UTF-8 BOM" {
+		var bom [3]byte
+		n, err := io.ReadFull(f, bom[:])
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return err
+		}
+		if n == 3 && bom[0] == 0xEF && bom[1] == 0xBB && bom[2] == 0xBF {
+			startOff = 3
+		} else if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+
+	committedBytes := startOff
+	writer.setDimLenHint(func() int {
+		rows := max(writer.rows, 1)
+		cols := max(writer.cols, 1)
+		estRows := rows
+		if committedBytes > 0 && totalSize > committedBytes {
+			est := int64(rows) * totalSize / committedBytes
+			if est > int64(estRows) {
+				estRows = int(min(est, int64(maxExternalRows)))
+			}
+		}
+		return 3 + len(ColumnName(cols)) + len(strconv.Itoa(estRows))
+	})
+
+	workers := min(4, runtime.GOMAXPROCS(0))
+	chunkTarget := 1 << 20
+	if totalSize < 8<<20 {
+		chunkTarget = 512 << 10
+	}
+	maxInFlight := workers * 2
+	delim := byte(w.source.delimiter)
+
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	triggerStop := func() {
+		stopOnce.Do(func() { close(stop) })
+	}
+
+	permits := make(chan struct{}, maxInFlight)
+	jobs := make(chan csvChunkJob, maxInFlight)
+	results := make(chan csvChunkResult, maxInFlight)
+	producerDone := make(chan struct{})
+
+	go func() {
+		defer close(producerDone)
+		defer close(jobs)
+		var carry []byte
+		curStartOff := startOff
+		chunkID := 0
+		for {
+			select {
+			case <-stop:
+				return
+			case permits <- struct{}{}:
+			}
+			bp, buf := getCSVChunkBuf(chunkTarget)
+			n := copy(buf, carry)
+			carry = carry[:0]
+			r, readErr := io.ReadFull(f, buf[n:])
+			total := n + r
+			if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+				putCSVChunkBuf(chunkTarget, bp)
+				select {
+				case jobs <- csvChunkJob{id: chunkID, startOff: curStartOff, readErr: readErr}:
+				case <-stop:
+				}
+				return
+			}
+			eof := readErr == io.EOF || readErr == io.ErrUnexpectedEOF
+			if total == 0 {
+				putCSVChunkBuf(chunkTarget, bp)
+				return
+			}
+			var job csvChunkJob
+			if eof {
+				job = csvChunkJob{
+					id:          chunkID,
+					startOff:    curStartOff,
+					endOff:      curStartOff + int64(total),
+					data:        buf[:total],
+					pooled:      bp,
+					chunkTarget: chunkTarget,
+				}
+				curStartOff += int64(total)
+			} else {
+				lastNL := bytes.LastIndexByte(buf[:total], '\n')
+				if lastNL < 0 {
+					putCSVChunkBuf(chunkTarget, bp)
+					select {
+					case jobs <- csvChunkJob{id: chunkID, startOff: curStartOff, forceFallback: true}:
+					case <-stop:
+					}
+					return
+				}
+				chunkLen := lastNL + 1
+				tail := buf[chunkLen:total]
+				if len(tail) > 0 {
+					carry = append(carry[:0], tail...)
+				}
+				job = csvChunkJob{
+					id:          chunkID,
+					startOff:    curStartOff,
+					endOff:      curStartOff + int64(chunkLen),
+					data:        buf[:chunkLen],
+					pooled:      bp,
+					chunkTarget: chunkTarget,
+				}
+				curStartOff += int64(chunkLen)
+			}
+			chunkID++
+			select {
+			case jobs <- job:
+			case <-stop:
+				putCSVChunkBuf(chunkTarget, job.pooled)
+				return
+			}
+			if eof {
+				return
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				case job, ok := <-jobs:
+					if !ok {
+						return
+					}
+					res := encodeCSVChunk(job, delim)
+					select {
+					case results <- res:
+					case <-stop:
+						if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
+							*res.encodedPoo = res.encoded[:0]
+							csvEncodedBufPool.Put(res.encodedPoo)
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(results)
+		close(workersDone)
+	}()
+
+	waitAll := func() {
+		triggerStop()
+		<-producerDone
+		<-workersDone
+		for job := range jobs {
+			putCSVChunkBuf(job.chunkTarget, job.pooled)
+		}
+		for res := range results {
+			if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
+				*res.encodedPoo = res.encoded[:0]
+				csvEncodedBufPool.Put(res.encodedPoo)
+			}
+		}
+	}
+	defer waitAll()
+
+	pending := make(map[int]csvChunkResult, maxInFlight)
+	releasePending := func() {
+		for k, res := range pending {
+			if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
+				*res.encodedPoo = res.encoded[:0]
+				csvEncodedBufPool.Put(res.encodedPoo)
+			}
+			delete(pending, k)
+		}
+	}
+	defer releasePending()
+
+	var offsetScratch []RowOffset
+	seen := startOff
+	fallbackOff := int64(-1)
+	expect := 0
+	for {
+		if cancel != nil {
+			select {
+			case <-cancel:
+				return errors.New("读取已取消")
+			default:
+			}
+		}
+		var res csvChunkResult
+		for {
+			if r, ok := pending[expect]; ok {
+				delete(pending, expect)
+				res = r
+				break
+			}
+			select {
+			case r, ok := <-results:
+				if !ok {
+					goto doneParallel
+				}
+				pending[r.id] = r
+			case <-cancel:
+				return errors.New("读取已取消")
+			}
+		}
+		select {
+		case <-permits:
+		default:
+		}
+		if res.readErr != nil {
+			return res.readErr
+		}
+		if res.failed {
+			if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
+				*res.encodedPoo = res.encoded[:0]
+				csvEncodedBufPool.Put(res.encodedPoo)
+			}
+			fallbackOff = res.startOff
+			break
+		}
+		committedBytes = res.endOff
+		err := writer.appendEncodedChunk(res.encoded, res.rowLens, res.maxCols, &offsetScratch)
+		if res.encodedPoo != nil && cap(res.encoded) <= 2<<20 {
+			*res.encodedPoo = res.encoded[:0]
+			csvEncodedBufPool.Put(res.encodedPoo)
+		}
+		if err != nil {
+			return err
+		}
+		if progress != nil && committedBytes-seen >= 1<<20 {
+			seen = committedBytes
+			progress(min(committedBytes, w.source.size), w.source.size, "正在解析文本并建立只读索引")
+		}
+		expect++
+	}
+
+doneParallel:
+	if fallbackOff < 0 {
+		return nil
+	}
+
+	// Exact fallback: stop all workers and producer so f is exclusively owned,
+	// seek to the failed chunk's exact starting byte offset, and finish cleanly
+	// using the standard serial parser from writer.rows+1.
+	releasePending()
+	waitAll()
+	if _, err := f.Seek(fallbackOff, io.SeekStart); err != nil {
+		return err
+	}
+	input := &countingReader{r: f, n: fallbackOff}
+	writer.setDimLenHint(func() int {
+		rows := max(writer.rows, 1)
+		cols := max(writer.cols, 1)
+		estRows := rows
+		if input.n > 0 && totalSize > input.n {
+			est := int64(rows) * totalSize / input.n
+			if est > int64(estRows) {
+				estRows = int(min(est, int64(maxExternalRows)))
+			}
+		}
+		return 3 + len(ColumnName(cols)) + len(strconv.Itoa(estRows))
+	})
+	reportProgress := func() {
+		if progress != nil && input.n-seen >= 1<<20 {
+			seen = input.n
+			progress(min(input.n, w.source.size), w.source.size, "正在解析文本并建立只读索引")
+		}
+	}
+	return w.streamDelimitedRecordsCoreFrom(input, maxTextLine, true, writer.rows+1, emitStrings, emitBytes, reportProgress)
+}
+
 // The same record parser is used for the bounded header sample and the full
 // import, including repaired Oracle headers and quoted multiline records.
 func (w *Workbook) streamTextRecords(source io.Reader, track func([]string) error) error {
@@ -314,6 +879,10 @@ func (w *Workbook) streamDelimitedRecords(source io.Reader, limit int, track fun
 }
 
 func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, validateUTF8 bool, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
+	return w.streamDelimitedRecordsCoreFrom(source, limit, validateUTF8, 1, trackStrings, trackBytes, onProgress)
+}
+
+func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, validateUTF8 bool, startRecord int, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
 	bufSize := 1 << 20
 	if limit < bufSize {
 		bufSize = max(4096, limit)
@@ -322,7 +891,17 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 	// Account for one buffer of read-ahead while parsing, then enforce the exact
 	// logical record length.
 	recordGuard := &boundedRecordReader{r: source, limit: limit + bufSize}
-	buffer := bufio.NewReaderSize(recordGuard, bufSize)
+	var buffer *bufio.Reader
+	if bufSize == 1<<20 {
+		buffer = bufioReader1MPool.Get().(*bufio.Reader)
+		buffer.Reset(recordGuard)
+		defer func() {
+			buffer.Reset(nil)
+			bufioReader1MPool.Put(buffer)
+		}()
+	} else {
+		buffer = bufio.NewReaderSize(recordGuard, bufSize)
+	}
 	reader := csv.NewReader(buffer)
 	reader.Comma = w.source.delimiter
 	reader.FieldsPerRecord = -1
@@ -342,7 +921,7 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 	consecutiveSlow := 0
 	skipFastProbe := 0
 
-	for record := 1; ; {
+	for record := startRecord; ; {
 		if canFastUnquoted && skipFastProbe == 0 {
 			avail := buffer.Buffered()
 			if avail == 0 {

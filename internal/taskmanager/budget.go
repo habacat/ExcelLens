@@ -54,3 +54,96 @@ func (b *ByteBudget) Used() int64 {
 func (b *ByteBudget) Limit() int64 {
 	return b.limit
 }
+
+// ByteReservation tracks an incremental reservation against a ByteBudget
+// without per-chunk closure allocations. Release is idempotent and safe to call
+// concurrently or on a nil receiver.
+type ByteReservation struct {
+	budget   *ByteBudget
+	reserved int64
+	released bool
+}
+
+// NewReservation creates an incremental reservation backed by b.
+// If b is nil, the returned reservation behaves as an unbounded no-op.
+func (b *ByteBudget) NewReservation() *ByteReservation {
+	return &ByteReservation{budget: b}
+}
+
+// Reserve attempts to charge delta additional bytes against the backing budget.
+// It performs zero allocations and returns fullErr (or ErrBudgetExceeded if
+// nil) when delta is negative, the reservation was already released, or the
+// budget limit would be exceeded.
+func (r *ByteReservation) Reserve(delta int64, fullErr error) error {
+	if r == nil || r.budget == nil {
+		if delta < 0 {
+			if fullErr == nil {
+				return ErrBudgetExceeded
+			}
+			return fullErr
+		}
+		return nil
+	}
+	if fullErr == nil {
+		fullErr = ErrBudgetExceeded
+	}
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r.released || delta < 0 || delta > b.limit-b.used {
+		return fullErr
+	}
+	b.used += delta
+	r.reserved += delta
+	return nil
+}
+
+// Refund returns up to delta unused bytes to the backing budget (for example
+// after a short or failed write). Non-positive deltas are ignored and refunds
+// clamp cleanly to the reservation's currently held total.
+func (r *ByteReservation) Refund(delta int64) {
+	if r == nil || r.budget == nil || delta <= 0 {
+		return
+	}
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r.released || r.reserved <= 0 {
+		return
+	}
+	if delta > r.reserved {
+		delta = r.reserved
+	}
+	b.used -= delta
+	r.reserved -= delta
+}
+
+// Bytes returns the total number of bytes currently held by this reservation.
+func (r *ByteReservation) Bytes() int64 {
+	if r == nil || r.budget == nil {
+		return 0
+	}
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return r.reserved
+}
+
+// Release returns all bytes held by this reservation back to the backing
+// budget. Release is idempotent and safe on a nil receiver.
+func (r *ByteReservation) Release() {
+	if r == nil || r.budget == nil {
+		return
+	}
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r.released {
+		return
+	}
+	r.released = true
+	if r.reserved > 0 {
+		b.used -= r.reserved
+		r.reserved = 0
+	}
+}

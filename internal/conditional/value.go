@@ -1155,6 +1155,90 @@ func groupKey(v EvalValue) string {
 	return typedKey(v)
 }
 
+func hasWildcardChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '*', '?', '~':
+			return true
+		}
+	}
+	return false
+}
+
+func appendFoldedTextKeyPart(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return appendTypedKeyPart(dst, TextValue(s))
+		}
+	}
+	n := 1 + len(s)
+	if n < 128 {
+		dst = append(dst, byte(n))
+	} else {
+		dst = binary.AppendUvarint(dst, uint64(n))
+	}
+	dst = append(dst, 't')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst
+}
+
+// AppendLookupKeyPart appends the length-prefixed lookup key for v directly
+// into dst without allocating intermediate strings, matching LookupKey+Tuple.
+func AppendLookupKeyPart(dst []byte, v EvalValue, match bool) ([]byte, bool) {
+	if v.CalculatedFloat || v.Rat != nil {
+		return dst, false
+	}
+	if v.Kind == "blank" {
+		v = EvalValue{Kind: "number", Number: Decimal{Digits: "0"}}
+	}
+	if match {
+		if v.Kind == "text" && hasWildcardChar(v.Text) {
+			return dst, false
+		}
+		return appendTypedKeyPart(dst, v), true
+	}
+	if v.Kind == "text" {
+		text := v.Text
+		if len(text) > 0 && (text[0] == '<' || text[0] == '>') {
+			return dst, false
+		}
+		trimmed := text
+		hadEq := false
+		if len(text) > 0 && text[0] == '=' {
+			trimmed = text[1:]
+			hadEq = true
+		}
+		if hasWildcardChar(trimmed) || (len(trimmed) > 0 && trimmed[0] == '#') {
+			return dst, false
+		}
+		if len(trimmed) == 4 && strings.EqualFold(trimmed, "TRUE") {
+			return append(dst, 2, 'b', '1'), true
+		}
+		if strings.EqualFold(trimmed, "FALSE") {
+			return append(dst, 2, 'b', '0'), true
+		}
+		if trimmed == "" {
+			return append(dst, 1, 'z'), true
+		}
+		if maybeNumericText(trimmed) {
+			if d, ok := parseDecimalFast(strings.TrimSpace(trimmed)); ok {
+				return appendTypedKeyPart(dst, NumberValue(d)), true
+			}
+		}
+		if hadEq {
+			return appendFoldedTextKeyPart(dst, trimmed), true
+		}
+		return appendTypedKeyPart(dst, v), true
+	}
+	return appendTypedKeyPart(dst, v), true
+}
+
 func LookupKey(v EvalValue, match bool) (string, bool) {
 	// A rounded calculated criterion may compare equal to several different
 	// exact source keys. Only use the direct lookup if equality is exact.
@@ -1165,7 +1249,7 @@ func LookupKey(v EvalValue, match bool) (string, bool) {
 		if v.Kind == "blank" {
 			v = IntValue(0)
 		}
-		if v.Kind == "text" && strings.ContainsAny(v.Text, "*?~") {
+		if v.Kind == "text" && hasWildcardChar(v.Text) {
 			return "", false
 		}
 		return typedKey(v), true
@@ -1175,11 +1259,11 @@ func LookupKey(v EvalValue, match bool) (string, bool) {
 	}
 	if v.Kind == "text" {
 		text := v.Text
-		if strings.HasPrefix(text, "<") || strings.HasPrefix(text, ">") {
+		if len(text) > 0 && (text[0] == '<' || text[0] == '>') {
 			return "", false
 		}
 		trimmed := strings.TrimPrefix(text, "=")
-		if strings.ContainsAny(trimmed, "*?~") || strings.HasPrefix(trimmed, "#") {
+		if hasWildcardChar(trimmed) || (len(trimmed) > 0 && trimmed[0] == '#') {
 			return "", false
 		}
 		if strings.EqualFold(trimmed, "TRUE") || strings.EqualFold(trimmed, "FALSE") {

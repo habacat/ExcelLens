@@ -1,12 +1,14 @@
 package editfile
 
 import (
+	"archive/zip"
 	"context"
 	"fmt"
 	"io"
 	"slices"
 
 	"excellens/internal/editdoc"
+	"excellens/internal/formats"
 	"excellens/internal/workbook"
 )
 
@@ -134,17 +136,82 @@ func (p *xlsxPackage) writeOffice(ctx context.Context, dst io.Writer, source *wo
 }
 
 func (p *xlsxPackage) verifyOffice(ctx context.Context, result XLSXResult) error {
-	if !result.Layout.Native || !p.layout.Native || result.Layout.MacroEnabled != p.layout.MacroEnabled || !slices.Equal(result.Layout.Sheets, p.layout.Sheets) || result.NativeRecalc && !p.fullRecalc || result.removedCalcChain && p.files[calcChainPart] != nil {
+	metaOK := result.Layout.Native && p.layout.Native && result.Layout.MacroEnabled == p.layout.MacroEnabled &&
+		slices.Equal(result.Layout.Sheets, p.layout.Sheets) &&
+		(!result.NativeRecalc || p.fullRecalc) &&
+		(!result.removedCalcChain || p.files[calcChainPart] == nil)
+	tablesOK := equalTables(p.layout.Tables, result.Layout.Tables)
+
+	var inspect func(part *zip.File, stream io.Reader) error
+	cells := make(map[editdoc.Address]SourceCell, len(result.cells))
+	inspectedParts := map[string]bool{}
+	requestedBySheet := map[string][]editdoc.Address{}
+	if metaOK && tablesOK {
+		p.layout.GridEditing = true
+		for a := range result.cells {
+			requestedBySheet[a.Sheet] = append(requestedBySheet[a.Sheet], a)
+		}
+		sheetByPart := make(map[string]XLSXSheet, len(p.layout.Sheets))
+		for _, s := range p.layout.Sheets {
+			if len(requestedBySheet[s.Name]) > 0 {
+				sheetByPart[s.Part] = s
+			}
+		}
+		if len(sheetByPart) > 0 {
+			inspect = func(part *zip.File, stream io.Reader) error {
+				s, ok := sheetByPart[part.Name]
+				if !ok {
+					return nil
+				}
+				window, err := p.officeWindowReader(ctx, s, requestedBySheet[s.Name], stream, int64(part.UncompressedSize64))
+				if err != nil {
+					return fmt.Errorf("工作表 %s：%w", s.Name, err)
+				}
+				for _, row := range window.targets.rows {
+					for _, c := range row.cells {
+						v := c.original
+						if len(v.value.Raw) > formats.EditCellBytes || v.cache != nil && len(v.cache.Raw) > formats.EditCellBytes {
+							return ErrXLSX
+						}
+						cells[c.address] = SourceCell{Array: v.array, Value: v.value, Cache: v.cache, ReadOnly: v.readOnly, formula: v.formula, names: p.names, rules: v.rules, protected: v.protected}
+					}
+				}
+				inspectedParts[part.Name] = true
+				return nil
+			}
+		}
+	}
+
+	if err := result.VerifyWith(ctx, p.zip, inspect); err != nil {
+		return err
+	}
+	if !tablesOK {
+		return fmt.Errorf("%w：表格列定义在生成后不一致", ErrBinding)
+	}
+	if !metaOK {
 		return ErrBinding
 	}
-	p.layout.GridEditing = true
-	var requested []editdoc.Address
-	for a := range result.cells {
-		requested = append(requested, a)
+	// Fallback for any requested cell whose worksheet was not marked changed.
+	for _, s := range p.layout.Sheets {
+		if len(requestedBySheet[s.Name]) == 0 || inspectedParts[s.Part] {
+			continue
+		}
+		window, err := p.officeWindow(ctx, s, requestedBySheet[s.Name])
+		if err != nil {
+			return fmt.Errorf("工作表 %s：%w", s.Name, err)
+		}
+		for _, row := range window.targets.rows {
+			for _, c := range row.cells {
+				v := c.original
+				if len(v.value.Raw) > formats.EditCellBytes || v.cache != nil && len(v.cache.Raw) > formats.EditCellBytes {
+					return ErrXLSX
+				}
+				cells[c.address] = SourceCell{Array: v.array, Value: v.value, Cache: v.cache, ReadOnly: v.readOnly, formula: v.formula, names: p.names, rules: v.rules, protected: v.protected}
+			}
+		}
 	}
-	cells, err := p.readOfficeCells(ctx, requested)
-	if err != nil {
-		return err
+	if len(cells) != len(result.cells) {
+		return ErrTarget
 	}
 	for a, expected := range result.cells {
 		if cells[a].Value != expected.Value {

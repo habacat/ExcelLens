@@ -2,6 +2,7 @@ package server
 
 import (
 	"strconv"
+	"strings"
 
 	"excellens/internal/formats"
 	"excellens/internal/workbook"
@@ -40,10 +41,28 @@ var wireColumns = func() [formats.ExcelColumns + 1]string {
 	return names
 }()
 
+var emptyCompactCells = []CompactCell{}
+
 func packViewportRows(rows []workbook.RowData) []CompactRow {
+	totalCells := 0
+	for i := range rows {
+		totalCells += len(rows[i].Cells)
+	}
+	var flat []CompactCell
+	if totalCells > 0 {
+		flat = make([]CompactCell, totalCells)
+	}
 	packed := make([]CompactRow, len(rows))
-	for i, row := range rows {
-		out := CompactRow{Number: row.Number, Style: row.Style, Cells: make([]CompactCell, len(row.Cells)), PresentationNotice: row.PresentationNotice}
+	pos := 0
+	for i := range rows {
+		row := &rows[i]
+		n := len(row.Cells)
+		cells := emptyCompactCells
+		if n > 0 {
+			cells = flat[pos : pos+n : pos+n]
+			pos += n
+		}
+		out := CompactRow{Number: row.Number, Style: row.Style, Cells: cells, PresentationNotice: row.PresentationNotice}
 		suffix := strconv.Itoa(row.Number)
 		for j := range row.Cells {
 			cell := &row.Cells[j]
@@ -51,8 +70,13 @@ func packViewportRows(rows []workbook.RowData) []CompactRow {
 			if cell.Display != cell.Raw {
 				value.Display = &cell.Display
 			}
-			if cell.Col < 1 || cell.Col > formats.ExcelColumns || cell.Ref != wireColumns[cell.Col]+suffix {
+			if cell.Col < 1 || cell.Col > formats.ExcelColumns {
 				value.Ref = &cell.Ref
+			} else {
+				col := wireColumns[cell.Col]
+				if len(cell.Ref) != len(col)+len(suffix) || !strings.HasPrefix(cell.Ref, col) || !strings.HasSuffix(cell.Ref, suffix) {
+					value.Ref = &cell.Ref
+				}
 			}
 			if cell.HasFormula {
 				value.Flags |= 1

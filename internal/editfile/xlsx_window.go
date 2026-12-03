@@ -66,6 +66,19 @@ func (t *sheetTargets) intersects(a cellRect) bool {
 }
 
 func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells []editdoc.Address) (officeWindow, error) {
+	f := p.files[sheet.Part]
+	if f == nil {
+		return officeWindow{}, ErrXLSX
+	}
+	r, err := f.Open()
+	if err != nil {
+		return officeWindow{}, err
+	}
+	defer r.Close()
+	return p.officeWindowReader(ctx, sheet, cells, r, int64(f.UncompressedSize64))
+}
+
+func (p *xlsxPackage) officeWindowReader(ctx context.Context, sheet XLSXSheet, cells []editdoc.Address, r io.Reader, expectedSize int64) (officeWindow, error) {
 	var w officeWindow
 	targets, err := newSheetTargets(sheet, cells)
 	if err != nil {
@@ -74,19 +87,10 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 	w.targets = targets
 	w.structure.window = true
 	w.structure.groups = map[int]sharedGroup{}
-	f := p.files[sheet.Part]
-	cursor, selected, lastRow, next := 0, true, 0, 0
-	used := 0
-	keep := func(lo, hi int) error {
-		if hi <= lo {
-			return nil
-		}
-		if used+hi-lo > formats.EditXLSXPartBytes {
-			return fmt.Errorf("%w：单次选区的工作表数据过大", ErrXLSX)
-		}
-		w.pieces = append(w.pieces, officePiece{used, lo, hi - lo})
-		used += hi - lo
-		return nil
+	lastRow, next := 0, 0
+	winCap := &officeWindowCapture{
+		selected: true,
+		limit:    formats.EditXLSXPartBytes,
 	}
 	var dynamic bool
 	var ownerGroup int
@@ -117,15 +121,16 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 				needed = true
 				next++
 			}
-			if selected && !needed {
-				if err := keep(cursor, from); err != nil {
+			if winCap.selected && !needed {
+				if err := winCap.endPiece(int64(from)); err != nil {
 					return err
 				}
 			}
-			if !selected && needed {
-				cursor = from
+			if !winCap.selected && needed {
+				if err := winCap.startPiece(int64(from)); err != nil {
+					return err
+				}
 			}
-			selected = needed
 			return nil
 		},
 		onCell: func(_, cmAttr []byte) error {
@@ -192,7 +197,7 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 			return nil
 		},
 	}
-	err = officeWalkFast(ctx, f, handler, func(e xmlEvent) error {
+	err = officeWalkFastReader(ctx, r, expectedSize, winCap, handler, func(e xmlEvent) error {
 		switch t := e.token.(type) {
 		case xml.StartElement:
 			if len(e.stack) == 3 && e.stack[1] == (xml.Name{Space: mainNS, Local: "sheetData"}) {
@@ -206,15 +211,16 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 					needed = true
 					next++
 				}
-				if selected && !needed {
-					if err := keep(cursor, e.from); err != nil {
+				if winCap.selected && !needed {
+					if err := winCap.endPiece(int64(e.from)); err != nil {
 						return err
 					}
 				}
-				if !selected && needed {
-					cursor = e.from
+				if !winCap.selected && needed {
+					if err := winCap.startPiece(int64(e.from)); err != nil {
+						return err
+					}
 				}
-				selected = needed
 			}
 			if e.local() == "c" && e.parent() == "row" {
 				dynamic = attribute(t, "", "cm") != ""
@@ -273,9 +279,10 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 			if ownerGroup >= 0 && e.local() == "f" {
 				finishOwner(body.String())
 			}
-			if len(e.stack) == 2 && t.Name == (xml.Name{Space: mainNS, Local: "sheetData"}) && !selected {
-				selected = true
-				cursor = e.from
+			if len(e.stack) == 2 && t.Name == (xml.Name{Space: mainNS, Local: "sheetData"}) && !winCap.selected {
+				if err := winCap.startPiece(int64(e.from)); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -283,28 +290,8 @@ func (p *xlsxPackage) officeWindow(ctx context.Context, sheet XLSXSheet, cells [
 	if err != nil {
 		return w, err
 	}
-	if err = keep(cursor, int(f.UncompressedSize64)); err != nil {
-		return w, err
-	}
-	r, err := f.Open()
-	if err != nil {
-		return w, err
-	}
-	defer r.Close()
-	w.data = make([]byte, used)
-	pos := 0
-	for _, piece := range w.pieces {
-		if err = ctx.Err(); err != nil {
-			return w, err
-		}
-		if _, err = io.CopyN(io.Discard, r, int64(piece.source-pos)); err != nil {
-			return w, err
-		}
-		if _, err = io.ReadFull(r, w.data[piece.local:piece.local+piece.length]); err != nil {
-			return w, err
-		}
-		pos = piece.source + piece.length
-	}
+	w.data = winCap.data
+	w.pieces = winCap.pieces
 	_, err = p.scanSheet(ctx, w.data, sheet, targets, nil, nil, &w.structure)
 	return w, err
 }

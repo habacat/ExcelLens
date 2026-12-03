@@ -1,6 +1,9 @@
 package workbook
 
-import "context"
+import (
+	"context"
+	"math/bits"
+)
 
 // Each code has one display value. Missing and present empty cells both use
 // code zero and agree for these text predicates. Numeric comparisons also
@@ -49,13 +52,69 @@ func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([
 // Evaluate up to 64 source positions per contiguous column pass. The tail
 // is bounded by end. Checkpoints and the output order still advance by row.
 func dictionaryBlockMask(filters []dictionaryFilter, start, end int) uint64 {
-	mask := ^uint64(0)
-	for _, f := range filters {
-		var word uint64
-		for i, code := range f.codes[start:end] {
-			word |= uint64(f.allowed[code]) << uint(i)
+	n := end - start
+	if len(filters) == 0 || n <= 0 {
+		return 0
+	}
+	var mask uint64
+	f0 := filters[0]
+	codes0 := f0.codes[start:end]
+	allowed0 := f0.allowed
+	if n == 64 {
+		_ = codes0[63]
+		for i := 0; i < 64; i += 8 {
+			w := uint64(allowed0[codes0[i]]) |
+				uint64(allowed0[codes0[i+1]])<<1 |
+				uint64(allowed0[codes0[i+2]])<<2 |
+				uint64(allowed0[codes0[i+3]])<<3 |
+				uint64(allowed0[codes0[i+4]])<<4 |
+				uint64(allowed0[codes0[i+5]])<<5 |
+				uint64(allowed0[codes0[i+6]])<<6 |
+				uint64(allowed0[codes0[i+7]])<<7
+			mask |= w << uint(i)
 		}
-		mask &= word
+	} else {
+		for i, code := range codes0 {
+			mask |= uint64(allowed0[code]) << uint(i)
+		}
+	}
+	if mask == 0 || len(filters) == 1 {
+		return mask
+	}
+	for _, f := range filters[1:] {
+		codes := f.codes[start:end]
+		allowed := f.allowed
+		if bits.OnesCount64(mask) <= 16 {
+			var next uint64
+			for m := mask; m != 0; m &= m - 1 {
+				bit := bits.TrailingZeros64(m)
+				if allowed[codes[bit]] != 0 {
+					next |= uint64(1) << uint(bit)
+				}
+			}
+			mask = next
+		} else if n == 64 {
+			var word uint64
+			_ = codes[63]
+			for i := 0; i < 64; i += 8 {
+				w := uint64(allowed[codes[i]]) |
+					uint64(allowed[codes[i+1]])<<1 |
+					uint64(allowed[codes[i+2]])<<2 |
+					uint64(allowed[codes[i+3]])<<3 |
+					uint64(allowed[codes[i+4]])<<4 |
+					uint64(allowed[codes[i+5]])<<5 |
+					uint64(allowed[codes[i+6]])<<6 |
+					uint64(allowed[codes[i+7]])<<7
+				word |= w << uint(i)
+			}
+			mask &= word
+		} else {
+			var word uint64
+			for i, code := range codes {
+				word |= uint64(allowed[code]) << uint(i)
+			}
+			mask &= word
+		}
 		if mask == 0 {
 			break
 		}

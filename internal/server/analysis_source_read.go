@@ -34,22 +34,206 @@ func makeAnalysisValue(textAmounts, textClustering bool, cell workbook.CellData)
 	return v
 }
 
-// A column often repeats a label or amount for several consecutive rows.
-type analysisCellMemo struct {
+const analysisCellMemoSize = 16
+
+type analysisCellMemoEntry struct {
 	raw, display, kind, source string
 	missing, valid             bool
 	value                      analysis.Value
 }
 
-func (m *analysisCellMemo) read(cell *workbook.CellData, amounts, clustering bool) analysis.Value {
-	if m.valid && m.raw == cell.Raw && m.display == cell.Display && m.kind == cell.Type && m.source == cell.SourceType && m.missing == cell.CacheMissing {
-		return m.value
+// A column often repeats a small working set of labels or amounts across rows.
+// A 16-entry direct-mapped cache keeps hit rates high even when dimension
+// categories or amounts cycle across rows (e.g. Group0..Group3, Batch0..Batch1).
+type analysisCellMemo struct {
+	entries [analysisCellMemoSize]analysisCellMemoEntry
+}
+
+func hashAnalysisCellKey(raw, kind, source string, missing bool) uint32 {
+	const (
+		offset32 = uint32(2166136261)
+		prime32  = uint32(16777619)
+	)
+	h := offset32 ^ uint32(len(raw))
+	for i := 0; i < len(raw); i++ {
+		h ^= uint32(raw[i])
+		h *= prime32
+	}
+	if len(kind) > 0 {
+		h ^= uint32(kind[0]) | (uint32(len(kind)) << 8)
+		h *= prime32
+	}
+	if len(source) > 0 {
+		h ^= uint32(source[0]) | (uint32(len(source)) << 8)
+		h *= prime32
+	}
+	if missing {
+		h ^= 0x9e3779b9
+		h *= prime32
+	}
+	return h ^ (h >> 16)
+}
+
+func (m *analysisCellMemo) read(cell *workbook.CellData, amounts, clustering, needNumeric bool) analysis.Value {
+	if !needNumeric && (cell.Display == cell.Raw || cell.Raw == "" || cell.CacheMissing) {
+		return analysis.Value{
+			Text:         cell.Display,
+			Display:      cell.Display,
+			MissingCache: cell.CacheMissing,
+		}
+	}
+	idx := hashAnalysisCellKey(cell.Raw, cell.Type, cell.SourceType, cell.CacheMissing) & (analysisCellMemoSize - 1)
+	e := &m.entries[idx]
+	if e.valid && e.raw == cell.Raw && e.display == cell.Display && e.kind == cell.Type && e.source == cell.SourceType && e.missing == cell.CacheMissing {
+		return e.value
 	}
 	v := makeAnalysisValue(amounts, clustering, *cell)
 	if len(cell.Raw)+len(cell.Display) <= 256 {
-		*m = analysisCellMemo{raw: cell.Raw, display: cell.Display, kind: cell.Type, source: cell.SourceType, missing: cell.CacheMissing, valid: true, value: v}
+		*e = analysisCellMemoEntry{raw: cell.Raw, display: cell.Display, kind: cell.Type, source: cell.SourceType, missing: cell.CacheMissing, valid: true, value: v}
 	}
 	return v
+}
+
+const denseTextMemoSize = 16
+
+type denseTextMemoEntry struct {
+	key   string
+	valid bool
+	value analysis.Value
+}
+
+// denseTextMemo caches parsed analysis.Value results per column slot keyed by
+// borrowed raw UTF-8 cell bytes, avoiding string allocation and ExactNum
+// parsing on repeating dimension labels and amounts in dense external rows.
+type denseTextMemo struct {
+	entries [denseTextMemoSize]denseTextMemoEntry
+}
+
+func hashDenseTextBytes(raw []byte) uint32 {
+	const (
+		offset32 = uint32(2166136261)
+		prime32  = uint32(16777619)
+	)
+	h := offset32 ^ uint32(len(raw))
+	for i := 0; i < len(raw); i++ {
+		h ^= uint32(raw[i])
+		h *= prime32
+	}
+	return h ^ (h >> 16)
+}
+
+func makeDenseTextAnalysisValue(s string, textAmounts, textClustering bool) analysis.Value {
+	if s == "" {
+		return analysis.Value{}
+	}
+	var ex analysis.ExactNum
+	var numeric bool
+	if textAmounts {
+		if v, ok := parseFastExactFixed(s, true); ok {
+			ex, numeric = v, true
+		} else {
+			ex, numeric = analysis.ParseExactNum(s, true)
+		}
+	}
+	v := analysis.Value{
+		Text:    s,
+		Display: s,
+		Numeric: numeric,
+		Textual: textClustering && !numeric,
+	}
+	if numeric {
+		v.SetExact(ex)
+	}
+	return v
+}
+
+func (m *denseTextMemo) read(raw []byte, textAmounts, textClustering, needNumeric bool) analysis.Value {
+	if len(raw) == 0 {
+		return analysis.Value{}
+	}
+	idx := hashDenseTextBytes(raw) & (denseTextMemoSize - 1)
+	e := &m.entries[idx]
+	if e.valid && len(e.key) == len(raw) && string(raw) == e.key {
+		return e.value
+	}
+	return m.readMiss(idx, raw, textAmounts, textClustering, needNumeric)
+}
+
+func (m *denseTextMemo) readMiss(idx uint32, raw []byte, textAmounts, textClustering, needNumeric bool) analysis.Value {
+	s := string(raw)
+	var v analysis.Value
+	if !needNumeric {
+		v = analysis.Value{
+			Text:    s,
+			Display: s,
+			Textual: textClustering,
+		}
+	} else {
+		v = makeDenseTextAnalysisValue(s, textAmounts, textClustering)
+	}
+	if len(s) <= 256 {
+		m.entries[idx] = denseTextMemoEntry{key: s, valid: true, value: v}
+	}
+	return v
+}
+
+// analysisSlotNeedsNumeric reports, per neededFields slot, whether the query
+// may read Value.Numeric, Value.Exact, or Value.Textual for that source field.
+// Pure dimension / text-filter / count-only fields return false so the adapter
+// skips sourceCellExact / ParseExactNum on those columns.
+func analysisSlotNeedsNumeric(q analysis.Query, neededFields []string) []bool {
+	need := make(map[string]bool, len(neededFields))
+	if len(q.Metrics) == 0 {
+		if q.Value != "" && q.Aggregate != "count" && q.Aggregate != "distinct" {
+			need[q.Value] = true
+		}
+	} else {
+		for _, m := range q.Metrics {
+			switch m.Aggregate {
+			case "count", "distinct":
+			case "formula":
+				if m.Field != "" {
+					need[m.Field] = true
+				}
+				if m.Formula != "" {
+					for _, ref := range analysis.ExtractExprFieldRefs(m.Formula) {
+						need[ref] = true
+					}
+				}
+			default:
+				if m.Field != "" {
+					need[m.Field] = true
+				}
+			}
+		}
+	}
+	for _, f := range q.Filters {
+		switch f.Op {
+		case "gt", "gte", "lt", "lte", "between":
+			need[f.Field] = true
+		}
+	}
+	for _, f := range q.DashboardFilters {
+		switch f.Op {
+		case "gt", "gte", "lt", "lte", "between":
+			need[f.Field] = true
+		}
+	}
+	for _, t := range q.Transforms {
+		if t.Source != "" {
+			need[t.Source] = true
+		}
+		if t.Op == "expr" && t.Arg != "" {
+			for _, ref := range analysis.ExtractExprFieldRefs(t.Arg) {
+				need[ref] = true
+			}
+		}
+	}
+	out := make([]bool, len(neededFields))
+	for i, id := range neededFields {
+		out[i] = need[id]
+	}
+	return out
 }
 
 func compileAnalysisSlots(needed []string, selection *sourceview.Selection) ([]int, [257]int, map[int]int, error) {
@@ -263,6 +447,7 @@ func (a *App) sourceQuery(ctx context.Context, wb *workbook.Workbook, q analysis
 				}
 				slotValues := make([]analysis.Value, len(neededFields))
 				memo := make([]analysisCellMemo, len(neededFields))
+				needsNumeric := analysisSlotNeedsNumeric(query, neededFields)
 				err = wb.VisitRowsByReferencesWithOptionsContext(shardCtx, snapshot.data.index, snapshot.rowsAfter(headerRow), columns[0], columns[len(columns)-1], opts, func(row workbook.RowData) error {
 					clear(slotValues)
 					for i := range row.Cells {
@@ -271,7 +456,7 @@ func (a *App) sourceQuery(ctx context.Context, wb *workbook.Workbook, q analysis
 						if slot < 0 {
 							continue
 						}
-						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering)
+						slotValues[slot] = memo[slot].read(cell, textAmounts, textClustering, needsNumeric[slot])
 					}
 					return visit(analysis.SlotRecord{Number: row.Number, Values: slotValues})
 				})

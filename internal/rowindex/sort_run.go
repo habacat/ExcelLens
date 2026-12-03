@@ -2,7 +2,6 @@ package rowindex
 
 import (
 	"bufio"
-	"container/heap"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -43,8 +42,10 @@ func (s *RowSorter) writeRun(ctx context.Context, count int, write func(func(sor
 	var maxRecord int64
 	var raw [17]byte
 	err = write(func(record sortRecord) error {
-		if err := ctx.Err(); err != nil {
-			return err
+		if written&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		if record.index < 0 || record.index >= s.sourceRows || len(record.values) != len(s.keys) || written >= count {
 			return errors.New("排序段源位置或比较键无效")
@@ -92,6 +93,9 @@ func (s *RowSorter) writeRun(ctx context.Context, count int, write func(func(sor
 	if err != nil {
 		return nil, err
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 	if written != count {
 		return nil, errors.New("排序段记录数不符")
 	}
@@ -128,6 +132,7 @@ type sortRunReader struct {
 	keys       []SortKey
 	previous   sortRecord
 	started    bool
+	readCount  int
 	buffers    [2][]SortValue
 	nextBuffer int
 	scratch    [4096]byte
@@ -177,6 +182,16 @@ func (r *sortRunReader) read(raw []byte) error {
 }
 
 func (r *sortRunReader) text(ctx context.Context, size uint32) (string, error) {
+	if size == 0 {
+		return "", nil
+	}
+	if int(size) <= len(r.scratch) {
+		chunk := r.scratch[:size]
+		if err := r.read(chunk); err != nil {
+			return "", err
+		}
+		return string(chunk), nil
+	}
 	// Grow only after the entire record's lengths have passed bounds checks.
 	// Builder avoids retaining a second full byte buffer for long key strings.
 	var out strings.Builder
@@ -196,9 +211,12 @@ func (r *sortRunReader) text(ctx context.Context, size uint32) (string, error) {
 }
 
 func (r *sortRunReader) next(ctx context.Context) (sortRecord, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return sortRecord{}, false, err
+	if r.readCount&4095 == 0 {
+		if err := ctx.Err(); err != nil {
+			return sortRecord{}, false, err
+		}
 	}
+	r.readCount++
 	if r.remaining == 0 {
 		if r.bytesLeft != 0 || r.checksum.Sum32() != r.expected {
 			return sortRecord{}, false, errors.New("排序段内容校验失败")
@@ -266,23 +284,23 @@ type sortCursor struct {
 	run    int
 }
 
-type sortHeadHeap struct {
-	heads []sortCursor
-	keys  []SortKey
-}
-
-func (h sortHeadHeap) Len() int { return len(h.heads) }
-func (h sortHeadHeap) Less(i, j int) bool {
-	return compareSortRecords(h.heads[i].record, h.heads[j].record, h.keys) < 0
-}
-func (h sortHeadHeap) Swap(i, j int)   { h.heads[i], h.heads[j] = h.heads[j], h.heads[i] }
-func (h *sortHeadHeap) Push(value any) { h.heads = append(h.heads, value.(sortCursor)) }
-func (h *sortHeadHeap) Pop() any {
-	n := len(h.heads) - 1
-	value := h.heads[n]
-	h.heads[n] = sortCursor{}
-	h.heads = h.heads[:n]
-	return value
+func siftDownSortHeap(heads []sortCursor, keys []SortKey, i int) {
+	n := len(heads)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			return
+		}
+		smallest := left
+		if right := left + 1; right < n && compareSortRecords(heads[right].record, heads[left].record, keys) < 0 {
+			smallest = right
+		}
+		if compareSortRecords(heads[smallest].record, heads[i].record, keys) >= 0 {
+			return
+		}
+		heads[i], heads[smallest] = heads[smallest], heads[i]
+		i = smallest
+	}
 }
 
 func (s *RowSorter) mergeRuns(ctx context.Context, runs []*sortRun, emit func(sortRecord) error) error {
@@ -295,7 +313,7 @@ func (s *RowSorter) mergeRuns(ctx context.Context, runs []*sortRun, emit func(so
 			_ = reader.file.Close()
 		}
 	}()
-	heads := sortHeadHeap{keys: s.keys}
+	heads := make([]sortCursor, 0, len(runs))
 	for i, run := range runs {
 		reader, err := s.openRun(run)
 		if err != nil {
@@ -307,15 +325,21 @@ func (s *RowSorter) mergeRuns(ctx context.Context, runs []*sortRun, emit func(so
 			return err
 		}
 		if ok {
-			heads.heads = append(heads.heads, sortCursor{record: record, run: i})
+			heads = append(heads, sortCursor{record: record, run: i})
 		}
 	}
-	heap.Init(&heads)
-	for heads.Len() > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
+	for i := len(heads)/2 - 1; i >= 0; i-- {
+		siftDownSortHeap(heads, s.keys, i)
+	}
+	processed := 0
+	for len(heads) > 0 {
+		if processed&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
-		first := heads.heads[0]
+		processed++
+		first := heads[0]
 		if err := emit(first.record); err != nil {
 			return err
 		}
@@ -324,11 +348,20 @@ func (s *RowSorter) mergeRuns(ctx context.Context, runs []*sortRun, emit func(so
 			return err
 		}
 		if ok {
-			heads.heads[0].record = record
-			heap.Fix(&heads, 0)
+			heads[0].record = record
+			siftDownSortHeap(heads, s.keys, 0)
 		} else {
-			heap.Pop(&heads)
+			last := len(heads) - 1
+			if last == 0 {
+				heads[0] = sortCursor{}
+				heads = heads[:0]
+			} else {
+				heads[0] = heads[last]
+				heads[last] = sortCursor{}
+				heads = heads[:last]
+				siftDownSortHeap(heads, s.keys, 0)
+			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }

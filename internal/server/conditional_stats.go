@@ -314,6 +314,9 @@ func (a *App) handleConditionalStatsStatus(w http.ResponseWriter, r *http.Reques
 		writeMessage(w, http.StatusNotFound, "service.conditionalStats.conditionStatisticsTaskDoesNot")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	out := map[string]any{
 		"id":        job.ID,

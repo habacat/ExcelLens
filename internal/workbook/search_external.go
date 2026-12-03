@@ -40,8 +40,20 @@ func newExternalSearchPlan(w *Workbook, sheet, mode string, matcher searchMatche
 		styleTable: styles.Table{Styles: w.Styles, NumFmts: w.NumFmts},
 	}
 	if mode == "value" {
-		p.canRowReject = matcher.query.literal || matcher.query.asciiNeedle
-		p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
+		p.canRowReject = matcher.query.literal || matcher.query.asciiNeedle || matcher.query.mixedASCII
+		hasNonASCII := false
+		for i := 0; i < len(matcher.query.needle); i++ {
+			if matcher.query.needle[i] >= 0x80 {
+				hasNonASCII = true
+				break
+			}
+		}
+		if hasNonASCII {
+			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchNonASCII() &&
+				p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
+		} else {
+			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
+		}
 		p.canMatchZero = matcher.query.contains("0")
 		p.canMatchTrue = matcher.query.contains("TRUE")
 		p.canMatchFalse = matcher.query.contains("FALSE")

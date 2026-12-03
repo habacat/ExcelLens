@@ -24,6 +24,22 @@ var (
 	apASCIIMask           = computeLiteralASCIIMask("AP")
 )
 
+func hasNonASCIIByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+// isBuiltinCJKFormatID conservatively flags Excel built-in East Asian / CJK
+// date and numeric format IDs (27..36, 50..58, 71..81) that may represent
+// localized non-ASCII formats.
+func isBuiltinCJKFormatID(id int) bool {
+	return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) || (id >= 71 && id <= 81)
+}
+
 func computeLiteralASCIIMask(s string) uint32 {
 	var mask uint32
 	for _, r := range s {
@@ -121,7 +137,8 @@ type compiledSection struct {
 	// Pre-compiled date ops when custKind == secCustDate.
 	dateOps []compiledDateOp
 
-	asciiMask uint32
+	asciiMask       uint32
+	canEmitNonASCII bool
 }
 
 type compiledFormat struct {
@@ -129,6 +146,7 @@ type compiledFormat struct {
 	code              string // empty for built-in formats without explicit formatCode
 	kind              compiledKind
 	hasDecimalSection bool
+	canEmitNonASCII   bool
 	numSections       int
 	sections          [3]compiledSection
 	asciiMask         uint32
@@ -217,9 +235,10 @@ func compileFormat(id int, code string) *compiledFormat {
 			}
 		default:
 			return &compiledFormat{
-				id:        id,
-				kind:      compiledRawFallback,
-				asciiMask: generalASCIIMask,
+				id:              id,
+				kind:            compiledRawFallback,
+				asciiMask:       generalASCIIMask,
+				canEmitNonASCII: isBuiltinCJKFormatID(id),
 			}
 		}
 	}
@@ -244,14 +263,19 @@ func compileSectionsFormat(id int, origCode, parseCode string) *compiledFormat {
 	}
 	limit := min(len(rawSections), 3)
 	var unionMask uint32
+	var nonASCII bool
 	for i := 0; i < limit; i++ {
 		c.sections[i] = compileSection(rawSections[i], i, len(rawSections))
 		if c.sections[i].decKind != secDecNone {
 			c.hasDecimalSection = true
 		}
 		unionMask |= c.sections[i].asciiMask
+		if c.sections[i].canEmitNonASCII {
+			nonASCII = true
+		}
 	}
 	c.asciiMask = unionMask
+	c.canEmitNonASCII = nonASCII
 	return c
 }
 
@@ -269,6 +293,12 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 		cs.custKind = secCustDate
 		cs.dateOps = ops
 		cs.asciiMask = mask
+		for _, op := range ops {
+			if op.kind == dateOpLiteral && hasNonASCIIByte(op.literal) {
+				cs.canEmitNonASCII = true
+				break
+			}
+		}
 		return cs
 	}
 
@@ -364,27 +394,33 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 		}
 	}
 
-	// 3. Compute exact emittable ASCII letter bitmask for this section.
+	// 3. Compute exact emittable ASCII letter bitmask and non-ASCII emission flag.
 	var mask uint32
+	var nonASCII bool
 	switch cs.decKind {
 	case secDecGeneral:
 		mask |= generalASCIIMask
 	case secDecLiteral:
 		mask |= computeLiteralASCIIMask(cs.decLiteral)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.decLiteral)
 	case secDecFixed:
 		mask |= computeLiteralASCIIMask(cs.decPrefix)
 		mask |= computeLiteralASCIIMask(cs.decSuffix)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.decPrefix) || hasNonASCIIByte(cs.decSuffix)
 	}
 	switch cs.custKind {
 	case secCustLiteral:
 		mask |= computeLiteralASCIIMask(cs.custLiteral)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.custLiteral)
 	case secCustScientific:
 		mask |= generalASCIIMask
 	case secCustNumber:
 		mask |= computeLiteralASCIIMask(cs.custPrefix)
 		mask |= computeLiteralASCIIMask(cs.custSuffix)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.custPrefix) || hasNonASCIIByte(cs.custSuffix)
 	}
 	cs.asciiMask = mask
+	cs.canEmitNonASCII = nonASCII
 	return cs
 }
 
@@ -831,6 +867,42 @@ func (t *Table) NumericFormatCanMatchASCII(style int, lowerNeedle string) bool {
 // format a valid numeric value to emit all ASCII letters in lowerNeedle.
 func (t *Table) NumericFormatCanMatchAnyASCII(lowerNeedle string) bool {
 	return maskCanMatchASCII(t.anyStyleASCIIMask(), lowerNeedle)
+}
+
+func (t *Table) styleCanEmitNonASCII(style int) bool {
+	if t == nil || style < 0 || style >= len(t.Styles) {
+		return false
+	}
+	si := &t.Styles[style]
+	if si.NumFmtID == 0 {
+		return false
+	}
+	if c := si.compiled; c != nil && c.id == si.NumFmtID {
+		return c.canEmitNonASCII
+	}
+	var code string
+	if len(t.NumFmts) > 0 {
+		code = t.NumFmts[si.NumFmtID]
+	}
+	return resolveCompiledFormat(si.NumFmtID, code).canEmitNonASCII
+}
+
+// NumericFormatCanMatchNonASCII reports whether ANY style in the workbook could
+// format a valid numeric value to emit any non-ASCII byte (>= 0x80).
+// Nil-safe: returns false when t is nil or has no non-ASCII numeric formats.
+func (t *Table) NumericFormatCanMatchNonASCII() bool {
+	if t == nil || len(t.Styles) == 0 {
+		return false
+	}
+	if t.compiledReady {
+		return t.anyNonASCII
+	}
+	for i := range t.Styles {
+		if t.styleCanEmitNonASCII(i) {
+			return true
+		}
+	}
+	return false
 }
 
 // FormatNumeric formats raw using the pre-compiled style descriptor on t.

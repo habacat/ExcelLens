@@ -271,6 +271,7 @@ type RowOrderBuilder struct {
 	file       *QueryFile
 	out        *bufio.Writer
 	crc        hash.Hash32
+	posBuf     [4]byte
 	finished   bool
 }
 
@@ -305,15 +306,27 @@ func (b *RowOrderBuilder) spill(ctx context.Context) error {
 	}
 	b.crc = crc32.NewIEEE()
 	b.out = bufio.NewWriterSize(io.MultiWriter(f, b.crc), 64<<10)
+	var buf [4096]byte
+	bufLen := 0
 	for i := 0; i < b.count; i++ {
-		if i%4096 == 0 && ctx.Err() != nil {
+		if i&4095 == 0 && ctx.Err() != nil {
 			return ctx.Err()
 		}
 		value := b.first + i
 		if b.rows != nil {
 			value = int(b.rows[i])
 		}
-		if err := b.writePosition(value); err != nil {
+		binary.LittleEndian.PutUint32(buf[bufLen:], uint32(value))
+		bufLen += 4
+		if bufLen == len(buf) {
+			if _, err := b.out.Write(buf[:]); err != nil {
+				return err
+			}
+			bufLen = 0
+		}
+	}
+	if bufLen > 0 {
+		if _, err := b.out.Write(buf[:bufLen]); err != nil {
 			return err
 		}
 	}
@@ -322,10 +335,124 @@ func (b *RowOrderBuilder) spill(ctx context.Context) error {
 }
 
 func (b *RowOrderBuilder) writePosition(position int) error {
-	var raw [4]byte
-	binary.LittleEndian.PutUint32(raw[:], uint32(position))
-	_, err := b.out.Write(raw[:])
+	binary.LittleEndian.PutUint32(b.posBuf[:], uint32(position))
+	_, err := b.out.Write(b.posBuf[:])
 	return err
+}
+
+// AddBatch appends a slice of source positions to the builder.
+func (b *RowOrderBuilder) AddBatch(positions []int) error {
+	return b.AddBatchContext(context.Background(), positions)
+}
+
+// AddBatchContext appends a slice of source positions to the builder with cancellation support.
+func (b *RowOrderBuilder) AddBatchContext(ctx context.Context, positions []int) error {
+	if len(positions) == 0 {
+		return nil
+	}
+	if b.finished {
+		return errors.New("行序源位置无效或重复")
+	}
+	i := 0
+	for i < len(positions) {
+		if b.file != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var buf [4096]byte
+			bufLen := 0
+			for ; i < len(positions); i++ {
+				if i&4095 == 0 && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				position := positions[i]
+				if position < 0 || position >= b.sourceRows || b.count >= b.sourceRows {
+					return errors.New("行序源位置无效或重复")
+				}
+				if position == b.last {
+					return errors.New("行序不能包含重复源位置")
+				}
+				if position < b.last {
+					b.increasing = false
+				}
+				binary.LittleEndian.PutUint32(buf[bufLen:], uint32(position))
+				bufLen += 4
+				b.count++
+				b.last = position
+				if bufLen == len(buf) {
+					if _, err := b.out.Write(buf[:]); err != nil {
+						return err
+					}
+					bufLen = 0
+				}
+			}
+			if bufLen > 0 {
+				if _, err := b.out.Write(buf[:bufLen]); err != nil {
+					return err
+				}
+			}
+			return ctx.Err()
+		}
+		if b.contiguous {
+			if b.count == 0 {
+				position := positions[i]
+				if position < 0 || position >= b.sourceRows {
+					return errors.New("行序源位置无效或重复")
+				}
+				b.first, b.last, b.count = position, position, 1
+				i++
+			}
+			last, count, sourceRows := b.last, b.count, b.sourceRows
+			for i < len(positions) {
+				next := last + 1
+				if positions[i] != next || next >= sourceRows {
+					break
+				}
+				last = next
+				count++
+				i++
+			}
+			b.last, b.count = last, count
+			if i >= len(positions) {
+				return nil
+			}
+			if err := b.Add(ctx, positions[i]); err != nil {
+				return err
+			}
+			i++
+			continue
+		}
+		if !b.contiguous && b.count < b.resident {
+			room := min(b.resident-b.count, len(positions)-i)
+			if len(b.rows)+room > cap(b.rows) {
+				target := min(b.resident, max(4096, cap(b.rows)*2, len(b.rows)+room))
+				grown := make([]uint32, len(b.rows), target)
+				copy(grown, b.rows)
+				b.rows = grown
+			}
+			for end := i + room; i < end; i++ {
+				position := positions[i]
+				if position < 0 || position >= b.sourceRows || b.count >= b.sourceRows {
+					return errors.New("行序源位置无效或重复")
+				}
+				if position == b.last {
+					return errors.New("行序不能包含重复源位置")
+				}
+				if position < b.last {
+					b.increasing = false
+				}
+				b.rows = append(b.rows, uint32(position))
+				b.count++
+				b.last = position
+			}
+			continue
+		}
+		if err := b.Add(ctx, positions[i]); err != nil {
+			return err
+		}
+		i++
+	}
+	return nil
 }
 
 func (b *RowOrderBuilder) Add(ctx context.Context, position int) error {

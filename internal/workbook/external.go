@@ -165,7 +165,11 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-	writer, err := newExternalRowWriterDirect(tmp, nil)
+	bytesPerRow := int64(128)
+	if w.Format == "csv" || w.Format == "tsv" || w.Format == "txt" {
+		bytesPerRow = 64
+	}
+	writer, err := newExternalRowWriterDirectWithCap(tmp, estimateIndexRowCap(w.source.size, bytesPerRow), nil)
 	if err != nil {
 		_ = tmp.Close()
 		return nil, err

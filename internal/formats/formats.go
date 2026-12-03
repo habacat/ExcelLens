@@ -26,7 +26,13 @@ const (
 	DatabaseCatalogueEntries        = 5000
 	DatabaseSelectedTables          = 32
 	DatabaseQueryCaptureBytes int64 = 256 << 20
+	SQLXLSXStageFileBytes     int64 = 256 << 20
+	SQLDownloadStageBytes     int64 = 1 << 30
+	SQLCaptureStageBytes      int64 = 1 << 30
+	SQLStageMinFreeBytes      int64 = 64 << 20
 	SQLPendingDownloads             = 8
+	SQLDownloadMaxClaims            = 64
+	SQLDownloadMaxConcurrent        = 4
 	DatabaseQueryCaptures           = 8
 	DatabaseSnapshotBytes     int64 = 8 << 30
 	DatabaseCellBytes               = 8 << 20

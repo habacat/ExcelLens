@@ -246,6 +246,9 @@ func (a *App) handleReconcileStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, 404, "service.reconcileTasks.taskExpiredRunAgain")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	out := map[string]any{"jobId": job.ID, "status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "error": job.Error, "done": job.Done, "total": job.Total, "elapsedMs": time.Since(job.Created).Milliseconds()}
 	if job.Status == "done" {

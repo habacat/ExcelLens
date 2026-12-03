@@ -26,6 +26,7 @@ func AssembleResume(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 		})
 	}
 	zw := zip.NewWriter(dst)
+	registerFastDeflate(zw)
 	names := csvArchiveNames(selections)
 	var theme []byte
 	if opts.Format == "xlsx" {

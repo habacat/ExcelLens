@@ -89,7 +89,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 			}
 			linkStart := int64(-1)
 			layout := SourceLayout{DefaultRow: 20, DefaultCol: defaultColumnPixels(8, w.normalDigitWidth()), digitWidth: w.normalDigitWidth(), catalogue: new(worksheetCatalogueSeed)}
-			direct := newDirectIndexBuilder(w.CacheDir, 4096, nil)
+			direct := newDirectIndexBuilder(w.CacheDir, estimateIndexRowCap(cached.Size(), 200), nil)
 			defer direct.Close()
 			_, usedCount, anchors, dim, maxRow, maxCol, scanErr := scanWorksheetDirect(io.TeeReader(f, hash), cached.Size(), cancel, progress, w.Shared, &linkStart, &direct, &layout)
 			_ = f.Close()
@@ -150,7 +150,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 		remaining: maxSheetXMLSize,
 		err:       fmt.Errorf("工作表解压后超过 %d GB 安全上限", maxSheetXMLSize>>30),
 	}
-	direct := newDirectIndexBuilder(w.CacheDir, 4096, nil)
+	direct := newDirectIndexBuilder(w.CacheDir, estimateIndexRowCap(int64(entry.UncompressedSize64), 200), nil)
 	defer direct.Close()
 	_, usedCount, anchors, dimension, maxRow, maxCol, scanErr := scanAndSpoolWorksheetDirect(limitedRC, tmp, int64(entry.UncompressedSize64), cancel, progress, w.Shared, &linkStart, &direct, &layout)
 	if scanErr != nil {
@@ -592,7 +592,26 @@ type directIndexBuilder struct {
 	crcOnEncode        bool
 }
 
+func estimateIndexRowCap(sizeBytes, bytesPerRow int64) int {
+	if sizeBytes <= 0 || bytesPerRow <= 0 {
+		return 4096
+	}
+	est := sizeBytes / bytesPerRow
+	if est < 64 {
+		return 64
+	}
+	if est > int64(MaxResidentRowOffsets) {
+		return MaxResidentRowOffsets
+	}
+	return int(est)
+}
+
 func newDirectIndexBuilder(dir string, initialCap int, dimLenHint func() int) directIndexBuilder {
+	if initialCap < 0 {
+		initialCap = 0
+	} else if initialCap > MaxResidentRowOffsets {
+		initialCap = MaxResidentRowOffsets
+	}
 	return directIndexBuilder{
 		dir:         dir,
 		maxResident: MaxResidentRowOffsets,
@@ -716,6 +735,51 @@ func (b *directIndexBuilder) Append(row RowOffset) error {
 	}
 	b.count++
 	b.usedCount = b.count
+	return nil
+}
+
+func (b *directIndexBuilder) AppendBatch(rows []RowOffset) error {
+	for len(rows) > 0 {
+		if b.file == nil {
+			if b.count >= b.maxResident {
+				if err := b.spill(false); err != nil {
+					return err
+				}
+				continue
+			}
+			room := b.maxResident - b.count
+			take := min(len(rows), room)
+			if len(b.rows)+take > cap(b.rows) {
+				target := min(b.maxResident, max(4096, cap(b.rows)*2, len(b.rows)+take))
+				grown := make([]RowOffset, len(b.rows), target)
+				copy(grown, b.rows)
+				b.rows = grown
+			}
+			b.rows = append(b.rows, rows[:take]...)
+			b.count += take
+			b.usedCount = b.count
+			rows = rows[take:]
+			continue
+		}
+		freeRows := (len(b.buf) - b.bufLen) / diskRowOffsetBytes
+		if freeRows == 0 {
+			if err := b.flushBuf(); err != nil {
+				return err
+			}
+			freeRows = len(b.buf) / diskRowOffsetBytes
+		}
+		take := min(len(rows), freeRows)
+		startOff := b.bufLen
+		encoded := rowindex.EncodeRowOffsets(b.buf[:startOff], rows[:take])
+		b.bufLen = len(encoded)
+		if b.crcOnEncode {
+			b.rowsCRC = crc32.Update(b.rowsCRC, crc32.IEEETable, encoded[startOff:])
+			b.usedCRC = b.rowsCRC
+		}
+		b.count += take
+		b.usedCount = b.count
+		rows = rows[take:]
+	}
 	return nil
 }
 

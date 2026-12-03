@@ -626,9 +626,10 @@ func (v *AxisVisibility) Page(offset, limit int) ([]int, error) {
 	if offset < 0 || offset > v.Len() || limit < 0 || limit > 10000 {
 		return nil, errors.New("可见行列读取范围无效")
 	}
-	out := make([]int, min(limit, v.Len()-offset))
-	for i := range out {
-		out[i] = v.At(offset + i)
+	count := min(limit, v.Len()-offset)
+	out := make([]int, 0, count)
+	for row := range v.IterRange(offset, count) {
+		out = append(out, row)
 	}
 	return out, nil
 }

@@ -22,6 +22,7 @@ import (
 const maxBrowserSessions = 64
 
 type browserSession struct {
+	mu     sync.Mutex // guards lease under sessionsMu.RLock()
 	app    *App
 	routes http.Handler
 	lease  browserlease.Lease
@@ -62,10 +63,43 @@ func (a *App) acquireSession(id, launchPath string, access sessionAccess) (*brow
 	}
 	a.sessionGate.RLock()
 	defer a.sessionGate.RUnlock()
+	now := time.Now()
+	// Hot path: active, non-parked session lookup under RLock + per-session mutex.
+	// Writers holding sessionsMu.Lock() exclude all RLock holders so lease accesses
+	// across acquireSession/releaseSession and maintenance paths are race-free.
+	a.sessionsMu.RLock()
+	if s := a.sessions[id]; s != nil && s.saved == nil {
+		s.mu.Lock()
+		if !s.lease.Expired(now) && (!s.lease.Idle(now) || !s.retained(now) || access.generation == 0) {
+			if access.background && !s.lease.Unattended(now) {
+				s.mu.Unlock()
+				a.sessionsMu.RUnlock()
+				return nil, errPageReplaced
+			}
+			if access.generation != 0 {
+				if !s.lease.Attach(access.page, access.generation, now) {
+					s.mu.Unlock()
+					a.sessionsMu.RUnlock()
+					return nil, errPageReplaced
+				}
+			} else if access.page != "" && !s.lease.Owns(access.page) {
+				s.mu.Unlock()
+				a.sessionsMu.RUnlock()
+				return nil, errPageReplaced
+			}
+			s.lease.Begin(now)
+			s.mu.Unlock()
+			a.sessionsMu.RUnlock()
+			return s, nil
+		}
+		s.mu.Unlock()
+	}
+	a.sessionsMu.RUnlock()
+
 	a.sessionsMu.Lock()
 	var expired []*browserSession
 	defer func() { a.sessionsMu.Unlock(); a.finishRetirement(expired) }()
-	now := time.Now()
+	now = time.Now()
 	s := a.sessions[id]
 	if s == nil || s.lease.Expired(now) && !s.retained(now) {
 		expired = a.takeExpiredLocked(now)
@@ -129,9 +163,11 @@ func (a *App) acquireSession(id, launchPath string, access sessionAccess) (*brow
 }
 
 func (a *App) releaseSession(s *browserSession) {
-	a.sessionsMu.Lock()
-	defer a.sessionsMu.Unlock()
+	a.sessionsMu.RLock()
+	s.mu.Lock()
 	s.lease.End(time.Now())
+	s.mu.Unlock()
+	a.sessionsMu.RUnlock()
 }
 
 func (a *App) newBrowserSession(launchPath string) (*browserSession, error) {
@@ -454,8 +490,8 @@ func (a *App) closeBrowserSessions() {
 // Used by manual cleanup so it never deletes the cache/upload of a workbook
 // being viewed in a different browser tab.
 func (a *App) activeBrowserWorkbooks() []*App {
-	a.sessionsMu.Lock()
-	defer a.sessionsMu.Unlock()
+	a.sessionsMu.RLock()
+	defer a.sessionsMu.RUnlock()
 	apps := []*App{a}
 	for child := range a.retiring {
 		apps = append(apps, child)
@@ -463,6 +499,26 @@ func (a *App) activeBrowserWorkbooks() []*App {
 	for _, s := range a.sessions {
 		if s.app != nil {
 			apps = append(apps, s.app)
+		}
+	}
+	return apps
+}
+
+func (a *App) sessionApps() []*App {
+	a.sessionsMu.RLock()
+	defer a.sessionsMu.RUnlock()
+	if len(a.sessions) == 0 && len(a.retiring) == 0 {
+		return nil
+	}
+	apps := make([]*App, 0, len(a.sessions)+len(a.retiring))
+	for _, s := range a.sessions {
+		if s.app != nil {
+			apps = append(apps, s.app)
+		}
+	}
+	for child := range a.retiring {
+		if child != nil {
+			apps = append(apps, child)
 		}
 	}
 	return apps

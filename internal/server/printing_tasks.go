@@ -149,20 +149,7 @@ func (a *App) prunePrintTasksLocked(keep string, maximum int) {
 }
 
 func (a *App) handlePrintStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w)
-		return
-	}
-	a.mu.RLock()
-	job := a.printJobs[r.URL.Query().Get("id")]
-	if job == nil || a.wb != job.Workbook || job.discarded {
-		a.mu.RUnlock()
-		writeMessage(w, 404, "service.printingTasks.printPreviewTaskFailedPrepare")
-		return
-	}
-	payload := metadataTaskPayload(responseLocale(w), job)
-	a.mu.RUnlock()
-	writeJSON(w, payload)
+	serveMetadataTaskStatus(a, w, r, a.printJobs, "service.printingTasks.printPreviewTaskFailedPrepare", nil)
 }
 
 func (a *App) printAction(w http.ResponseWriter, r *http.Request, clear bool) {

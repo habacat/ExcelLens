@@ -1,0 +1,179 @@
+{
+  "version": "1.25.4",
+  "baseline": {
+    "tag": "v1.25.3",
+    "probeSHA256": "dbe15a8dfad58c6618de1d73e236ac20d573b2abffe3a049f6dcb944d2888343"
+  },
+  "candidate": {
+    "probeSHA256": "6a4e856c57a2d2cdbc3b06c0f60cb28caa8f3e0eb537584b7f4b8ea3c887c409",
+    "probeBytes": 77349888,
+    "cgoEnabled": false
+  },
+  "reviewItems": {
+    "R14": {
+      "status": "resolved",
+      "livePostgresWidePreviewCode": "service.databaseQuery.previewMemoryBudgetExceeded",
+      "directCapturePages": [68, 68, 64],
+      "directCaptureRows": 200,
+      "frontendActionGuardAndDirtyRecovery": true
+    },
+    "R15": {
+      "status": "resolved",
+      "headStatus": 200,
+      "acceptRanges": "bytes",
+      "strongETag": true,
+      "rangePartsVerified": [18622, 18623],
+      "reassembledXLSXRowsVerified": 200,
+      "sessionIsolated": true,
+      "maxClaims": 64,
+      "maxConcurrent": 4
+    },
+    "R16": {
+      "status": "resolved",
+      "perFileLimitBytes": 268435456,
+      "downloadStageBudgetBytes": 1073741824,
+      "captureStageBudgetBytes": 1073741824,
+      "minFreeDiskBytes": 67108864,
+      "upfrontSlotReservation": true,
+      "crossSessionCompletedEviction": true
+    },
+    "R17": {
+      "status": "resolved",
+      "unitTests": 9,
+      "unitTestsPassed": 9,
+      "liveStartBranch": {
+        "response": "start",
+        "ready": true,
+        "rows": 1001,
+        "elapsedMs": 3.05
+      },
+      "liveStatusBranch": {
+        "response": "status",
+        "ready": false,
+        "polls": 1,
+        "statuses": ["done"],
+        "rows": 1000001,
+        "elapsedMs": 91.98
+      }
+    },
+    "R18": {
+      "status": "resolved",
+      "rootCause": "Windows 15.625 ms timer quantization on time.sleep(0.005) and short-lived Connection: close loopback churn in tools/bench/engine_http.py",
+      "benchmarkFix": "keep-alive TCP_NODELAY HTTPConnection with wait=1 default and GET-only retry"
+    }
+  },
+  "postgresWideResult": {
+    "r14WidePreviewCode": "service.databaseQuery.previewMemoryBudgetExceeded",
+    "r14DirectCapturePages": [68, 68, 64],
+    "r14DirectCaptureRows": 200,
+    "r09FrozenPages": [100, 68, 32],
+    "postCaptureSourceUpdate": true,
+    "r15HeadStatus": 200,
+    "r15RangeParts": [18622, 18623],
+    "allRowsAndXLSXValuesVerified": 200
+  },
+  "databaseConnections": {
+    "postgresqlTLSAndReadOnlyWorkflow": true,
+    "mariadbReadOnlyWorkflow": true,
+    "mysqlReadOnlyWorkflow": true,
+    "notTestedLocally": [
+      "Oracle",
+      "SQL Server",
+      "ClickHouse"
+    ]
+  },
+  "performance": [
+    "paired-http.json",
+    "paired-million.json",
+    "paired-xlsx.json",
+    "search-latency.json"
+  ],
+  "pairedPerformanceSummary": {
+    "csv100k": {
+      "pairs": 15,
+      "includingAggregateMedianBeforeMs": 144.3,
+      "includingAggregateMedianAfterMs": 116.22,
+      "includingAggregatePairedChangePct": -15.94,
+      "includingAggregateLowerPairs": 13,
+      "aggregatePairedChangePct": -47.25
+    },
+    "csv1m": {
+      "pairs": 7,
+      "includingAggregateMedianBeforeMs": 958.79,
+      "includingAggregateMedianAfterMs": 527.03,
+      "includingAggregatePairedChangePct": -43.07,
+      "includingAggregateLowerPairs": 7,
+      "openIndexPairedChangePct": -43.68,
+      "warmFilterPairedChangePct": -63.25,
+      "aggregatePairedChangePct": -54.0,
+      "peakRSSPairedChangePct": 21.4
+    },
+    "xlsx100k": {
+      "pairs": 9,
+      "includingAggregateMedianBeforeMs": 578.6,
+      "includingAggregateMedianAfterMs": 532.67,
+      "includingAggregatePairedChangePct": -6.11,
+      "includingAggregateLowerPairs": 9,
+      "searchPairedChangePct": -74.47,
+      "aggregatePairedChangePct": -19.97,
+      "peakRSSPairedChangePct": -14.02
+    },
+    "chromiumSearchLatency": {
+      "pairs": 5,
+      "medianBeforeMs": 39.5,
+      "medianAfterMs": 36.9,
+      "medianPairedChangePct": 4.78
+    }
+  },
+  "chromiumQA": {
+    "sheetSQLWorkflow": "PASS",
+    "sheetSQLCore": "PASS",
+    "toolbarUI": {
+      "result": "PASS",
+      "checks": 10,
+      "errors": 0
+    },
+    "browserResources": {
+      "rows": 150000,
+      "dashboardCards": 18,
+      "backgroundTileBytes": 0,
+      "closedDashboardCanvasPixels": 0,
+      "closedAnalysisNodes": 0,
+      "extraQueriesOnResize": 0,
+      "cleanup": "EPERM",
+      "result": "PASS"
+    }
+  },
+  "staticAnalysis": {
+    "projectAnalyzers": 14,
+    "diagnostics": 0
+  },
+  "quality": {
+    "projectSteps": 7,
+    "windowsRaceSteps": 8,
+    "frontendTests": 714,
+    "indexTimingTests": 9,
+    "i18nCatalogs": 6,
+    "i18nMessages": 5341,
+    "productionTypeScriptModules": 183,
+    "cycles": 0,
+    "httpResponseDecoders": 142
+  },
+  "preTagReleaseBuild": {
+    "result": "PASS",
+    "browserMatrixResult": "PASS",
+    "scrollFps": 59.79,
+    "scrollP95FrameMs": 17.1,
+    "scrollEmptyFrames": 0,
+    "fullSearch5MMs": 237.29,
+    "reconcile1MMs": 8661.67,
+    "edit100KSaveAndVerifyMs": 364.73,
+    "rowQuery1MFilterAndSortMs": 54.81,
+    "conditional1MFirstViewportMs": 1.0,
+    "conditional1MWarmViewportMs": 1.04
+  },
+  "boundaries": {
+    "manualDesktopAcceptance": false,
+    "officeWPSManualAcceptance": false
+  }
+}

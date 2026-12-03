@@ -56,7 +56,7 @@ func (p *xlsxPackage) writePatchedValueStructure(ctx context.Context, dst io.Wri
 			added[name] = data
 		}
 	}
-	return opc.RewriteWithAdditions(ctx, dst, p.zip, added, func(f *zip.File) (opc.Change, error) {
+	return opc.RewriteWithAdditionsOptions(ctx, dst, p.zip, added, opcRewriteOptions(), func(f *zip.File) (opc.Change, error) {
 		if f.Name == calcChainPart {
 			return opc.Change{Remove: true}, nil
 		}

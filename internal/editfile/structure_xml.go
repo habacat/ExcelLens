@@ -70,7 +70,7 @@ func rewriteStructureFrom(ctx context.Context, dst io.Writer, src *workbook.Edit
 			}
 		}
 	}
-	return opc.Rewrite(ctx, dst, p.zip, func(f *zip.File) (opc.Change, error) {
+	return opc.RewriteWithOptions(ctx, dst, p.zip, opcRewriteOptions(), func(f *zip.File) (opc.Change, error) {
 		part := f.Name
 		role := classifyPart(part).role
 		if edit.action != "rename" && part == calcChainPart {

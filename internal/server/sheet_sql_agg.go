@@ -136,6 +136,93 @@ func (k sqlTypedKey) evalHaving(t sqlTest, textAmounts bool) bool {
 	}
 }
 
+type sqlDistinctSet struct {
+	text  map[string]struct{}
+	num   map[uint64]struct{}
+	amt   map[uint64]struct{}
+	other map[sqlTypedKey]struct{}
+	count int64
+}
+
+func (d *sqlDistinctSet) addCell(c *sqlCell, exists, textAmounts bool, charge func(int64) error) (bool, error) {
+	if exists && !textAmounts && c.sourceType != "binary" && (c.typ == "s" || c.typ == "str" || c.typ == "inlineStr") {
+		if _, seen := d.text[c.raw]; seen {
+			return false, nil
+		}
+		if err := charge(int64(len(c.raw)) + 80); err != nil {
+			return false, err
+		}
+		if d.text == nil {
+			d.text = make(map[string]struct{})
+		}
+		d.text[c.raw] = struct{}{}
+		d.count++
+		return true, nil
+	}
+	return d.addKey(makeSQLTypedKeyPtr(c, exists, textAmounts), charge)
+}
+
+func (d *sqlDistinctSet) addKey(tk sqlTypedKey, charge func(int64) error) (bool, error) {
+	if tk.kind == 't' {
+		if _, seen := d.text[tk.text]; seen {
+			return false, nil
+		}
+		if err := charge(int64(len(tk.text)) + 80); err != nil {
+			return false, err
+		}
+		if d.text == nil {
+			d.text = make(map[string]struct{})
+		}
+		d.text[tk.text] = struct{}{}
+		d.count++
+		return true, nil
+	}
+	if tk.fixed {
+		if pk, ok := packSQLFixedKey(tk.numLo, tk.numHi, tk.scale); ok {
+			if tk.kind == 'n' {
+				if _, seen := d.num[pk]; seen {
+					return false, nil
+				}
+				if err := charge(80); err != nil {
+					return false, err
+				}
+				if d.num == nil {
+					d.num = make(map[uint64]struct{})
+				}
+				d.num[pk] = struct{}{}
+				d.count++
+				return true, nil
+			}
+			if tk.kind == 'a' {
+				if _, seen := d.amt[pk]; seen {
+					return false, nil
+				}
+				if err := charge(80); err != nil {
+					return false, err
+				}
+				if d.amt == nil {
+					d.amt = make(map[uint64]struct{})
+				}
+				d.amt[pk] = struct{}{}
+				d.count++
+				return true, nil
+			}
+		}
+	}
+	if _, seen := d.other[tk]; seen {
+		return false, nil
+	}
+	if err := charge(int64(len(tk.text)) + 80); err != nil {
+		return false, err
+	}
+	if d.other == nil {
+		d.other = make(map[sqlTypedKey]struct{})
+	}
+	d.other[tk] = struct{}{}
+	d.count++
+	return true, nil
+}
+
 type sqlAggSpec struct {
 	fn       string
 	col      int
@@ -149,7 +236,7 @@ type sqlAggState struct {
 	min       analysis.ExactNum
 	max       analysis.ExactNum
 	hasMinMax bool
-	distinct  map[sqlTypedKey]struct{}
+	distinct  *sqlDistinctSet
 	ratBytes  int64
 }
 
@@ -454,6 +541,8 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 	var entries []sqlGroupEntry
 	var aggPool []sqlAggState
 	var groupMapText map[string]int
+	var groupMapNum map[uint64]int
+	var groupMapAmt map[uint64]int
 	var groupMapOne map[sqlTypedKey]int
 	var groupMapMulti map[string]int
 	if len(groupCols) == 0 {
@@ -557,6 +646,50 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 				gIdx = idx
 				break
 			}
+			if k.fixed {
+				if pk, packed := packSQLFixedKey(k.numLo, k.numHi, k.scale); packed {
+					if k.kind == 'n' {
+						idx, exists := groupMapNum[pk]
+						if !exists {
+							if len(entries) >= sqlMaxGroups {
+								return errors.New("SQL GROUP BY exceeds group or memory limit; narrow the query")
+							}
+							if err := chargeBytes(128 + int64(nStates)*112); err != nil {
+								return err
+							}
+							if groupMapNum == nil {
+								groupMapNum = make(map[uint64]int, 64)
+							}
+							idx = len(entries)
+							groupMapNum[pk] = idx
+							entries = append(entries, sqlGroupEntry{key0: k})
+							aggPool = growAggPool(aggPool, nStates)
+						}
+						gIdx = idx
+						break
+					}
+					if k.kind == 'a' {
+						idx, exists := groupMapAmt[pk]
+						if !exists {
+							if len(entries) >= sqlMaxGroups {
+								return errors.New("SQL GROUP BY exceeds group or memory limit; narrow the query")
+							}
+							if err := chargeBytes(128 + int64(nStates)*112); err != nil {
+								return err
+							}
+							if groupMapAmt == nil {
+								groupMapAmt = make(map[uint64]int, 64)
+							}
+							idx = len(entries)
+							groupMapAmt[pk] = idx
+							entries = append(entries, sqlGroupEntry{key0: k})
+							aggPool = growAggPool(aggPool, nStates)
+						}
+						gIdx = idx
+						break
+					}
+				}
+			}
 			idx, exists := groupMapOne[k]
 			if !exists {
 				if len(entries) >= sqlMaxGroups {
@@ -648,15 +781,11 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 			}
 			if cp.distinctSlot >= 0 {
 				stAgg := &states[cp.distinctSlot]
-				tk := makeSQLTypedKeyPtr(c, true, s.textAmounts)
 				if stAgg.distinct == nil {
-					stAgg.distinct = make(map[sqlTypedKey]struct{})
+					stAgg.distinct = &sqlDistinctSet{}
 				}
-				if _, seen := stAgg.distinct[tk]; !seen {
-					if err := chargeBytes(int64(len(tk.text)) + 80); err != nil {
-						return err
-					}
-					stAgg.distinct[tk] = struct{}{}
+				if _, err := stAgg.distinct.addCell(c, true, s.textAmounts, chargeBytes); err != nil {
+					return err
 				}
 			}
 			if !cp.needNum {
@@ -742,7 +871,11 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 			case "COUNT":
 				cnt := stAgg.count
 				if spec.distinct {
-					cnt = int64(len(stAgg.distinct))
+					if stAgg.distinct != nil {
+						cnt = stAgg.distinct.count
+					} else {
+						cnt = 0
+					}
 				}
 				aggVals[i] = sqlAggResult{
 					ok:     true,
@@ -851,7 +984,7 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 
 	if len(st.Order) > 0 {
 		nOrder := len(orderIdx)
-		slices.SortStableFunc(kept, func(a, b sqlKeptGroup) int {
+		cmpKept := func(a, b sqlKeptGroup) int {
 			ak := sortKeyPool[a.keyOffset : a.keyOffset+nOrder]
 			bk := sortKeyPool[b.keyOffset : b.keyOffset+nOrder]
 			for i := 0; i < nOrder; i++ {
@@ -864,7 +997,46 @@ func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols
 				}
 			}
 			return cmp.Compare(a.entryIdx, b.entryIdx)
-		})
+		}
+		topK := len(kept)
+		if off < len(kept) && n < len(kept)-off {
+			topK = off + n
+		}
+		if topK > 0 && topK < len(kept)/4 {
+			heap := kept[:topK]
+			siftDown := func(i int) {
+				item := heap[i]
+				for {
+					left := 2*i + 1
+					if left >= topK {
+						break
+					}
+					worst := left
+					if right := left + 1; right < topK && cmpKept(heap[right], heap[left]) > 0 {
+						worst = right
+					}
+					if cmpKept(heap[worst], item) <= 0 {
+						break
+					}
+					heap[i] = heap[worst]
+					i = worst
+				}
+				heap[i] = item
+			}
+			for i := topK/2 - 1; i >= 0; i-- {
+				siftDown(i)
+			}
+			for i := topK; i < len(kept); i++ {
+				if cmpKept(kept[i], heap[0]) < 0 {
+					heap[0] = kept[i]
+					siftDown(0)
+				}
+			}
+			slices.SortFunc(heap, cmpKept)
+			kept = heap
+		} else {
+			slices.SortStableFunc(kept, cmpKept)
+		}
 	}
 
 	emitStart := min(off, len(kept))

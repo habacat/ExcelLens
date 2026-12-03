@@ -148,6 +148,12 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 	if n == 0 {
 		return nil
 	}
+	if s.sink != nil && len(keys) == 0 && !st.Distinct && len(tests) == 0 && s.unionPassThrough != nil {
+		return s.unionPassThrough(ctx, off, n, func(row sqlResultRow) error {
+			out.Missing += len(row.Uncached)
+			return s.sink(row)
+		})
+	}
 	if st.Distinct {
 		s.operator("distinct")
 		s.hideCoordinates = true
@@ -193,16 +199,19 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 		skip, off = off, 0
 	}
 
-	var seenOne map[sqlTypedKey]struct{}
+	var seenOne sqlDistinctSet
 	var seenMulti map[string]struct{}
 	var distinctScratch []byte
 	var distinctBytes int64
-	if st.Distinct {
-		if len(cols) == 1 {
-			seenOne = make(map[sqlTypedKey]struct{})
-		} else {
-			seenMulti = make(map[string]struct{})
+	if st.Distinct && len(cols) > 1 {
+		seenMulti = make(map[string]struct{})
+	}
+	chargeDistinct := func(delta int64) error {
+		distinctBytes += delta
+		if distinctBytes > formats.QuerySortMemoryBytes {
+			return errors.New("SQL DISTINCT exceeds memory limit; narrow the query")
 		}
+		return nil
 	}
 
 	probeKeys := make([]sqlSortValue, len(keys))
@@ -232,15 +241,13 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 				if isSQLite && ambiguousSQLitePlaceholder(c.raw) {
 					return errors.New("SQLite retained an ambiguous NULL/BLOB marker in SELECT DISTINCT")
 				}
-				tk := makeSQLTypedKeyPtr(c, ok, s.textAmounts)
-				if _, dup := seenOne[tk]; dup {
+				added, dErr := seenOne.addCell(c, ok, s.textAmounts, chargeDistinct)
+				if dErr != nil {
+					return dErr
+				}
+				if !added {
 					return nil
 				}
-				distinctBytes += int64(len(tk.text)) + 80
-				if distinctBytes > formats.QuerySortMemoryBytes {
-					return errors.New("SQL DISTINCT exceeds memory limit; narrow the query")
-				}
-				seenOne[tk] = struct{}{}
 			} else {
 				distinctScratch = distinctScratch[:0]
 				for _, col := range cols {

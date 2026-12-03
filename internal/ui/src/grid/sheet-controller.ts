@@ -34,6 +34,7 @@ import { errorMessage, icon } from '../core/display-format.ts';
 import { requireButton, requireEl, requireInput, requireSelect } from '../core/dom.ts';
 import type { AutoFilterDropdown } from './autofilter.ts';
 import { estimateConditionalBytes } from './conditional.ts';
+import { readGridClientSize } from './freeze.ts';
 import type { Geometry } from './geometry.ts';
 import { paintBackdrop } from './grid-backdrop.ts';
 import type { WorkbookIO } from './grid-workbook-io.ts';
@@ -675,13 +676,14 @@ export class SheetController {
       S.indexReady = true;
       this.updateAutoFilterButton();
       this.updateFreezeUI();
+      const gridSize = readGridClientSize(grid);
       S.maxRow = Math.min(
         sourceRowLimit(),
-        Math.max(S.usedMaxRow + 18, Math.ceil(grid.clientHeight / 25) + 4),
+        Math.max(S.usedMaxRow + 18, Math.ceil(gridSize.height / 25) + 4),
       );
       S.maxCol = Math.min(
         sourceColLimit(),
-        Math.max(S.usedMaxCol + 3, Math.ceil(grid.clientWidth / 132) + 2),
+        Math.max(S.usedMaxCol + 3, Math.ceil(gridSize.width / 132) + 2),
       );
       if (warm) {
         S.maxRow = Math.max(S.maxRow, warm.maxRow);
@@ -1343,9 +1345,10 @@ export class SheetController {
     const rows = S.filtered ? S.filterTotal + pinned.rows : S.usedMaxRow;
     const rh = rowHead();
     const fixedRight = rh + colTotal(S.usedMaxCol);
+    const gridSize = readGridClientSize(grid);
     paintBackdrop(backdrop, {
-      width: grid.clientWidth,
-      height: grid.clientHeight,
+      width: gridSize.width,
+      height: gridSize.height,
       rowHead: rh,
       header: hh,
       pinWidth: colTotal(pinned.cols),

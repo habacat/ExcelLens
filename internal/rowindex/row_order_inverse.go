@@ -2,7 +2,6 @@ package rowindex
 
 import (
 	"bufio"
-	"container/heap"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -29,25 +28,31 @@ func (b *RowOrderBuilder) appendInverse(ctx context.Context) error {
 	observed := crc32.NewIEEE()
 	input := bufio.NewReaderSize(io.TeeReader(io.NewSectionReader(b.file.file, orderHeaderBytes, int64(b.count)*4), observed), 64<<10)
 	var runs []*QueryFile
+	chunk := make([]uint64, min(b.resident, b.count))
+	var rawBuf [4096]byte
 	for offset := 0; offset < b.count; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		chunk := make([]uint64, min(b.resident, b.count-offset))
-		for i := range chunk {
-			var raw [4]byte
-			if _, err := io.ReadFull(input, raw[:]); err != nil {
+		cur := chunk[:min(b.resident, b.count-offset)]
+		for i := 0; i < len(cur); {
+			take := min(len(cur)-i, len(rawBuf)/4)
+			buf := rawBuf[:take*4]
+			if _, err := io.ReadFull(input, buf); err != nil {
 				return err
 			}
-			source := binary.LittleEndian.Uint32(raw[:])
-			if uint64(source) >= uint64(b.sourceRows) {
-				return errors.New("行序源位置校验失败")
+			for j := 0; j < take; j++ {
+				source := binary.LittleEndian.Uint32(buf[j*4:])
+				if uint64(source) >= uint64(b.sourceRows) {
+					return errors.New("行序源位置校验失败")
+				}
+				cur[i+j] = uint64(source)<<32 | uint64(uint32(offset+i+j))
 			}
-			chunk[i] = uint64(source)<<32 | uint64(uint32(offset+i))
+			i += take
 		}
-		slices.Sort(chunk)
-		run, err := b.writePairRun(ctx, len(chunk), func(emit func(uint64) error) error {
-			for _, pair := range chunk {
+		slices.Sort(cur)
+		run, err := b.writePairRun(ctx, len(cur), func(emit func(uint64) error) error {
+			for _, pair := range cur {
 				if err := emit(pair); err != nil {
 					return err
 				}
@@ -58,7 +63,7 @@ func (b *RowOrderBuilder) appendInverse(ctx context.Context) error {
 			return err
 		}
 		runs, allFiles = append(runs, run), append(allFiles, run)
-		offset += len(chunk)
+		offset += len(cur)
 	}
 	if observed.Sum32() != b.crc.Sum32() {
 		return errors.New("行序原始内容校验失败")
@@ -88,20 +93,28 @@ func (b *RowOrderBuilder) appendInverse(ctx context.Context) error {
 	}
 	previous := -1
 	count := 0
+	var outBuf [4096]byte
+	outLen := 0
 	err := mergePairRuns(ctx, runs, func(pair uint64) error {
 		source := int(pair >> 32)
 		if source <= previous || int(uint32(pair)) >= b.count {
 			return errors.New("行序包含重复或无效源位置")
 		}
 		previous = source
-		var raw [8]byte
-		binary.LittleEndian.PutUint64(raw[:], pair)
-		if _, err := b.out.Write(raw[:]); err != nil {
-			return err
+		binary.LittleEndian.PutUint64(outBuf[outLen:], pair)
+		outLen += 8
+		if outLen == len(outBuf) {
+			if _, err := b.out.Write(outBuf[:]); err != nil {
+				return err
+			}
+			outLen = 0
 		}
 		count++
 		return nil
 	})
+	if err == nil && outLen > 0 {
+		_, err = b.out.Write(outBuf[:outLen])
+	}
 	if err == nil && count != b.count {
 		err = errors.New("行序反向索引数量不符")
 	}
@@ -124,19 +137,32 @@ func (b *RowOrderBuilder) writePairRun(ctx context.Context, count int, write fun
 	checksum := crc32.NewIEEE()
 	out := bufio.NewWriterSize(io.MultiWriter(f, checksum), 64<<10)
 	written := 0
+	var outBuf [4096]byte
+	outLen := 0
 	err = write(func(pair uint64) error {
-		if written%4096 == 0 && ctx.Err() != nil {
+		if written&4095 == 0 && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var raw [8]byte
-		binary.LittleEndian.PutUint64(raw[:], pair)
-		if _, err := out.Write(raw[:]); err != nil {
-			return err
+		binary.LittleEndian.PutUint64(outBuf[outLen:], pair)
+		outLen += 8
+		if outLen == len(outBuf) {
+			if _, err := out.Write(outBuf[:]); err != nil {
+				return err
+			}
+			outLen = 0
 		}
 		written++
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	if outLen > 0 {
+		if _, err = out.Write(outBuf[:outLen]); err != nil {
+			return nil, err
+		}
+	}
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	if written != count {
@@ -166,6 +192,9 @@ type pairReader struct {
 	remaining int
 	previous  uint64
 	started   bool
+	buf       [4096]byte
+	bufPos    int
+	bufEnd    int
 }
 
 func openPairRun(run *QueryFile) (*pairReader, error) {
@@ -198,11 +227,17 @@ func (r *pairReader) next() (uint64, bool, error) {
 		}
 		return 0, false, nil
 	}
-	var raw [8]byte
-	if _, err := io.ReadFull(r.input, raw[:]); err != nil {
-		return 0, false, err
+	if r.bufPos >= r.bufEnd {
+		take := min(r.remaining, len(r.buf)/8)
+		n := take * 8
+		if _, err := io.ReadFull(r.input, r.buf[:n]); err != nil {
+			return 0, false, err
+		}
+		r.bufPos = 0
+		r.bufEnd = n
 	}
-	value := binary.LittleEndian.Uint64(raw[:])
+	value := binary.LittleEndian.Uint64(r.buf[r.bufPos:])
+	r.bufPos += 8
 	if r.started && value < r.previous {
 		return 0, false, errors.New("行序排序段次序无效")
 	}
@@ -215,17 +250,24 @@ type pairCursor struct {
 	value uint64
 	run   int
 }
-type pairHeap []pairCursor
 
-func (h pairHeap) Len() int           { return len(h) }
-func (h pairHeap) Less(i, j int) bool { return h[i].value < h[j].value }
-func (h pairHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *pairHeap) Push(v any)        { *h = append(*h, v.(pairCursor)) }
-func (h *pairHeap) Pop() any {
-	n := len(*h) - 1
-	v := (*h)[n]
-	*h = (*h)[:n]
-	return v
+func siftDownPairHeap(h []pairCursor, i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			return
+		}
+		smallest := left
+		if right := left + 1; right < n && h[right].value < h[left].value {
+			smallest = right
+		}
+		if h[smallest].value >= h[i].value {
+			return
+		}
+		h[i], h[smallest] = h[smallest], h[i]
+		i = smallest
+	}
 }
 
 func mergePairRuns(ctx context.Context, runs []*QueryFile, emit func(uint64) error) error {
@@ -238,7 +280,7 @@ func mergePairRuns(ctx context.Context, runs []*QueryFile, emit func(uint64) err
 			_ = r.file.Close()
 		}
 	}()
-	var heads pairHeap
+	heads := make([]pairCursor, 0, len(runs))
 	for i, run := range runs {
 		r, err := openPairRun(run)
 		if err != nil {
@@ -253,11 +295,17 @@ func mergePairRuns(ctx context.Context, runs []*QueryFile, emit func(uint64) err
 			heads = append(heads, pairCursor{value: value, run: i})
 		}
 	}
-	heap.Init(&heads)
-	for heads.Len() > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
+	for i := len(heads)/2 - 1; i >= 0; i-- {
+		siftDownPairHeap(heads, i)
+	}
+	processed := 0
+	for len(heads) > 0 {
+		if processed&4095 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
+		processed++
 		first := heads[0]
 		if err := emit(first.value); err != nil {
 			return err
@@ -268,10 +316,17 @@ func mergePairRuns(ctx context.Context, runs []*QueryFile, emit func(uint64) err
 		}
 		if ok {
 			heads[0].value = value
-			heap.Fix(&heads, 0)
+			siftDownPairHeap(heads, 0)
 		} else {
-			heap.Pop(&heads)
+			last := len(heads) - 1
+			if last == 0 {
+				heads = heads[:0]
+			} else {
+				heads[0] = heads[last]
+				heads = heads[:last]
+				siftDownPairHeap(heads, 0)
+			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }

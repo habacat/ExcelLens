@@ -143,8 +143,9 @@ export class SourceTasks {
       record.id = start.jobId;
       if (!current()) throw makeAbortError();
       for (;;) {
+        const pollStarted = performance.now();
         const status = await this.api(
-          `${this.endpoint}/status?id=${encodeURIComponent(record.id)}`,
+          `${this.endpoint}/status?id=${encodeURIComponent(record.id)}&wait=1`,
           undefined,
           decodeSourceTaskProgress,
         );
@@ -162,8 +163,10 @@ export class SourceTasks {
         if (status.status === 'error' || status.status === 'cancelled') {
           throw new Error(status.error || localize('ui.sourceTasks.sourcePreparationNotCompleted'));
         }
-        await this.sleep(250);
-        if (!current()) throw makeAbortError();
+        if (performance.now() - pollStarted < 50) {
+          await this.sleep(250);
+          if (!current()) throw makeAbortError();
+        }
       }
       const result = await this.api(
         `${this.endpoint}/result?id=${encodeURIComponent(record.id)}`,

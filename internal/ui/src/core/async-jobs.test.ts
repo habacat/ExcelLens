@@ -179,3 +179,53 @@ test('unknown states and mismatched response IDs stop unbounded polling and clea
     assert.equal(h.busy.at(-1), false);
   }
 });
+
+test('server-wait endpoints poll immediately with wait=1 and guard fast replies with fallback sleep', async () => {
+  const sleepCalls: number[] = [];
+  const statusUrls: string[] = [];
+  let statusTick = 0;
+  const jobs = new AsyncJobs<
+    Record<string, unknown>,
+    AsyncJobStatusEnvelope<Record<string, unknown>>
+  >({
+    endpoint: '/api/recipes/run',
+    decodeStatus: (value) => ({
+      ...decodeAsyncJobProgress(value),
+      ...decoder('TestJob', object({}, { id: text, result: dictionary(unknownValue) }))(value),
+    }),
+    resultFromStatus: (status) => {
+      assert.ok(status.result);
+      return status.result;
+    },
+    identity: () => 'book-1',
+    sleep: (ms) => {
+      sleepCalls.push(ms);
+      return Promise.resolve();
+    },
+    api: <T = unknown>(url: string): Promise<T> => {
+      if (url.endsWith('/start')) {
+        const started: unknown = { jobId: 'job42' };
+        return Promise.resolve(started as T);
+      }
+      statusUrls.push(url);
+      statusTick++;
+      const payload: unknown =
+        statusTick === 1
+          ? { status: 'running', id: 'job42' }
+          : { status: 'done', id: 'job42', result: { ok: true } };
+      return Promise.resolve(payload as T);
+    },
+  });
+
+  const done = await jobs.execute({ steps: [] });
+  assert.equal(done.job, 'job42');
+  assert.deepEqual(statusUrls, [
+    '/api/recipes/run/status?id=job42&wait=1',
+    '/api/recipes/run/status?id=job42&wait=1',
+  ]);
+  assert.deepEqual(
+    sleepCalls,
+    [240],
+    'skips pre-poll-0 sleep on server-wait endpoints, then guards instant non-terminal replies',
+  );
+});

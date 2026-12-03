@@ -456,8 +456,99 @@ func TestCompiledFormatConcurrentReadsRaceFree(t *testing.T) {
 				_ = tbl.NumericFormatCanEmitLetters(style)
 				_ = tbl.NumericFormatCanMatchASCII(style, "audit-tail-end")
 				_ = tbl.NumericFormatCanMatchAnyASCII("audit-tail-end")
+				_ = tbl.NumericFormatCanMatchNonASCII()
 			}
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestNumericFormatCanMatchNonASCII(t *testing.T) {
+	var nilTbl *Table
+	if nilTbl.NumericFormatCanMatchNonASCII() {
+		t.Fatal("nil Table must return false")
+	}
+	emptyTbl := &Table{}
+	if emptyTbl.NumericFormatCanMatchNonASCII() {
+		t.Fatal("empty Table must return false")
+	}
+
+	// Standard built-in ASCII formats + custom ASCII currency/date/scientific.
+	asciiSX := StyleSheetXML{}
+	asciiSX.NumFmts.Items = []NumFmtXML{
+		{ID: 164, Code: `#,##0.00;[Red](#,##0.00);"-"`},
+		{ID: 165, Code: `0.00 "USD"`},
+		{ID: 166, Code: `dddd, mmmm d, yyyy h:mm AM/PM`},
+		{ID: 167, Code: `0.00E+00`},
+	}
+	asciiSX.CellXfs = []XFXML{
+		{NumFmtID: 0}, {NumFmtID: 1}, {NumFmtID: 2}, {NumFmtID: 4},
+		{NumFmtID: 10}, {NumFmtID: 11}, {NumFmtID: 14}, {NumFmtID: 15},
+		{NumFmtID: 18}, {NumFmtID: 22}, {NumFmtID: 44}, {NumFmtID: 48},
+		{NumFmtID: 164}, {NumFmtID: 165}, {NumFmtID: 166}, {NumFmtID: 167},
+	}
+	asciiTbl := BuildTable(asciiSX, nil)
+	if asciiTbl.NumericFormatCanMatchNonASCII() {
+		t.Fatal("ASCII-only stylesheet falsely reported NumericFormatCanMatchNonASCII=true")
+	}
+	manualASCII := &Table{Styles: asciiTbl.Styles, NumFmts: asciiTbl.NumFmts}
+	if manualASCII.NumericFormatCanMatchNonASCII() {
+		t.Fatal("manual ASCII-only Table falsely reported NumericFormatCanMatchNonASCII=true")
+	}
+
+	// Each non-ASCII case (compiled + manual uncompiled) must return true.
+	nonASCIICases := []struct {
+		name    string
+		numFmts []NumFmtXML
+		xfs     []XFXML
+	}{
+		{
+			name:    "custom CJK suffix",
+			numFmts: []NumFmtXML{{ID: 164, Code: `0"审计"`}},
+			xfs:     []XFXML{{NumFmtID: 0}, {NumFmtID: 164}},
+		},
+		{
+			name:    "custom RMB currency",
+			numFmts: []NumFmtXML{{ID: 164, Code: `[$¥-804]#,##0.00`}},
+			xfs:     []XFXML{{NumFmtID: 0}, {NumFmtID: 164}},
+		},
+		{
+			name:    "custom CJK date",
+			numFmts: []NumFmtXML{{ID: 164, Code: `yyyy"年"mm"月"dd"日"`}},
+			xfs:     []XFXML{{NumFmtID: 0}, {NumFmtID: 164}},
+		},
+		{
+			name:    "custom CJK literal",
+			numFmts: []NumFmtXML{{ID: 164, Code: `"合格"`}},
+			xfs:     []XFXML{{NumFmtID: 0}, {NumFmtID: 164}},
+		},
+		{
+			name: "builtin CJK date 27",
+			xfs:  []XFXML{{NumFmtID: 0}, {NumFmtID: 27}},
+		},
+		{
+			name: "builtin CJK date 55",
+			xfs:  []XFXML{{NumFmtID: 0}, {NumFmtID: 55}},
+		},
+	}
+	for _, tc := range nonASCIICases {
+		t.Run(tc.name, func(t *testing.T) {
+			sx := StyleSheetXML{CellXfs: tc.xfs}
+			sx.NumFmts.Items = tc.numFmts
+			compiled := BuildTable(sx, nil)
+			if !compiled.NumericFormatCanMatchNonASCII() {
+				t.Fatalf("BuildTable: NumericFormatCanMatchNonASCII = false, want true")
+			}
+			manual := &Table{
+				Styles:  make([]StyleInfo, len(tc.xfs)),
+				NumFmts: compiled.NumFmts,
+			}
+			for i, xf := range tc.xfs {
+				manual.Styles[i] = StyleInfo{NumFmtID: xf.NumFmtID}
+			}
+			if !manual.NumericFormatCanMatchNonASCII() {
+				t.Fatalf("manual Table: NumericFormatCanMatchNonASCII = false, want true")
+			}
+		})
+	}
 }

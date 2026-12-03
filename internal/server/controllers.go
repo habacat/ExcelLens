@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"excellens/internal/formats"
+	"excellens/internal/localstore"
 	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
@@ -21,10 +22,16 @@ type archiveController struct {
 // sourcePinController lives on the root App; child sessions share pins and
 // cross-session byte budgets through a.rootApp().
 type sourcePinController struct {
-	sourcePins        *taskmanager.PinSet[*workbook.Workbook]
-	sourceUploads     *taskmanager.PinSet[string]
-	compositionBudget *taskmanager.ByteBudget
-	relationBudget    *taskmanager.ByteBudget
+	sourcePins          *taskmanager.PinSet[*workbook.Workbook]
+	sourceUploads       *taskmanager.PinSet[string]
+	compositionBudget   *taskmanager.ByteBudget
+	relationBudget      *taskmanager.ByteBudget
+	sqlBudgetMu         sync.Mutex
+	sqlDownloadBudget   *taskmanager.ByteBudget
+	sqlCaptureBudget    *taskmanager.ByteBudget
+	sqlXLSXFileLimit    int64
+	sqlCaptureFileLimit int64
+	sqlSpaceCheck       func(string, uint64) error
 }
 
 func newSourcePinController() sourcePinController {
@@ -33,7 +40,93 @@ func newSourcePinController() sourcePinController {
 		sourceUploads:     taskmanager.NewPinSet[string](),
 		compositionBudget: taskmanager.NewByteBudget(formats.CompositionRetainedBytes),
 		relationBudget:    taskmanager.NewByteBudget(formats.RelationRetainedBytes),
+		sqlDownloadBudget: taskmanager.NewByteBudget(formats.SQLDownloadStageBytes),
+		sqlCaptureBudget:  taskmanager.NewByteBudget(formats.SQLCaptureStageBytes),
 	}
+}
+
+func (a *App) sqlDownloadStageBudget() *taskmanager.ByteBudget {
+	if a == nil {
+		return nil
+	}
+	root := a.rootApp()
+	root.sqlBudgetMu.Lock()
+	defer root.sqlBudgetMu.Unlock()
+	if root.sqlDownloadBudget == nil {
+		root.sqlDownloadBudget = taskmanager.NewByteBudget(formats.SQLDownloadStageBytes)
+	}
+	return root.sqlDownloadBudget
+}
+
+func (a *App) evictCompletedSQLDownload() bool {
+	if a == nil {
+		return false
+	}
+	if a.sqlDownloads.evictCompleted() {
+		return true
+	}
+	root := a.rootApp()
+	if root != a && root.sqlDownloads.evictCompleted() {
+		return true
+	}
+	for _, child := range root.sessionApps() {
+		if child != a && child.sqlDownloads.evictCompleted() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) sqlCaptureStageBudget() *taskmanager.ByteBudget {
+	if a == nil {
+		return nil
+	}
+	root := a.rootApp()
+	root.sqlBudgetMu.Lock()
+	defer root.sqlBudgetMu.Unlock()
+	if root.sqlCaptureBudget == nil {
+		root.sqlCaptureBudget = taskmanager.NewByteBudget(formats.SQLCaptureStageBytes)
+	}
+	return root.sqlCaptureBudget
+}
+
+func (a *App) sqlXLSXFileLimitBytes() int64 {
+	if a != nil {
+		root := a.rootApp()
+		root.sqlBudgetMu.Lock()
+		limit := root.sqlXLSXFileLimit
+		root.sqlBudgetMu.Unlock()
+		if limit > 0 {
+			return limit
+		}
+	}
+	return formats.SQLXLSXStageFileBytes
+}
+
+func (a *App) sqlCaptureFileLimitBytes() int64 {
+	if a != nil {
+		root := a.rootApp()
+		root.sqlBudgetMu.Lock()
+		limit := root.sqlCaptureFileLimit
+		root.sqlBudgetMu.Unlock()
+		if limit > 0 {
+			return limit
+		}
+	}
+	return formats.DatabaseQueryCaptureBytes
+}
+
+func (a *App) sqlStageSpaceCheck() func(string, uint64) error {
+	if a != nil {
+		root := a.rootApp()
+		root.sqlBudgetMu.Lock()
+		fn := root.sqlSpaceCheck
+		root.sqlBudgetMu.Unlock()
+		if fn != nil {
+			return fn
+		}
+	}
+	return localstore.CheckAvailableSpace
 }
 
 type reconcileController struct {

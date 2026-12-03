@@ -1,6 +1,9 @@
 package workbook
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Query-only column store: immutable, short-lived, bounded RAM cache keyed by
 // the *validated* sheet index. It never writes transformed values back to XLSX.
@@ -311,29 +314,52 @@ func writeColumnCacheBytes(cache *cachedColumn, row int, raw []byte, kind byte) 
 // contiguous row range during a parallel filter scan. High-cardinality columns
 // (> 4096 distinct keys) abort locally without allocating flat string slices.
 type chunkColumnDict struct {
-	start      int
-	codes      []uint32
-	kind       []byte
-	dictionary []string
-	lookup     map[string]uint32
-	raw        map[int]string
-	rawBytes   int64
-	dictBytes  int64
-	aborted    bool
+	start       int
+	codes       []uint32
+	kind        []byte
+	dictionary  []string
+	lookup      map[string]uint32
+	raw         map[int]string
+	rawBytes    int64
+	dictBytes   int64
+	aborted     bool
+	local       bool
+	sharedAbort *atomic.Bool
 	// Optional worker-local fast tables (cleared before publishing).
 	sstCache  []uint32             // sstID -> localCode+1 for O(1) SST caching
 	textRules []compiledFilterRule // rules targeting this column (text-mode eval)
 	codePass  []uint8              // per-local-code combined pass (1) / fail (0) for text cells
-	fastCache [64]uint32           // direct-mapped hash(raw) -> localCode (0 = empty slot)
+	fastCache [256]uint32          // direct-mapped hash(raw) -> localCode (0 = empty slot)
 }
 
 func newChunkColumnDict(start, end int, textRules []compiledFilterRule, target *cachedColumn) *chunkColumnDict {
+	return newChunkColumnDictWithAbort(start, end, textRules, target, nil)
+}
+
+func newChunkColumnDictWithAbort(start, end int, textRules []compiledFilterRule, target *cachedColumn, sharedAbort *atomic.Bool) *chunkColumnDict {
+	if sharedAbort != nil && sharedAbort.Load() {
+		return nil
+	}
+	var codes []uint32
+	var kind []byte
+	local := false
+	if target != nil {
+		codes = target.codes[start:end:end]
+		kind = target.kind[start:end:end]
+	} else {
+		n := end - start
+		codes = make([]uint32, n)
+		kind = make([]byte, n)
+		local = true
+	}
 	d := &chunkColumnDict{
-		start:      start,
-		codes:      target.codes[start:end:end],
-		kind:       target.kind[start:end:end],
-		dictionary: []string{""},
-		lookup:     map[string]uint32{"": 0},
+		start:       start,
+		codes:       codes,
+		kind:        kind,
+		dictionary:  []string{""},
+		lookup:      map[string]uint32{"": 0},
+		local:       local,
+		sharedAbort: sharedAbort,
 	}
 	if len(textRules) > 0 {
 		d.textRules = textRules
@@ -361,6 +387,9 @@ func (d *chunkColumnDict) finishWorkerScratch() {
 
 func (d *chunkColumnDict) abort() {
 	d.aborted = true
+	if d.sharedAbort != nil {
+		d.sharedAbort.Store(true)
+	}
 	d.codes = nil
 	d.kind = nil
 	d.dictionary = nil
@@ -369,7 +398,7 @@ func (d *chunkColumnDict) abort() {
 	d.sstCache = nil
 	d.textRules = nil
 	d.codePass = nil
-	d.fastCache = [64]uint32{}
+	d.fastCache = [256]uint32{}
 }
 
 func (d *chunkColumnDict) evalTextRulesBytes(raw []byte) uint8 {
@@ -401,7 +430,7 @@ func (d *chunkColumnDict) writeRawBytes(pos int, raw []byte, kind byte) {
 		d.kind[rel] = kind
 		return
 	}
-	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 63
+	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 255
 	code := d.fastCache[h]
 	if code == 0 || int(code) >= len(d.dictionary) || len(d.dictionary[code]) != len(raw) || d.dictionary[code] != string(raw) {
 		var ok bool
@@ -445,7 +474,7 @@ func (d *chunkColumnDict) writeTextBytesAndMatch(pos int, raw []byte, exists boo
 		}
 		return false, false
 	}
-	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 63
+	h := (uint32(raw[0])*31 + uint32(raw[len(raw)>>1])*17 + uint32(raw[len(raw)-1])*13 + uint32(len(raw))*7) & 255
 	code := d.fastCache[h]
 	if code != 0 && int(code) < len(d.dictionary) && d.dictionary[code] == string(raw) {
 		rel := pos - d.start
@@ -572,6 +601,9 @@ func (d *chunkColumnDict) writeCell(pos int, cell CellData, exists bool) {
 }
 
 func mergeChunkColumnDicts(out *cachedColumn, chunks []*chunkColumnDict) *cachedColumn {
+	if out == nil {
+		return nil
+	}
 	for _, ch := range chunks {
 		if ch == nil || ch.aborted {
 			return nil
@@ -604,7 +636,17 @@ func mergeChunkColumnDicts(out *cachedColumn, chunks []*chunkColumnDict) *cached
 				identity = false
 			}
 		}
-		if !identity {
+		if ch.local {
+			copy(out.kind[ch.start:ch.start+len(ch.kind)], ch.kind)
+			if identity {
+				copy(out.codes[ch.start:ch.start+len(ch.codes)], ch.codes)
+			} else {
+				dst := out.codes[ch.start : ch.start+len(ch.codes)]
+				for i, code := range ch.codes {
+					dst[i] = remap[code]
+				}
+			}
+		} else if !identity {
 			for i, code := range ch.codes {
 				ch.codes[i] = remap[code]
 			}

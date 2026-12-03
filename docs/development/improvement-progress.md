@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+### 1.25.4 R14–R18 处置、全栈根因优化、职责拆分与发布前对抗审计
+
+本版接续 v1.25.3 审阅结论，完成 R14–R18 全部根因处置、前后端超长单文件职责拆分、文本上传并发指纹与分块并行 CSV 索引、零 `CellData` 密集外部行聚合、XLSX 非 ASCII 快速拒绝与 SWAR 扫描等全栈优化，以及发布前五路零信任对抗审计修复。标准七步、Windows 全仓竞态八步、14 项静态分析零诊断、714 项前端单测、9 项 R17 单测、PostgreSQL/MariaDB/MySQL 实连、真实 Chromium QA 套件及 31 对 HTTP + 5 对 Chromium 配对实测均已通过，进入标签双包正式构建与公开交付。[版本说明与实测](../releases/1.25.4.md)
+
 ### 1.25.3 固化结果完整性、工作簿速度与正式发行
 
 v1.25.2 候选标签通过全仓和双平台 CI，但正式发行基准漏记首次请求已经就绪的索引响应，因此未分发安装包。1.25.3 修复计时并核对实际行数，保留 SQL 分页、工作区摘要、可恢复导出与原生下载。版本说明附同机配对原始样本、独立 SQL 差分、实连与浏览器验证。标签 d075f64 已正式发布。Windows 包、源码包、空缓存离线复建、双平台 CI 和四件公开附件均核验通过。[GitHub 发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.25.3) · [交付核验收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.3/github-release.json) [版本验证](../releases/1.25.3.md)

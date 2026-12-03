@@ -2,6 +2,7 @@ package editfile
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -12,7 +13,13 @@ import (
 	"excellens/internal/editdoc"
 	"excellens/internal/opc"
 	"excellens/internal/workbook"
+	"excellens/internal/zipread"
 )
+
+type bufferedCopy struct {
+	*bufio.Writer
+	copy *boundedCopy
+}
 
 // MaterializeStructure runs while the document lease is held. A confirmed
 // revision never shares a filename with a later branch of its undo history.
@@ -66,7 +73,11 @@ func materializeRevision(ctx context.Context, dir string, doc *editdoc.Document,
 		return "", err
 	}
 	write := &boundedCopy{ctx: ctx, file: out}
-	receipt, err := rewrite(write, src)
+	bufOut := &bufferedCopy{Writer: bufio.NewWriterSize(write, 256<<10), copy: write}
+	receipt, err := rewrite(bufOut, src)
+	if err == nil {
+		err = bufOut.Flush()
+	}
 	if err == nil && len(receipt.Changed) == 0 {
 		err = editdoc.ErrNoChange
 	}
@@ -74,6 +85,7 @@ func materializeRevision(ctx context.Context, dir string, doc *editdoc.Document,
 		var archive *zip.Reader
 		archive, err = zip.NewReader(out, write.bytes)
 		if err == nil {
+			zipread.UseDeflate(archive)
 			err = receipt.Verify(ctx, archive)
 		}
 	}
@@ -100,7 +112,12 @@ func materializeOverlay(ctx context.Context, path string, doc *editdoc.Document,
 	if err != nil {
 		return err
 	}
-	verify, err := layout.Write(ctx, &boundedCopy{ctx: ctx, file: out}, src, doc.Base.Source.Stamp, values, doc.RuleChanges(), templates, TextOptions{}, &Artifact{})
+	write := &boundedCopy{ctx: ctx, file: out}
+	bufOut := bufio.NewWriterSize(write, 256<<10)
+	verify, err := layout.Write(ctx, bufOut, src, doc.Base.Source.Stamp, values, doc.RuleChanges(), templates, TextOptions{}, &Artifact{})
+	if err == nil {
+		err = bufOut.Flush()
+	}
 	if err == nil {
 		err = verify(out)
 	}

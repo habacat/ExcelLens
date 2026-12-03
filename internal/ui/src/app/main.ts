@@ -2260,7 +2260,11 @@ function bootstrap(): void {
     ...S.renderMetrics,
     virtualScrollScale: virtualScroll.scale,
     currentRows: S.renderedRows.size,
-    visibleNodes: requireEl('rowsLayer').querySelectorAll('.grid-cell').length,
+    visibleNodes: (() => {
+      let count = 0;
+      for (const row of S.renderedRows.values()) count += row._xlCells?.size ?? 0;
+      return count;
+    })(),
     bufferedTiles: tiles.size,
     bufferedApproxBytes: tiles.bytes,
     cachedSheetViews: S.sheetViews.size,

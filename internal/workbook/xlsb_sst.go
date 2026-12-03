@@ -37,8 +37,11 @@ type xlsbSSTSlot struct {
 type xlsbSST struct {
 	// Contiguous in-memory text arena + offset table for SSTs <= 64 MiB.
 	// Lookups perform an O(1) slice index with zero syscalls and zero allocations.
-	arena string
-	offs  []uint64
+	arena     string
+	offs      []uint64
+	lastValid bool
+	lastID    uint32
+	lastVal   xlsbString
 
 	// Mmap backing for SSTs > 64 MiB, deterministically unmapped on close().
 	mmap []byte
@@ -251,6 +254,9 @@ func (s *xlsbSST) get(id uint32) (xlsbString, error) {
 		return xlsbString{}, errors.New("XLSB 共享字符串索引越界")
 	}
 	if s.offs != nil {
+		if s.lastValid && s.lastID == id {
+			return s.lastVal, nil
+		}
 		pos := s.offs[id]
 		if pos < xlsbSSTHeaderBytes || pos > uint64(s.offsets)-8 {
 			return xlsbString{}, errors.New("XLSB 共享字符串缓存偏移无效")
@@ -269,6 +275,9 @@ func (s *xlsbSST) get(id uint32) (xlsbString, error) {
 		if r != 0 {
 			value.rich = []byte(s.arena[rel+8+int(n) : rel+8+int(total)])
 		}
+		s.lastID = id
+		s.lastVal = value
+		s.lastValid = true
 		return value, nil
 	}
 	slot := &s.recent[id%uint32(len(s.recent))]
@@ -451,7 +460,34 @@ func (w *Workbook) buildXLSBSST(part *zip.File, target string, cancel <-chan str
 			f.u32()
 			expected = uint64(f.u32())
 			if !spilled && expected > 0 {
-				offs = make([]uint64, 0, min(expected, 65536))
+				maxOffs := min(expected, uint64(xlsbSSTInMemoryLimit/16))
+				if part.UncompressedSize64 > 0 {
+					maxOffs = min(maxOffs, max(uint64(64), part.UncompressedSize64/5))
+				}
+				if part.CompressedSize64 > 0 && part.CompressedSize64 <= uint64(xlsbSSTInMemoryLimit)/16 {
+					maxOffs = min(maxOffs, max(uint64(64), part.CompressedSize64*4+4096))
+				}
+				offs = make([]uint64, 0, maxOffs)
+				var estArena uint64
+				if part.UncompressedSize64 > 0 {
+					estArena = part.UncompressedSize64 / 2
+				} else {
+					estArena = expected*24 + 4096
+				}
+				if capByExpected := expected*64 + 4096; estArena > capByExpected {
+					estArena = capByExpected
+				}
+				if part.CompressedSize64 > 0 && part.CompressedSize64 <= uint64(xlsbSSTInMemoryLimit)/16 {
+					if capByCompressed := part.CompressedSize64*16 + 65536; estArena > capByCompressed {
+						estArena = capByCompressed
+					}
+				}
+				if estArena > uint64(xlsbSSTInMemoryLimit) {
+					estArena = uint64(xlsbSSTInMemoryLimit)
+				}
+				if estArena > 0 {
+					arena.Grow(int(estArena))
+				}
 			}
 		case brtEndSst:
 			ended = true

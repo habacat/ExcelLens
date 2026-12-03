@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, readIndexHtml } from '../test-helpers/dom-mock.ts';
+import type { HttpError } from '../contracts/common.ts';
+import {
+  clearTokenizeCache,
+  parseTableAliases,
+  quoteIdentifier,
+  renderHighlightedSQL,
+  tokenizeSQL,
+  unquoteIdentifier,
+} from './sql-highlight.ts';
 import {
   cursorLineColumn,
   extractActiveStatement,
@@ -8,14 +17,9 @@ import {
   indentLines,
   isSelectStatement,
   parseSQLErrorByteOffset,
-  parseTableAliases,
-  quoteIdentifier,
-  renderHighlightedSQL,
   toggleCommentLines,
-  tokenizeSQL,
-  unquoteIdentifier,
   utf8ByteOffsetToCharIndex,
-} from './sql-highlight.ts';
+} from './sql-format.ts';
 import {
   AUTOCOMPLETE_FUNCTIONS,
   AUTOCOMPLETE_KEYWORDS,
@@ -1000,6 +1004,705 @@ test('SQLPanel handles live close label, syntax error gutter/caret jump, hidden-
     assert.equal(document.getElementById('sqlTabList')?.childElementCount, 0);
     assert.equal(document.getElementById('sqlLineNumbers')?.childElementCount, 0);
     assert.equal(document.getElementById('sqlObjectTree')?.childElementCount, 0);
+  } finally {
+    dom.restore();
+  }
+});
+
+// ── R14 direct Freeze, inline Messages Freeze action, bug fixes & perf ──────
+
+function liveTestConnection() {
+  return {
+    engine: 'postgres' as const,
+    protocol: 'tcp',
+    host: '127.0.0.1',
+    port: 5432,
+    database: 'db',
+    schema: 'public',
+    user: 'u',
+    password: 'p',
+    tls: 'disable',
+    ca: '',
+  };
+}
+
+function makeBudgetExceededError(): HttpError {
+  const err: HttpError = new Error('Preview result exceeded 4 MB memory budget; freeze query to capture.');
+  err.status = 422;
+  err.code = 'service.databaseQuery.previewMemoryBudgetExceeded';
+  return err;
+}
+
+test('R14: preview memory budget error surfaces inline .sql-msg-action and direct #sqlFreeze, capturing snapshot and switching back to results', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const requests: Record<string, unknown>[] = [];
+    const panel = new SQLPanel({
+      api: async <T = unknown>(_url: string, init?: { readonly body?: unknown }): Promise<T> => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: 'public.orders',
+            header: 1,
+            totalRows: 100000,
+            totalColumns: 2,
+            sheets: [{ name: 'public.orders' }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        if (body.output === 'release') {
+          const releaseResp: unknown = { columns: [], rows: [], more: false };
+          return releaseResp as T;
+        }
+        requests.push(body);
+        if (body.output !== 'capture' && !body.snapshot) {
+          throw makeBudgetExceededError();
+        }
+        const queryResp: unknown = {
+          command: 'SELECT',
+          columns: ['id'],
+          rows: [{ values: ['captured-row-1'] }],
+          snapshot: 'snap-1',
+          more: true,
+          plan: { reads: [], operators: ['database'], returned: 1 },
+        };
+        return queryResp as T;
+      },
+      source: () => null,
+      analyze: async () => undefined,
+      apply: async () => true,
+      locate: () => undefined,
+    });
+
+    // Flow A: click inline .sql-msg-action in Messages tab
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'orders' },
+      [{ schema: 'public', name: 'orders' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const freezeBtn = document.getElementById('sqlFreeze');
+    const exportBtn = document.getElementById('sqlExport');
+    const nextBtn = document.getElementById('sqlNext');
+    const resultsPanel = document.getElementById('sqlResultsPanel');
+    const messagesPanel = document.getElementById('sqlMessagesPanel');
+    assert.ok(freezeBtn instanceof HTMLButtonElement);
+    assert.ok(exportBtn instanceof HTMLButtonElement);
+    assert.ok(nextBtn instanceof HTMLButtonElement);
+    assert.ok(resultsPanel && messagesPanel);
+
+    assert.equal(freezeBtn.hidden, false);
+    assert.equal(freezeBtn.disabled, false);
+    assert.equal(messagesPanel.hidden, false);
+    assert.equal(resultsPanel.hidden, true);
+    assert.equal(requests.at(-1)?.keepPreview, true);
+    assert.equal(requests.at(-1)?.output, undefined);
+
+    const actionBtn = document.getElementById('sqlMessagesList')?.querySelector<HTMLButtonElement>('.sql-msg-action');
+    assert.ok(actionBtn, 'expected inline .sql-msg-action Freeze button in Messages');
+    assert.ok(actionBtn.textContent.trim().length > 0);
+    actionBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(requests.at(-1)?.output, 'capture');
+    assert.equal(requests.at(-1)?.keepPreview, undefined);
+    assert.equal(resultsPanel.hidden, false);
+    assert.equal(messagesPanel.hidden, true);
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /captured-row-1/);
+    assert.equal(exportBtn.disabled, false);
+    assert.equal(nextBtn.disabled, false);
+    assert.equal(freezeBtn.hidden, true);
+
+    panel.close();
+
+    // Flow B: direct click on toolbar #sqlFreeze after first preview fails with 4 MB budget error
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'orders' },
+      [{ schema: 'public', name: 'orders' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(freezeBtn.hidden, false);
+    assert.equal(freezeBtn.disabled, false);
+    assert.equal(messagesPanel.hidden, false);
+
+    freezeBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(requests.at(-1)?.output, 'capture');
+    assert.equal(requests.at(-1)?.keepPreview, undefined);
+    assert.equal(resultsPanel.hidden, false);
+    assert.equal(messagesPanel.hidden, true);
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /captured-row-1/);
+    assert.equal(exportBtn.disabled, false);
+    assert.equal(nextBtn.disabled, false);
+    assert.equal(freezeBtn.hidden, true);
+
+    panel.close();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('R14: editing after frozen query preserves dirty flag across failed preview and freezes edited SQL rather than stale lastRanSql', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const requests: Record<string, unknown>[] = [];
+    const panel = new SQLPanel({
+      api: async <T = unknown>(_url: string, init?: { readonly body?: unknown }): Promise<T> => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: 'public.orders',
+            header: 1,
+            totalRows: 100,
+            totalColumns: 2,
+            sheets: [{ name: 'public.orders' }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        if (body.output === 'release') {
+          const releaseResp: unknown = { columns: [], rows: [], more: false };
+          return releaseResp as T;
+        }
+        requests.push(body);
+        const sql = typeof body.sql === 'string' ? body.sql : '';
+        if (sql.includes('EDITED_BIG') && body.output !== 'capture') {
+          throw makeBudgetExceededError();
+        }
+        const queryResp: unknown = {
+          command: 'SELECT',
+          columns: ['id'],
+          rows: [{ values: [sql.includes('EDITED_BIG') ? 'edited-frozen' : 'initial-row'] }],
+          ...(body.output === 'capture' || body.snapshot ? { snapshot: sql.includes('EDITED_BIG') ? 'snap-edited' : 'snap-init' } : {}),
+          more: false,
+          plan: { reads: [], operators: ['database'], returned: 1 },
+        };
+        return queryResp as T;
+      },
+      source: () => null,
+      analyze: async () => undefined,
+      apply: async () => true,
+      locate: () => undefined,
+    });
+
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'orders' },
+      [{ schema: 'public', name: 'orders' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const freezeBtn = document.getElementById('sqlFreeze');
+    const runBtn = document.getElementById('sqlRun');
+    const stalePill = document.getElementById('sqlStalePill');
+    const editor = document.getElementById('sqlInput');
+    assert.ok(freezeBtn instanceof HTMLButtonElement);
+    assert.ok(runBtn instanceof HTMLButtonElement);
+    assert.ok(stalePill);
+    assert.ok(editor instanceof HTMLTextAreaElement);
+
+    // Freeze initial query
+    freezeBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(freezeBtn.hidden, true);
+    assert.equal(stalePill.hidden, true);
+
+    // Edit SQL -> marks dirty and un-hides #sqlFreeze
+    const editedSQL = 'SELECT id FROM sheet WHERE note = \'EDITED_BIG\'';
+    editor.value = editedSQL;
+    editor.dispatchEvent(new Event('input'));
+    assert.equal(stalePill.hidden, false);
+    assert.equal(freezeBtn.hidden, false);
+    assert.equal(freezeBtn.disabled, false);
+
+    // Second keystroke while already dirty does NOT rebuild tab-bar DOM
+    const tabNodeBefore = document.getElementById('sqlTabList')?.firstElementChild;
+    editor.value = `${editedSQL} `;
+    editor.dispatchEvent(new Event('input'));
+    assert.equal(document.getElementById('sqlTabList')?.firstElementChild, tabNodeBefore);
+
+    // Run preview on edited SQL -> fails with 4 MB budget error; dirty MUST remain true!
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stalePill.hidden, false, 'dirty flag must stay true after failed run');
+    assert.equal(freezeBtn.hidden, false, '#sqlFreeze must remain visible after failed preview on edited SQL');
+    assert.equal(freezeBtn.disabled, false);
+
+    // Clicking #sqlFreeze freezes the EDITED SQL (not stale lastRanSql)
+    freezeBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(requests.at(-1)?.output, 'capture');
+    assert.equal(requests.at(-1)?.keepPreview, undefined);
+    assert.equal(requests.at(-1)?.sql, editedSQL);
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /edited-frozen/);
+    assert.equal(stalePill.hidden, true);
+    assert.equal(freezeBtn.hidden, true);
+
+    panel.close();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('R14: live DESCRIBE sheet keeps #sqlFreeze visible and disabled', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const panel = new SQLPanel({
+      api: async <T = unknown>(_url: string, init?: { readonly body?: unknown }): Promise<T> => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: 'public.orders',
+            header: 1,
+            totalRows: 10,
+            totalColumns: 2,
+            sheets: [{ name: 'public.orders' }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        const sql = typeof body.sql === 'string' ? body.sql : '';
+        const queryResp: unknown = {
+          command: sql.toUpperCase().startsWith('DESCRIBE') ? 'DESCRIBE' : 'SELECT',
+          columns: ['column'],
+          rows: [{ values: ['id'] }],
+          more: false,
+          plan: { reads: [], operators: ['database'], returned: 1 },
+        };
+        return queryResp as T;
+      },
+      source: () => null,
+      analyze: async () => undefined,
+      apply: async () => true,
+      locate: () => undefined,
+    });
+
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'orders' },
+      [{ schema: 'public', name: 'orders' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const editor = document.getElementById('sqlInput');
+    const freezeBtn = document.getElementById('sqlFreeze');
+    const runBtn = document.getElementById('sqlRun');
+    assert.ok(editor instanceof HTMLTextAreaElement);
+    assert.ok(freezeBtn instanceof HTMLButtonElement);
+    assert.ok(runBtn instanceof HTMLButtonElement);
+
+    editor.value = 'DESCRIBE sheet';
+    editor.dispatchEvent(new Event('input'));
+    assert.equal(freezeBtn.hidden, false);
+    assert.equal(freezeBtn.disabled, true);
+
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(freezeBtn.hidden, false);
+    assert.equal(freezeBtn.disabled, true);
+
+    panel.close();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('tokenizeSQL memoization caches identical input and sql-format.ts preserves formatting/statement parity', () => {
+  const sql = 'SELECT id, SUM(amount) FROM sheet WHERE id > 10 GROUP BY id';
+  const first = tokenizeSQL(sql);
+  const second = tokenizeSQL(sql);
+  assert.equal(first, second, 'repeated tokenizeSQL on identical SQL must return cached token array');
+
+  const other = tokenizeSQL('DESCRIBE sheet');
+  assert.notEqual(other, first);
+  assert.equal(other[0]?.kind, 'keyword');
+  assert.equal(other[0].value, 'DESCRIBE');
+
+  const third = tokenizeSQL(sql);
+  assert.notEqual(third, first, '1-entry cache recomputes after eviction');
+  assert.deepEqual(third, first);
+
+  clearTokenizeCache();
+  const afterClear = tokenizeSQL(sql);
+  assert.notEqual(afterClear, third, 'clearTokenizeCache must evict memoized tokens');
+  assert.deepEqual(afterClear, third);
+
+  const hugeSql = `SELECT '${'a'.repeat(70000)}' FROM sheet`;
+  const hugeFirst = tokenizeSQL(hugeSql);
+  const hugeSecond = tokenizeSQL(hugeSql);
+  assert.notEqual(hugeFirst, hugeSecond, 'SQL > 65536 chars must not be memoized');
+
+  assert.equal(isSelectStatement(sql), true);
+  assert.equal(isSelectStatement('DESCRIBE sheet'), false);
+  assert.match(formatSQL(sql), /^SELECT id, SUM\(amount\)\nFROM sheet\nWHERE id > 10\nGROUP BY id$/);
+});
+
+test('SQLResultGrid coalesces column resize pointermove with rAF and cleans up on pointerup/pointercancel', () => {
+  const dom = installDom();
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  try {
+    let nextId = 1;
+    const pending = new Map<number, FrameRequestCallback>();
+    const cancelled: number[] = [];
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      const id = nextId++;
+      pending.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id: number): void => {
+      pending.delete(id);
+      cancelled.push(id);
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const grid = new SQLResultGrid({ host });
+    grid.render({
+      columns: ['id', 'name'],
+      showRowNumber: false,
+      sortableHeaders: false,
+      rows: [{ values: ['1', 'Alpha'] }],
+    });
+
+    const th = host.querySelector<HTMLElement>('th');
+    const resizer = host.querySelector<HTMLElement>('th .sql-col-resizer');
+    const col = host.querySelector<HTMLElement>('colgroup col');
+    assert.ok(th && resizer && col);
+    th.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: 0,
+      height: 0,
+      toJSON() {
+        return this;
+      },
+    });
+    const initialWidth = parseInt(col.style.width, 10);
+
+    resizer.dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { clientX: 100 }));
+    window.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 120 }));
+    window.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 145 }));
+    assert.equal(pending.size, 1, 'multiple pointermove events must coalesce into a single rAF');
+    assert.equal(parseInt(col.style.width, 10), initialWidth, 'DOM width must wait for rAF');
+
+    // Flush scheduled frame -> applies latest clientX (145 => +45px)
+    for (const [id, cb] of [...pending.entries()]) {
+      pending.delete(id);
+      cb(16);
+    }
+    assert.equal(parseInt(col.style.width, 10), initialWidth + 45);
+
+    // Another move followed immediately by pointercancel cancels pending rAF without applying
+    window.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 200 }));
+    assert.equal(pending.size, 1);
+    window.dispatchEvent(new Event('pointercancel'));
+    assert.equal(pending.size, 0);
+    assert.equal(cancelled.length, 1);
+    assert.equal(parseInt(col.style.width, 10), initialWidth + 45);
+
+    // Another drag with pointermove then immediate pointerup cancels rAF and commits final position
+    resizer.dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { clientX: 100 }));
+    window.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 130 }));
+    assert.equal(pending.size, 1);
+    window.dispatchEvent(new Event('pointerup'));
+    assert.equal(pending.size, 0);
+    assert.equal(parseInt(col.style.width, 10), initialWidth + 75);
+
+    // Window blur cancels an active drag without committing pending resize
+    resizer.dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { clientX: 100 }));
+    window.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 160 }));
+    assert.equal(pending.size, 1);
+    assert.equal(document.body.classList.contains('sql-is-resizing-col'), true);
+    window.dispatchEvent(new Event('blur'));
+    assert.equal(pending.size, 0);
+    assert.equal(document.body.classList.contains('sql-is-resizing-col'), false);
+    assert.equal(parseInt(col.style.width, 10), initialWidth + 75);
+
+    grid.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+    dom.restore();
+  }
+});
+
+test('stale .sql-msg-action cannot leak across live table sessions or closed tabs', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const requests: { readonly table: string; readonly sql: string; readonly output?: unknown }[] = [];
+    const panel = new SQLPanel({
+      api: async <T = unknown>(_url: string, init?: { readonly body?: unknown }): Promise<T> => {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        const tableObj = body.table as { readonly name?: string } | undefined;
+        const tableName = tableObj?.name ?? '';
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: `public.${tableName || 'table_a'}`,
+            header: 1,
+            totalRows: 1000,
+            totalColumns: 2,
+            sheets: [{ name: `public.${tableName || 'table_a'}` }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        if (body.output === 'release') {
+          const releaseResp: unknown = { columns: [], rows: [], more: false };
+          return releaseResp as T;
+        }
+        const sql = typeof body.sql === 'string' ? body.sql : '';
+        requests.push({ table: tableName, sql, output: body.output });
+        if (sql.includes('TRIGGER_BUDGET') && body.output !== 'capture') {
+          throw makeBudgetExceededError();
+        }
+        const queryResp: unknown = {
+          command: 'SELECT',
+          columns: ['id'],
+          rows: [{ values: [`${tableName}:${sql}`] }],
+          ...(body.output === 'capture' ? { snapshot: `snap-${tableName}` } : {}),
+          more: false,
+          plan: { reads: [], operators: ['database'], returned: 1 },
+        };
+        return queryResp as T;
+      },
+      source: () => null,
+      analyze: async () => undefined,
+      apply: async () => true,
+      locate: () => undefined,
+    });
+
+    const editor = document.getElementById('sqlInput');
+    const runBtn = document.getElementById('sqlRun');
+    const newTabBtn = document.getElementById('sqlNewTab');
+    assert.ok(editor instanceof HTMLTextAreaElement);
+    assert.ok(runBtn instanceof HTMLButtonElement);
+    assert.ok(newTabBtn instanceof HTMLButtonElement);
+
+    // (a) Table A produces a Freeze Query action -> close Table A & open Table B -> old action is neither rendered nor executable
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'table_a' },
+      [{ schema: 'public', name: 'table_a' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    editor.value = 'SELECT id FROM sheet WHERE tag = \'TRIGGER_BUDGET\'';
+    editor.dispatchEvent(new Event('input'));
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const staleSessionBtn = document.getElementById('sqlMessagesList')?.querySelector<HTMLButtonElement>('.sql-msg-action');
+    assert.ok(staleSessionBtn, 'expected Freeze Query action on Table A');
+
+    panel.close();
+    assert.equal(
+      document.getElementById('sqlMessagesList')?.querySelector('.sql-msg-action'),
+      null,
+      'close() must clear stale action buttons from Messages DOM',
+    );
+
+    panel.openLive(
+      liveTestConnection(),
+      { schema: 'public', name: 'table_b' },
+      [{ schema: 'public', name: 'table_b' }],
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      document.getElementById('sqlMessagesList')?.querySelector('.sql-msg-action'),
+      null,
+      'Table B session must not render Table A action button',
+    );
+    const reqCountBeforeStaleSessionClick = requests.length;
+    staleSessionBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      requests.length,
+      reqCountBeforeStaleSessionClick,
+      'retained Table A action button must not execute against Table B',
+    );
+
+    // (b) Tab 1 triggers budget action -> open Tab 2 -> close Tab 1 -> Tab 1 action vanishes and cannot overwrite Tab 2
+    editor.value = 'SELECT id FROM sheet WHERE tag = \'TRIGGER_BUDGET\'';
+    editor.dispatchEvent(new Event('input'));
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const staleTab1Btn = document.getElementById('sqlMessagesList')?.querySelector<HTMLButtonElement>('.sql-msg-action');
+    assert.ok(staleTab1Btn, 'expected Freeze Query action on Tab 1');
+
+    newTabBtn.click();
+    editor.value = 'SELECT id FROM sheet WHERE tab = 2';
+    editor.dispatchEvent(new Event('input'));
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /tab = 2/);
+
+    const firstTabClose = document.getElementById('sqlTabList')?.querySelector<HTMLButtonElement>('.sql-tab-close');
+    assert.ok(firstTabClose);
+    firstTabClose.click();
+    assert.equal(
+      document.getElementById('sqlMessagesList')?.querySelector('.sql-msg-action'),
+      null,
+      'closing Tab 1 must remove its action button from Messages',
+    );
+
+    const reqCountBeforeStaleTabClick = requests.length;
+    staleTab1Btn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      requests.length,
+      reqCountBeforeStaleTabClick,
+      'retained closed-Tab 1 action button must not run or overwrite Tab 2',
+    );
+    assert.match(document.getElementById('sqlResults')?.textContent ?? '', /tab = 2/);
+
+    panel.close();
+  } finally {
+    dom.restore();
+  }
+});
+
+test('failed or cancelled re-runs, page-turns, and edit-back restore #sqlNext, #sqlExport, #sqlAnalyze, and #sqlChart', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let failNextPage = false;
+    let holdNextPage = false;
+    const localSource = {
+      book: 'book-1',
+      sheet: 'Ledger',
+      columns: 4,
+      sheets: ['Ledger'],
+    };
+
+    const panel = new SQLPanel({
+      api: async <T = unknown>(
+        url: string,
+        init?: { readonly body?: unknown; readonly signal?: AbortSignal | null },
+      ): Promise<T> => {
+        if (url === '/api/sheet/sql/views') {
+          const viewsResp: unknown = { views: [] };
+          return viewsResp as T;
+        }
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: 'Ledger',
+            header: 1,
+            totalRows: 205,
+            totalColumns: 4,
+            sheets: [{ name: 'Ledger', rows: 205, columns: 4 }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        const sql = typeof body.sql === 'string' ? body.sql : '';
+        if (sql.includes('INVALID_SYNTAX')) {
+          throw new Error('SQL syntax error');
+        }
+        if (body.page === 1) {
+          if (holdNextPage) {
+            return await new Promise<T>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                const err = new Error('aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            });
+          }
+          if (failNextPage) {
+            throw new Error('page 2 failed');
+          }
+        }
+        const queryResp: unknown = {
+          command: 'SELECT',
+          columns: ['id'],
+          rows: Array.from({ length: 5 }, (_, i) => ({ number: i + 2, values: [String(i + 1)] })),
+          more: true,
+          plan: { reads: [], operators: [], returned: 5 },
+        };
+        return queryResp as T;
+      },
+      source: () => localSource,
+      analyze: async () => undefined,
+      apply: async () => true,
+      locate: () => undefined,
+    });
+
+    panel.openLocal();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const editor = document.getElementById('sqlInput');
+    const runBtn = document.getElementById('sqlRun');
+    const stopBtn = document.getElementById('sqlStop');
+    const nextBtn = document.getElementById('sqlNext');
+    const exportBtn = document.getElementById('sqlExport');
+    const analyzeBtn = document.getElementById('sqlAnalyze');
+    const chartBtn = document.getElementById('sqlChart');
+    const reuseWrap = document.getElementById('sqlReuse');
+    assert.ok(editor instanceof HTMLTextAreaElement);
+    assert.ok(runBtn instanceof HTMLButtonElement);
+    assert.ok(stopBtn instanceof HTMLButtonElement);
+    assert.ok(nextBtn instanceof HTMLButtonElement);
+    assert.ok(exportBtn instanceof HTMLButtonElement);
+    assert.ok(analyzeBtn instanceof HTMLButtonElement);
+    assert.ok(chartBtn instanceof HTMLButtonElement);
+    assert.ok(reuseWrap);
+
+    const initialSQL = editor.value;
+    assert.equal(nextBtn.disabled, false);
+    assert.equal(exportBtn.disabled, false);
+    assert.equal(analyzeBtn.disabled, false);
+    assert.equal(chartBtn.disabled, false);
+
+    // (a) Edit to invalid SQL -> run fails -> edit back to lastRanSql -> all controls re-enable
+    editor.value = 'SELECT INVALID_SYNTAX FROM sheet';
+    editor.dispatchEvent(new Event('input'));
+    assert.equal(exportBtn.disabled, true);
+    assert.equal(analyzeBtn.disabled, true);
+    assert.equal(chartBtn.disabled, true);
+
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(nextBtn.disabled, false, 'failed re-run must preserve Page 1 #sqlNext');
+    assert.equal(exportBtn.disabled, true, 'dirty tab must stay non-reusable until SQL matches lastRanSql');
+
+    editor.value = initialSQL;
+    editor.dispatchEvent(new Event('input'));
+    assert.equal(nextBtn.disabled, false);
+    assert.equal(exportBtn.disabled, false);
+    assert.equal(analyzeBtn.disabled, false);
+    assert.equal(chartBtn.disabled, false);
+    assert.equal(reuseWrap.hidden, false);
+
+    // (b1) Click #sqlNext -> cancel via #sqlStop -> Page 1 #sqlNext and #sqlExport stay enabled
+    holdNextPage = true;
+    nextBtn.click();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(stopBtn.hidden, false);
+    stopBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    holdNextPage = false;
+    assert.equal(nextBtn.disabled, false, 'cancelling page-turn must restore Page 1 #sqlNext');
+    assert.equal(exportBtn.disabled, false, 'cancelling page-turn must restore Page 1 #sqlExport');
+
+    // (b2) Click #sqlNext -> fails -> Page 1 #sqlNext and #sqlExport stay enabled
+    failNextPage = true;
+    nextBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    failNextPage = false;
+    assert.equal(nextBtn.disabled, false, 'failing page-turn must restore Page 1 #sqlNext');
+    assert.equal(exportBtn.disabled, false, 'failing page-turn must restore Page 1 #sqlExport');
+
+    panel.close();
   } finally {
     dom.restore();
   }

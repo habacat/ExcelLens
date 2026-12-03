@@ -35,6 +35,11 @@ const STYLE_VERTICAL: Readonly<Record<string, string>> = {
   bottom: 'flex-end',
 };
 
+const EMPTY_STYLE: VisualStyle = Object.freeze({});
+const EMPTY_INNER_CORNERS: readonly InnerBorderCorner[] = Object.freeze([]);
+const ZERO_OFFSET = (): number => 0;
+const IDENTITY_INDEX = (index: number): number => index;
+
 interface GridAppearanceDeps {
   readonly S: WorkbookState;
   readonly api: ApiClient;
@@ -50,9 +55,15 @@ interface GridAppearanceDeps {
 /** Shares source styles and border decisions across regular and frozen cells. */
 export class GridAppearance {
   private readonly d: GridAppearanceDeps;
+  private readonly readRowTop: (row: number) => number;
+  private readonly readColLeft: (col: number) => number;
+  private readonly readNextVisibleRow: (row: number) => number;
 
   constructor(deps: GridAppearanceDeps) {
     this.d = deps;
+    this.readRowTop = (row) => this.d.rowTop(row);
+    this.readColLeft = (col) => this.d.colLeft(col);
+    this.readNextVisibleRow = (row) => this.d.nextVisibleRow(row);
   }
 
   clearCache(): void {
@@ -153,14 +164,7 @@ export class GridAppearance {
     }
     const numeric =
       cell.type === 'n' || (!cell.type && Boolean(cell.raw) && Number.isFinite(Number(cell.raw)));
-    const key = [
-      cell.style ?? 0,
-      S.showStyles,
-      S.zoom,
-      S.fontOverride,
-      cell.valueColor ?? '',
-      numeric,
-    ].join('|');
+    const key = `${cell.style ?? 0}|${S.showStyles ? 1 : 0}|${S.zoom}|${S.fontOverride}|${cell.valueColor ?? ''}|${numeric ? 1 : 0}`;
     let css = this.cellStyleCache.get(key);
     if (css === undefined) {
       this.writeCellStyle(node, cell);
@@ -235,8 +239,8 @@ export class GridAppearance {
 
   visualForBorder(cell: CellData | null | undefined, row?: RowData | null): VisualStyle {
     const { S } = this.d;
-    if (!S.showStyles) return {};
-    return conditionalVisual(cell, S.styles, row?.style ?? 0) ?? {};
+    if (!S.showStyles) return EMPTY_STYLE;
+    return conditionalVisual(cell, S.styles, row?.style ?? 0) ?? EMPTY_STYLE;
   }
 
   paintRowHeaderBorder(
@@ -253,7 +257,7 @@ export class GridAppearance {
     const east = chooseBorder(own.borderBottom, below.borderTop);
     const corner = resolveBorderCorner(border, '', east, below.borderLeft);
     header.classList.toggle('row-head-bordered', Boolean(border || corner));
-    paintBorder(node, 'right', border, () => 0, corner ? '1px' : '', Boolean(corner && border));
+    paintBorder(node, 'right', border, ZERO_OFFSET, corner ? '1px' : '', Boolean(corner && border));
     paintBorderCorner(node, corner);
   }
 
@@ -296,10 +300,10 @@ export class GridAppearance {
     const anchor = merge?.row === r && merge.col === c;
     if (merge && !anchor) return;
     if (!S.showStyles) {
-      paintBorder(node, 'right', '', (idx) => this.d.rowTop(idx));
-      paintBorder(node, 'bottom', '', (idx) => this.d.colLeft(idx));
+      paintBorder(node, 'right', '', this.readRowTop);
+      paintBorder(node, 'bottom', '', this.readColLeft);
       paintBorderCorner(node, null);
-      paintInnerBorderCorners(node, []);
+      paintInnerBorderCorners(node, EMPTY_INNER_CORNERS);
       if (node._xlOuterLeft) {
         node.style.removeProperty('border-left');
         node._xlOuterLeft = '';
@@ -330,10 +334,10 @@ export class GridAppearance {
       const cornerFlag = corner ? '1px' : '';
       const insetRight = Boolean(corner && x && x !== '0px');
       const insetBottom = Boolean(corner && y && y !== '0px');
-      paintBorder(node, 'right', x, (idx) => this.d.rowTop(idx), y || cornerFlag, insetRight);
-      paintBorder(node, 'bottom', y, (idx) => this.d.colLeft(idx), x || cornerFlag, insetBottom);
+      paintBorder(node, 'right', x, this.readRowTop, y || cornerFlag, insetRight);
+      paintBorder(node, 'bottom', y, this.readColLeft, x || cornerFlag, insetBottom);
       paintBorderCorner(node, corner);
-      paintInnerBorderCorners(node, []);
+      paintInnerBorderCorners(node, EMPTY_INNER_CORNERS);
       if (node._xlOuterLeft) {
         node.style.removeProperty('border-left');
         node._xlOuterLeft = '';
@@ -405,7 +409,7 @@ export class GridAppearance {
             r,
             endRow,
             edge.lastRow ?? endRow,
-            (idx) => this.d.nextVisibleRow(idx),
+            this.readNextVisibleRow,
             rightAt,
             own.borderRight || fallback,
             edge.firstRow,
@@ -417,7 +421,7 @@ export class GridAppearance {
             c,
             endCol,
             edge.columns?.at(-1) ?? endCol,
-            (i) => i,
+            IDENTITY_INDEX,
             bottomAt,
             own.borderBottom || fallback,
             edge.columns?.[0],
@@ -437,8 +441,8 @@ export class GridAppearance {
       const topHasBottom = !topMerge || topMerge.endRow < botRow;
       const botHasTop = !botMerge || botMerge.row > topRow;
       if (!topHasBottom && !botHasTop) return '';
-      const topVisual = topHasBottom ? opposite(topRow, colIndex, topRowData, topDirect) : {};
-      const botVisual = botHasTop ? opposite(botRow, colIndex, botRowData, botDirect) : {};
+      const topVisual = topHasBottom ? opposite(topRow, colIndex, topRowData, topDirect) : EMPTY_STYLE;
+      const botVisual = botHasTop ? opposite(botRow, colIndex, botRowData, botDirect) : EMPTY_STYLE;
       return chooseBorder(topVisual.borderBottom, botVisual.borderTop);
     };
     const verticalBetween = (
@@ -455,8 +459,8 @@ export class GridAppearance {
       const leftHasRight = !leftMerge || leftMerge.endCol < nextColIndex;
       const rightHasLeft = !rightMerge || rightMerge.col > leftCol;
       if (!leftHasRight && !rightHasLeft) return '';
-      const leftVisual = leftHasRight ? opposite(rowIndex, leftCol, rowData, leftDirect) : {};
-      const rightVisual = rightHasLeft ? opposite(rowIndex, nextColIndex, rowData, rightDirect) : {};
+      const leftVisual = leftHasRight ? opposite(rowIndex, leftCol, rowData, leftDirect) : EMPTY_STYLE;
+      const rightVisual = rightHasLeft ? opposite(rowIndex, nextColIndex, rowData, rightDirect) : EMPTY_STYLE;
       return chooseBorder(leftVisual.borderRight, rightVisual.borderLeft);
     };
     const rightEnd = typeof right === 'string' ? right : (right.at(-1)?.style ?? '');
@@ -549,7 +553,7 @@ export class GridAppearance {
       node,
       'right',
       right,
-      (idx) => this.d.rowTop(idx),
+      this.readRowTop,
       top || bottomCross || cornerFlag,
       insetRight,
     );
@@ -557,7 +561,7 @@ export class GridAppearance {
       node,
       'bottom',
       bottom,
-      (idx) => this.d.colLeft(idx),
+      this.readColLeft,
       left || rightCross || cornerFlag,
       insetBottom,
     );

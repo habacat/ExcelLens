@@ -61,6 +61,34 @@ func existingDir(name string) (string, error) {
 		name = parent
 	}
 }
+
+// CheckAvailableSpace verifies that the volume hosting dir (or its deepest
+// existing parent directory) currently has at least required free bytes.
+func CheckAvailableSpace(dir string, required uint64) error {
+	return checkAvailableSpace(dir, required, availableSpace)
+}
+
+func checkAvailableSpace(dir string, required uint64, probe spaceProbe) error {
+	if probe == nil {
+		probe = availableSpace
+	}
+	resolved, err := existingDir(dir)
+	if err != nil {
+		return err
+	}
+	info, err := probe(resolved)
+	if err != nil {
+		return i18n.Wrap("diagnostic.localstore.space.unableVerifyAvailableSpace", err, i18n.Args{"dir": resolved})
+	}
+	if info.free < required {
+		return i18n.Error("diagnostic.localstore.space.insufficientDiskSpaceRequiredAvailable", i18n.Args{
+			"path":       resolved,
+			"diskBytes":  diskBytes(required),
+			"diskBytes2": diskBytes(info.free),
+		})
+	}
+	return nil
+}
 func planVolumes(paths map[string]string, probe spaceProbe) (*transferSpace, error) {
 	if probe == nil {
 		probe = availableSpace

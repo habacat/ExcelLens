@@ -138,6 +138,10 @@ func newRowProjection(ctx context.Context, dir string, idx *RowIndex, maxRow int
 	b := newRowProjectionBuilder(ctx, dir, d.sourceRows, d.parentRows, resident, quota)
 	defer b.abort()
 	var words [rowProjectionBlockRows / 64]uint64
+	monotonic := base.Increasing()
+	hidden := visibility.hidden
+	hiddenIdx := 0
+	prevNumber := 0
 	for start := 0; start < base.Len(); start += rowProjectionBlockRows {
 		count := min(rowProjectionBlockRows, base.Len()-start)
 		clear(words[:])
@@ -155,8 +159,21 @@ func newRowProjection(ctx context.Context, dir string, idx *RowIndex, maxRow int
 			if number < 1 || number > visibility.Maximum() {
 				return nil, errors.New("可见行投影的源坐标超出格式范围")
 			}
-			if number > excludeThrough && visibility.Visible(number) {
-				words[i/64] |= uint64(1) << uint(i%64)
+			if number > excludeThrough {
+				var visible bool
+				if monotonic && number >= prevNumber {
+					prevNumber = number
+					for hiddenIdx < len(hidden) && hidden[hiddenIdx].Max < number {
+						hiddenIdx++
+					}
+					visible = hiddenIdx == len(hidden) || hidden[hiddenIdx].Min > number
+				} else {
+					monotonic = false
+					visible = visibility.Visible(number)
+				}
+				if visible {
+					words[i/64] |= uint64(1) << uint(i%64)
+				}
 			}
 		}
 		if err := b.addBlock(count, words[:]); err != nil {
@@ -270,9 +287,10 @@ func (p *RowProjection) Page(offset, limit int) ([]int, error) {
 	if p == nil || p.closed.Load() || offset < 0 || offset > p.Len() || limit < 0 || limit > 10000 {
 		return nil, errors.New("可见行投影读取范围无效")
 	}
-	rows := make([]int, min(limit, p.Len()-offset))
-	for i := range rows {
-		rows[i] = p.At(offset + i)
+	count := min(limit, p.Len()-offset)
+	rows := make([]int, 0, count)
+	for row := range p.IterRange(offset, count) {
+		rows = append(rows, row)
 	}
 	return rows, nil
 }

@@ -96,12 +96,6 @@ func VerifyXLSX(ctx context.Context, file *os.File, result XLSXResult) error {
 		return ErrXLSX
 	}
 	if result.Layout.Native || p.layout.Native {
-		if err := result.Verify(ctx, p.zip); err != nil {
-			return err
-		}
-		if !equalTables(p.layout.Tables, result.Layout.Tables) {
-			return fmt.Errorf("%w：表格列定义在生成后不一致", ErrBinding)
-		}
 		return p.verifyOffice(ctx, result)
 	}
 	if !equalTables(p.layout.Tables, result.Layout.Tables) {

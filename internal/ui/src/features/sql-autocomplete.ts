@@ -9,6 +9,8 @@ import {
   quoteIdentifier,
   tokenizeSQL,
   unquoteIdentifier,
+  type SQLTableRef,
+  type SQLToken,
 } from './sql-highlight.ts';
 
 export interface SQLSchemaColumn {
@@ -159,7 +161,7 @@ function matchScore(candidate: string, query: string): number {
 
 function resolveSheetColumns(
   tableOrAlias: string,
-  sql: string,
+  refs: readonly SQLTableRef[],
   context: SQLCompletionContext,
 ): { readonly sheet: string; readonly columns: readonly SQLSchemaColumn[] } | null {
   const lower = tableOrAlias.toLocaleLowerCase();
@@ -188,7 +190,6 @@ function resolveSheetColumns(
   };
 
   // First check parsed aliases (e.g. FROM Ledger AS l -> l maps to Ledger)
-  const refs = parseTableAliases(sql);
   for (const ref of refs) {
     if (ref.alias.toLocaleLowerCase() === lower || ref.table.toLocaleLowerCase() === lower) {
       const found = findByName(ref.table);
@@ -296,15 +297,16 @@ function buildColumnItems(
 function findPreviousMeaningfulToken(
   sql: string,
   beforePos: number,
-): { readonly kind: string; readonly value: string; readonly start: number; readonly end: number } | null {
-  const tokens = tokenizeSQL(sql.slice(0, beforePos));
-  for (let i = tokens.length - 1; i >= 0; i--) {
-    const tok = tokens[i];
-    if (tok && tok.kind !== 'whitespace' && tok.kind !== 'comment') {
-      return tok;
+): SQLToken | null {
+  const tokens = tokenizeSQL(sql);
+  let prev: SQLToken | null = null;
+  for (const tok of tokens) {
+    if (tok.start >= beforePos) break;
+    if (tok.kind !== 'whitespace' && tok.kind !== 'comment') {
+      prev = tok;
     }
   }
-  return null;
+  return prev;
 }
 
 /**
@@ -330,7 +332,7 @@ export function computeCompletions(
     const qualifier = (dotMatch[1] ?? dotMatch[2] ?? '').replaceAll('""', '"');
     const partial = dotMatch[3] ?? '';
     const replaceStart = pos - partial.length;
-    const resolved = resolveSheetColumns(qualifier, sql, context);
+    const resolved = resolveSheetColumns(qualifier, parseTableAliases(sql), context);
     if (!resolved) return null;
     const items = buildColumnItems(
       resolved.columns,
@@ -394,7 +396,7 @@ export function computeCompletions(
   const addedSheets = new Set<string>();
 
   for (const ref of refs) {
-    const resolved = resolveSheetColumns(ref.table, sql, context);
+    const resolved = resolveSheetColumns(ref.table, refs, context);
     if (resolved && !addedSheets.has(resolved.sheet)) {
       addedSheets.add(resolved.sheet);
       targetTables.push({

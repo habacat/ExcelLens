@@ -28,8 +28,8 @@ type conditionalRangeKey struct{ r1, c1, r2, c2 int }
 
 type conditionalRead struct {
 	statBindings                     map[boundStatKey]boundStatQuery
-	statParts                        []string
 	statKeyBuf                       []byte
+	statDepth                        int
 	statistics                       *conditional.Index
 	statNotice                       string
 	statPending                      bool

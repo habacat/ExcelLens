@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"excellens/internal/formats"
+	"excellens/internal/zipread"
 )
 
 const odsOffice = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -78,6 +79,7 @@ func openODS(path string) (*Workbook, error) {
 		return nil, err
 	}
 	defer z.Close()
+	zipread.UseDeflate(&z.Reader)
 	if len(z.File) > maxArchiveEntries {
 		return nil, errors.New("ODS 部件数量超限")
 	}

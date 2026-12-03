@@ -59,7 +59,7 @@ func (v objectValues) cell(address editdoc.Address) (editdoc.Value, error) {
 }
 
 func replaceParts(ctx context.Context, dst io.Writer, src *zip.Reader, parts map[string][]byte) (opc.Receipt, error) {
-	return opc.Rewrite(ctx, dst, src, func(f *zip.File) (opc.Change, error) {
+	return opc.RewriteWithOptions(ctx, dst, src, opcRewriteOptions(), func(f *zip.File) (opc.Change, error) {
 		data, ok := parts[f.Name]
 		if !ok {
 			return opc.Change{}, nil

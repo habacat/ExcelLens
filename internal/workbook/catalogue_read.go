@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/zipread"
 )
 
 // ReadCatalogue reads source metadata on demand. It does not open worksheet
@@ -167,6 +168,7 @@ func (w *Workbook) openCatalogueReader(ctx context.Context) (*catalogueReader, e
 	if err != nil {
 		return nil, err
 	}
+	zipread.UseDeflate(&zr.Reader)
 	valid := false
 	defer func() {
 		if !valid {

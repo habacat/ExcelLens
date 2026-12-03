@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strconv"
 	"strings"
 	"testing"
+
+	"excellens/internal/analysis"
 )
 
 func TestRelationUnmatchedAndInvalidRowsHaveZeroRightMatchesInPreviewStreamAndCSV(t *testing.T) {
@@ -210,5 +213,193 @@ func TestRelationCSVReportsWriteFailuresAndRejectsInventedRecords(t *testing.T) 
 		if err := w.Write(row); err == nil {
 			t.Fatal("invented CSV record accepted", row)
 		}
+	}
+}
+
+func TestFastCSVWriterAndJSONEncoderByteParity(t *testing.T) {
+	fields := []string{
+		"",
+		"plain",
+		"12345.6789",
+		`\.`,
+		" leading space",
+		"\tleading tab",
+		"\u00a0nbsp-leading",
+		"\u3000ideographic-space",
+		"trailing space ",
+		"has,comma",
+		`has"quote`,
+		`""double""`,
+		"line1\nline2",
+		"cr\rinside",
+		"crlf\r\ninside",
+		"mix,\"\r\n,end",
+		"中文😀<>&",
+	}
+	records := [][]string{
+		fields,
+		{"", "", ""},
+		{`\.`, `a"b`, "x\ry\nz"},
+	}
+	var want, got bytes.Buffer
+	ref := csv.NewWriter(&want)
+	fast := newFastCSVWriter(&got)
+	for _, rec := range records {
+		if err := ref.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := fast.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref.Flush()
+	if err := ref.Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fast.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatalf("fastCSVWriter mismatch:\ngot:  %q\nwant: %q", got.String(), want.String())
+	}
+
+	// Verify appendJSONString matches encoding/json.Marshal byte-for-byte across
+	// all 256 byte values, HTML specials, line/paragraph separators, and UTF-8.
+	var allBytes bytes.Buffer
+	for b := 0; b < 256; b++ {
+		allBytes.WriteByte(byte(b))
+	}
+	jsonSamples := []string{
+		"",
+		"plain",
+		`a"b\c<d>e&f`,
+		"\x00\x01\x08\x09\x0a\x0c\x0d\x1f\x7f",
+		"\u2028\u2029\ufffd",
+		"上海💰状态",
+		string([]byte{0xff, 0xfe, 'a', 0x80, 0xc0, 0xaf}),
+		allBytes.String(),
+	}
+	for _, s := range jsonSamples {
+		wantJSON, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON := appendJSONString(nil, s)
+		if !bytes.Equal(gotJSON, wantJSON) {
+			t.Fatalf("appendJSONString(%q):\ngot:  %q\nwant: %q", s, gotJSON, wantJSON)
+		}
+	}
+}
+
+func TestRelationCSVDirectVsProtectByteParity(t *testing.T) {
+	left := relationFixture(
+		[]Value{text("001"), text("has,comma\"quote\nline2")},
+		[]Value{text("left_only"), number("9007199254740993.31")},
+		[]Value{text(""), text(" leading")},
+	)
+	right := relationFixture(
+		[]Value{text("001"), text(`\.`)},
+		[]Value{text("right_only"), text("normal")},
+	)
+	left.Info.Name, right.Info.Name = "left,file.xlsx", "right\"file.xlsx"
+	p, err := PrepareRelation(context.Background(), t.TempDir(), relationQuery(), left, right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, mode := range relationModes {
+		var directBuf, identityBuf bytes.Buffer
+		wDirect, err := NewRelationCSVWriter(&directBuf, p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wIdent, err := NewRelationCSVWriter(&identityBuf, p, func(s string) string { return s })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Stream(context.Background(), mode, 100, func(row RelationRow) error {
+			if err := wDirect.Write(row); err != nil {
+				return err
+			}
+			return wIdent.Write(row)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := wDirect.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := wIdent.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		// Headers differ only by "（文本保护）" when protect != nil; compare every data line byte-for-byte.
+		_, directBody, _ := strings.Cut(directBuf.String(), "\n")
+		_, identBody, _ := strings.Cut(identityBuf.String(), "\n")
+		if directBody != identBody {
+			t.Fatalf("mode %s direct vs identity protect mismatch:\ndirect: %q\nident:  %q", mode, directBody, identBody)
+		}
+	}
+}
+
+func TestCompareValuesFastPathParityAndZeroAlloc(t *testing.T) {
+	refCompare := func(left, right Value, pair Pair, pos, rules int) Comparison {
+		leftKind, a, an, ae := normalize(left, pair, rules)
+		rightKind, b, bn, be := normalize(right, pair, rules)
+		c := Comparison{Pair: pos}
+		if ae != "" || be != "" {
+			var reasons []string
+			if ae != "" {
+				reasons = append(reasons, "左侧："+ae)
+			}
+			if be != "" {
+				reasons = append(reasons, "右侧："+be)
+			}
+			c.Reason = strings.Join(reasons, "；")
+			return c
+		}
+		c.Equal = leftKind == rightKind && a == b
+		if an != nil && bn != nil {
+			delta := new(big.Rat).Sub(an, bn)
+			c.Delta = analysis.ExactDecimalString(delta)
+		}
+		return c
+	}
+	vals := []Value{
+		number("0"),
+		number("-0.00"),
+		number("123.45"),
+		number("123.4500"),
+		number("-999999999999.125"),
+		number("9007199254740993.125"),
+		number("1/3"),
+		number("1e-5"),
+		text("00123"),
+		text("(1,234.50)"),
+		text("12.5%"),
+		text("abc"),
+		{Type: "b", Raw: "true", Exists: true},
+		{Type: "b", Raw: "1", Exists: true},
+		{Type: "n", Raw: "", Exists: true},
+		{Type: "n", Raw: "10", Exists: true, MissingCache: true},
+	}
+	for _, mode := range []string{"", "number", "text"} {
+		pair := Pair{Left: 1, Right: 1, Mode: mode}
+		for _, lv := range vals {
+			for _, rv := range vals {
+				got := compareValues(lv, rv, pair, 0, CurrentRuleVersion, nil)
+				want := refCompare(lv, rv, pair, 0, CurrentRuleVersion)
+				if got != want {
+					t.Fatalf("mode=%q left=%+v right=%+v:\ngot:  %+v\nwant: %+v", mode, lv, rv, got, want)
+				}
+			}
+		}
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		c := compareValues(number("12345.670"), number("12345.67"), Pair{Left: 1, Right: 1}, 0, CurrentRuleVersion, nil)
+		if !c.Equal || c.Delta != "0" {
+			t.Fatal(c)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("equal fixed128 compareValues allocated %.0f times, want 0", allocs)
 	}
 }

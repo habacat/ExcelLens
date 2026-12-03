@@ -2,6 +2,7 @@ package editfile
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 
 	"excellens/internal/opc"
 	"excellens/internal/workbook"
+	"excellens/internal/zipread"
 )
 
 // The recalculation graph must be built against the new set of ZIP parts.
@@ -18,6 +20,10 @@ func (p *xlsxPackage) writeSheetDeletion(ctx context.Context, dst io.Writer, upd
 	var out opc.Receipt
 	dir := ""
 	switch w := dst.(type) {
+	case *bufferedCopy:
+		if w.copy != nil && w.copy.file != nil {
+			dir = filepath.Dir(w.copy.file.Name())
+		}
 	case *boundedCopy:
 		if w.file != nil {
 			dir = filepath.Dir(w.file.Name())
@@ -50,11 +56,16 @@ func withWrittenStructure(ctx context.Context, dir string, write func(io.Writer)
 	}
 	defer os.Remove(f.Name())
 	out := &boundedCopy{ctx: ctx, file: f}
-	receipt, err := write(out)
+	bufOut := bufio.NewWriterSize(out, 256<<10)
+	receipt, err := write(bufOut)
+	if err == nil {
+		err = bufOut.Flush()
+	}
 	if err == nil {
 		var z *zip.Reader
 		z, err = zip.NewReader(f, out.bytes)
 		if err == nil {
+			zipread.UseDeflate(z)
 			err = receipt.Verify(ctx, z)
 		}
 	}

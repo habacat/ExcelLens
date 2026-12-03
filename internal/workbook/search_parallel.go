@@ -1,0 +1,234 @@
+package workbook
+
+import (
+	"context"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+
+	"excellens/internal/formats"
+)
+
+type searchChunkHit struct {
+	pos int
+	hit SearchResult
+}
+
+type searchChunkResult struct {
+	final    bool
+	startPos int
+	endPos   int
+	hits     []searchChunkHit
+	err      error
+	errPos   int
+}
+
+// runParallelSearchChunks partitions [start, total) into contiguous row chunks
+// processed by up to min(GOMAXPROCS, 6) workers. Each worker opens its own
+// read-only *os.File handle (avoiding Windows ReadAt serialization) and closes
+// it before returning. Results are merged in strict ascending (row, col) order
+// so matches, truncation cursors, checkpoints and streaming callbacks are 100%
+// identical to the serial scanner.
+func runParallelSearchChunks(
+	ctx context.Context,
+	xmlPath string,
+	total, start, limit int,
+	state SearchCheckpoint,
+	save SearchCheckpointSave,
+	progress func(int, int, []SearchResult),
+	stream *searchStream,
+	budget *searchHitBudget,
+	progressInterval time.Duration,
+	scanChunk func(workCtx context.Context, workerFile *os.File, startPos, endPos int, addRow func(int, []SearchResult) bool) searchChunkResult,
+) (SearchCheckpoint, error) {
+	remaining := total - start
+	workers := min(runtime.GOMAXPROCS(0), 6)
+	if workers < 2 {
+		workers = 2
+	}
+	chunkSize := 16384
+	if remaining < workers*chunkSize {
+		chunkSize = max(4096, (remaining+workers-1)/workers)
+	}
+	numChunks := (remaining + chunkSize - 1) / chunkSize
+	if workers > numChunks {
+		workers = numChunks
+	}
+	// Allow one prefetched batch per worker. Sparse scans can start the next
+	// chunk while earlier lanes finish; dense scans buffer at most one queued
+	// and one in-progress batch per worker, each ending at a row boundary.
+	const batchBytes = 256 << 10
+	hitLimit := limit - len(state.Matches)
+	workCtx, cancelWork := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancelWork()
+		wg.Wait()
+	}()
+	lanes := make([]chan searchChunkResult, workers)
+	for lane := range workers {
+		out := make(chan searchChunkResult, 1)
+		lanes[lane] = out
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			wf, openErr := os.Open(xmlPath)
+			if openErr == nil {
+				defer wf.Close()
+			}
+			for id := lane; id < numChunks && workCtx.Err() == nil; id += workers {
+				cStart := start + id*chunkSize
+				cEnd := min(cStart+chunkSize, total)
+				next := cStart
+				var hits []searchChunkHit
+				size, count := 0, 0
+				send := func(res searchChunkResult) bool {
+					res.startPos, res.hits = next, hits
+					select {
+					case out <- res:
+						next, hits, size = res.endPos, nil, 0
+						return true
+					case <-workCtx.Done():
+						return false
+					}
+				}
+				addRow := func(pos int, row []SearchResult) bool {
+					for _, hit := range row {
+						hits = append(hits, searchChunkHit{pos: pos, hit: hit})
+						size += 112 + len(hit.Ref) + len(hit.Sheet) + len(hit.Value) + len(hit.Formula)
+						count++
+						if stream == nil && count >= hitLimit {
+							return false
+						}
+					}
+					return size < batchBytes || send(searchChunkResult{endPos: pos + 1})
+				}
+				res := searchChunkResult{err: openErr, errPos: cStart}
+				if openErr == nil {
+					res = scanChunk(workCtx, wf, cStart, cEnd, addRow)
+				}
+				res.endPos, res.final = cEnd, true
+				if !send(res) || res.err != nil {
+					return
+				}
+			}
+		}()
+	}
+
+	matches := state.Matches
+	lastProgress := time.Now()
+
+	advanceCheckpoints := func(upToPos int) error {
+		if save == nil {
+			state.Next = upToPos
+			state.Matches = matches
+			state.Complete = state.Next == total
+			return nil
+		}
+		for state.Next < upToPos {
+			cp := ((state.Next / formats.CheckpointSearchRows) + 1) * formats.CheckpointSearchRows
+			if cp <= upToPos {
+				state.Next = cp
+				state.Matches = matches
+				state.Complete = state.Next == total
+				if err := saveSearchCheckpoint(state, save, state.Complete, nil); err != nil {
+					return err
+				}
+			} else {
+				state.Next = upToPos
+				state.Matches = matches
+				state.Complete = state.Next == total
+				break
+			}
+		}
+		return nil
+	}
+
+	for expect := 0; expect < numChunks; {
+		var res searchChunkResult
+		select {
+		case res = <-lanes[expect%workers]:
+		case <-ctx.Done():
+			return state, ctx.Err()
+		}
+		if res.final {
+			expect++
+		}
+		if err := ctx.Err(); err != nil {
+			return state, err
+		}
+
+		if stream != nil {
+			hitIdx := 0
+			endLimit := res.endPos
+			if res.err != nil {
+				endLimit = res.errPos
+			}
+			for pos := res.startPos; pos < endLimit; pos++ {
+				for hitIdx < len(res.hits) && res.hits[hitIdx].pos == pos {
+					if err := budget.collect(&matches, res.hits[hitIdx].hit); err != nil {
+						return state, err
+					}
+					hitIdx++
+				}
+				state.Next, state.Matches, state.Complete = pos+1, matches, pos+1 == total
+				if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {
+					return state, err
+				}
+			}
+			if res.err != nil {
+				return state, res.err
+			}
+			if progress != nil && (res.endPos == total || time.Since(lastProgress) > progressInterval) {
+				progress(res.endPos, total, matches)
+				lastProgress = time.Now()
+			}
+			continue
+		}
+
+		for _, h := range res.hits {
+			if h.pos > state.Next {
+				if err := advanceCheckpoints(h.pos); err != nil {
+					return state, err
+				}
+			}
+			if err := budget.collect(&matches, h.hit); err != nil {
+				return state, err
+			}
+			if len(matches) >= limit {
+				state.Matches, state.Complete, state.Truncated = matches, true, true
+				if err := saveSearchCheckpoint(state, save, true, nil); err != nil {
+					return state, err
+				}
+				if progress != nil {
+					progress(h.pos+1, total, matches)
+				}
+				return state, nil
+			}
+		}
+		if res.err != nil {
+			if res.errPos > state.Next {
+				if err := advanceCheckpoints(res.errPos); err != nil {
+					return state, err
+				}
+			}
+			return state, res.err
+		}
+		if res.endPos > state.Next {
+			if err := advanceCheckpoints(res.endPos); err != nil {
+				return state, err
+			}
+		}
+		if state.Complete && save != nil && state.Next%formats.CheckpointSearchRows != 0 {
+			if err := saveSearchCheckpoint(state, save, true, nil); err != nil {
+				return state, err
+			}
+		}
+		if progress != nil && (res.endPos == total || time.Since(lastProgress) > progressInterval) {
+			progress(res.endPos, total, matches)
+			lastProgress = time.Now()
+		}
+	}
+	return state, nil
+}

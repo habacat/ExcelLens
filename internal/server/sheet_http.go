@@ -340,7 +340,12 @@ func (a *App) handleSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.cacheMu.RLock()
-	defer a.cacheMu.RUnlock()
+	cacheLocked := true
+	defer func() {
+		if cacheLocked {
+			a.cacheMu.RUnlock()
+		}
+	}()
 	idx, integrityErr := wb.CachedIndexForRead(r.Context(), meta.Path)
 	if integrityErr != nil {
 		writeFailure(w, http.StatusConflict, integrityErr)
@@ -552,6 +557,12 @@ func (a *App) handleSheet(w http.ResponseWriter, r *http.Request) {
 	if err := wb.DecorateHyperlinks(meta, rows, sparseCols, startCol, lastCol); err != nil {
 		linkError = err.Error()
 	}
+	dimension := idx.Dimension
+	totalRowsOriginal := idx.RowCount()
+	maxRow := idx.MaxRow
+	maxCol := idx.MaxCol
+	cacheLocked = false
+	a.cacheMu.RUnlock()
 	if r.Context().Err() != nil {
 		return
 	}
@@ -568,8 +579,8 @@ func (a *App) handleSheet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	header := ViewportHeader{
-		Sheet: meta.Name, Dimension: idx.Dimension, Offset: offset, Limit: limit, TotalRows: totalRows, TotalRowsOriginal: idx.RowCount(),
-		Filtered: filterID != "", FilterID: filterID, MaxRow: idx.MaxRow, MaxCol: idx.MaxCol, StartCol: startCol, ColCount: colCount,
+		Sheet: meta.Name, Dimension: dimension, Offset: offset, Limit: limit, TotalRows: totalRows, TotalRowsOriginal: totalRowsOriginal,
+		Filtered: filterID != "", FilterID: filterID, MaxRow: maxRow, MaxCol: maxCol, StartCol: startCol, ColCount: colCount,
 		Columns: sparseCols, HyperlinkError: linkError, ConditionalStatsPending: conditionalStatsPending, PinnedThroughRow: pinnedThrough,
 	}
 	if visible != nil {

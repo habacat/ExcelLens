@@ -1,13 +1,24 @@
 import type { MergeRange } from '../contracts/common.ts';
 import { requireEl } from '../core/dom.ts';
-import { usedBorderWidth } from './grid-borders.ts';
+import {
+  snapBorderWidth,
+  usedBorderWidth,
+  type BorderWidthMetrics,
+} from './grid-borders.ts';
 import type { RangeFrameView, SeamEdges, SeamSegment } from './range-frame.ts';
-import type { WorkbookState } from './state.ts';
+import type { GridCellElement, WorkbookState } from './state.ts';
 
 // Align selection outlines to the borders actually painted by grid and frozen cells.
 export class SelectionSeams {
-  private selectionRasterRatio = 0;
+  private cachedThemeKey = '';
+  private hasCssEngine = false;
   private selectionRasterStep = 1;
+  private defaultSeamWidth = 0;
+  private columnHeaderBottomWidth = 0;
+  private freezeTopBottomWidth = 0;
+  private freezeCornerBottomWidth = 0;
+  private freezeLeftRightWidth = 0;
+  private freezeCornerRightWidth = 0;
 
   measure(
     S: WorkbookState,
@@ -26,11 +37,32 @@ export class SelectionSeams {
     const styles = new WeakMap<Element, CSSStyleDeclaration>();
     const ratio = window.devicePixelRatio || 1;
     const layer = requireEl('rangeFrames');
-    if (ratio !== this.selectionRasterRatio) {
-      this.selectionRasterStep =
-        parseFloat(getComputedStyle(layer, '::before').borderTopWidth) || 1 / ratio;
-      this.selectionRasterRatio = ratio;
+    const root = document.documentElement;
+    const themeKey = `${ratio}|${root.dataset.readingPreset ?? ''}|${root.dataset.readingTone ?? ''}`;
+    if (themeKey !== this.cachedThemeKey) {
+      const probeBefore = parseFloat(getComputedStyle(layer, '::before').borderTopWidth);
+      this.hasCssEngine = Number.isFinite(probeBefore) && probeBefore > 0;
+      this.selectionRasterStep = this.hasCssEngine ? probeBefore : 1 / ratio;
+      this.defaultSeamWidth = this.hasCssEngine
+        ? snapBorderWidth(0.4, this.selectionRasterStep)
+        : 0;
+      this.columnHeaderBottomWidth =
+        parseFloat(getComputedStyle(requireEl('columnHeaders')).borderBottomWidth) || 0;
+      this.freezeTopBottomWidth =
+        parseFloat(getComputedStyle(requireEl('freezeTop')).borderBottomWidth) || 0;
+      this.freezeCornerBottomWidth =
+        parseFloat(getComputedStyle(requireEl('freezeCorner')).borderBottomWidth) || 0;
+      this.freezeLeftRightWidth =
+        parseFloat(getComputedStyle(requireEl('freezeLeft')).borderRightWidth) || 0;
+      this.freezeCornerRightWidth =
+        parseFloat(getComputedStyle(requireEl('freezeCorner')).borderRightWidth) || 0;
+      this.cachedThemeKey = themeKey;
     }
+    const metrics: BorderWidthMetrics = {
+      defaultSeam: this.defaultSeamWidth,
+      noGridlines: S.showStyles && !S.sourceGridLines,
+      rasterStep: this.hasCssEngine ? this.selectionRasterStep : 0,
+    };
     const raster =
       Math.abs(this.selectionRasterStep * ratio - 1) > 0.001
         ? { step: this.selectionRasterStep, origin: layer.getBoundingClientRect() }
@@ -79,14 +111,17 @@ export class SelectionSeams {
           if (rowBand) {
             const cell = owner(rowBand, colBand.col);
             const side = leading ? 'Top' : 'Bottom';
-            width = usedBorderWidth(cell, side, colBand.col, styles);
+            width = usedBorderWidth(cell, side, colBand.col, styles, metrics);
             inside = leading && width > 0;
             if (position > 0 && position === view.frozenHeight) {
-              const paneId = colBand.col <= pinned.cols ? 'freezeCorner' : 'freezeTop';
-              width = usedBorderWidth(requireEl(paneId), 'Bottom', 0, styles) || width;
+              const freezeWidth =
+                colBand.col <= pinned.cols
+                  ? this.freezeCornerBottomWidth
+                  : this.freezeTopBottomWidth;
+              width = freezeWidth || width;
             }
             if (leading && !width) {
-              width = usedBorderWidth(requireEl('columnHeaders'), 'Bottom', 0, styles);
+              width = this.columnHeaderBottomWidth;
             }
           }
           const offset = (inside ? width : -width) / 2;
@@ -105,15 +140,26 @@ export class SelectionSeams {
           if (colBand) {
             const cell = owner(rowBand, colBand.col);
             const side = leading ? 'Left' : 'Right';
-            width = usedBorderWidth(cell, side, rowBand.row, styles);
+            width = usedBorderWidth(cell, side, rowBand.row, styles, metrics);
             inside = leading && width > 0;
             if (position > 0 && position === view.frozenWidth) {
-              const paneId = rowBand.row <= pinned.rows ? 'freezeCorner' : 'freezeLeft';
-              width = usedBorderWidth(requireEl(paneId), 'Right', 0, styles) || width;
+              const freezeWidth =
+                rowBand.row <= pinned.rows
+                  ? this.freezeCornerRightWidth
+                  : this.freezeLeftRightWidth;
+              width = freezeWidth || width;
             }
             if (leading && !width) {
               const header = S.renderedRows.get(rowBand.visual)?.firstElementChild;
-              width = usedBorderWidth(header, 'Right', 0, styles);
+              if (header) {
+                const headerCell = header as GridCellElement;
+                width =
+                  headerCell._xlborderRight !== undefined ||
+                  headerCell._xlborderRightParts?.parentNode === header ||
+                  !this.hasCssEngine
+                    ? usedBorderWidth(header, 'Right', 0, styles, metrics)
+                    : this.defaultSeamWidth;
+              }
             }
           }
           const offset = (inside ? width : -width) / 2;

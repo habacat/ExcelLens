@@ -289,7 +289,6 @@ func BenchmarkViewportEvalLookupFloat(b *testing.B) {
 	qCount, _ := AnalyzeStatQuery(exprCount.Args[0], 2, 6, ranges, 2, 6)
 	qSum, _ := AnalyzeStatQuery(exprSum.Args[0], 2, 7, ranges, 2, 7)
 	var keyScratch []byte
-	var partsScratch [1]string
 	eng.StatHandler = func(node *Expression[EvalValue], anchorRow, anchorCol int, r []Area) (EvalValue, string, bool, error, bool) {
 		var id int
 		var q StatQuery
@@ -302,12 +301,11 @@ func BenchmarkViewportEvalLookupFloat(b *testing.B) {
 		if notice != "" || err != nil {
 			return EvalValue{}, notice, false, err, true
 		}
-		lk, ok := LookupKey(v, false)
+		var ok bool
+		keyScratch, ok = AppendLookupKeyPart(keyScratch[:0], v, false)
 		if !ok {
 			return EvalValue{}, "", false, nil, false
 		}
-		partsScratch[0] = lk
-		keyScratch = AppendTuple(keyScratch[:0], partsScratch[:])
 		res, err := idx.LookupFloat(id, keyScratch, false)
 		if err != nil {
 			return EvalValue{}, err.Error(), false, nil, false

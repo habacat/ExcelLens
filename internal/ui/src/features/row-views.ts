@@ -350,8 +350,9 @@ export class RowViews {
       } else {
         let attempt = 0;
         for (;;) {
+          const pollStarted = performance.now();
           const state = await this.api(
-            `/api/row-view/status?id=${encodeURIComponent(owned)}`,
+            `/api/row-view/status?id=${encodeURIComponent(owned)}&wait=1`,
             { signal: abort.signal },
             decodeRowViewStatusResponse,
           );
@@ -374,6 +375,10 @@ export class RowViews {
             this.status(
               localize('ui.rowViews.visibleRowsBeingUpdated89d9aa8', { detail: state.total ? ` · ${(state.scanned || 0).toLocaleString(interfaceLocale())} / ${state.total.toLocaleString(interfaceLocale())}` : '' }),
             );
+          }
+          if (performance.now() - pollStarted >= 50) {
+            attempt = 0;
+            continue;
           }
           const delayMs =
             ROW_VIEW_POLL_BACKOFF_MS[Math.min(attempt, ROW_VIEW_POLL_BACKOFF_MS.length - 1)] ?? 60;

@@ -277,8 +277,24 @@ func (a *App) handleAnalysisTreeStatus(w http.ResponseWriter, r *http.Request) {
 		methodNotAllowed(w)
 		return
 	}
+	id := r.URL.Query().Get("id")
 	a.analysisMu.Lock()
-	job := a.analysisTreeJobs[r.URL.Query().Get("id")]
+	job := a.analysisTreeJobs[id]
+	var done <-chan struct{}
+	found := job != nil && !job.discarded && a.currentWorkbook() == job.Workbook
+	if found {
+		done = job.done
+	}
+	a.analysisMu.Unlock()
+	if !found {
+		writeMessage(w, 404, "service.analysisTree.hierarchicalExpansionTaskExpiredOr")
+		return
+	}
+	if !waitJobStatus(r, done) {
+		return
+	}
+	a.analysisMu.Lock()
+	job = a.analysisTreeJobs[id]
 	if job != nil && !job.discarded && a.currentWorkbook() == job.Workbook {
 		job.mu.RLock()
 	} else {

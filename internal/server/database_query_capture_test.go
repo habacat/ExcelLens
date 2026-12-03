@@ -1,17 +1,26 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"excellens/internal/analysis"
 	"excellens/internal/formats"
+	"excellens/internal/i18n"
+	"excellens/internal/onlinedb"
+	"excellens/internal/taskmanager"
 )
 
 func TestFrozenSQLReplaysPagesAndExportsWithoutRequery(t *testing.T) {
@@ -177,4 +186,669 @@ func TestFrozenSQLVariablePageBudget(t *testing.T) {
 	if n != 200 {
 		t.Fatalf("read %d rows", n)
 	}
+}
+
+func TestR14DatabaseQueryMemoryBudgetErrorCodesAndDirectFreeze(t *testing.T) {
+	isolateTestStorage(t)
+
+	// 1. Multi-row wide page exceeds 4 MB preview budget -> previewMemoryBudgetExceeded,
+	//    while direct freeze succeeds and splits across pages automatically.
+	wideText := strings.Repeat("w", 100<<10)
+	wideStream := func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"id", "wide"}); err != nil {
+			return err
+		}
+		for i := range 60 {
+			id := strconv.Itoa(i)
+			v := wideText
+			if err := emit(sqlResultRow{Values: []*string{&id, &v}, Kinds: "nt"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err := collectLiveSQLPage(wideStream, false)
+	if i18n.ErrorKey(err) != "service.databaseQuery.previewMemoryBudgetExceeded" {
+		t.Fatalf("expected previewMemoryBudgetExceeded, got %v (key=%q)", err, i18n.ErrorKey(err))
+	}
+	if !strings.Contains(i18n.Locale("en").ErrorText(err), "4 MB") {
+		t.Fatalf("expected 4 MB in English message: %q", i18n.Locale("en").ErrorText(err))
+	}
+	rec := httptest.NewRecorder()
+	writeFailure(localizedResponse{rec, i18n.Locale("en")}, http.StatusBadRequest, err)
+	var apiErr struct {
+		Error string   `json:"error"`
+		Code  i18n.Key `json:"code"`
+	}
+	if decErr := json.Unmarshal(rec.Body.Bytes(), &apiErr); decErr != nil || apiErr.Code != "service.databaseQuery.previewMemoryBudgetExceeded" || !strings.Contains(apiErr.Error, "4 MB") {
+		t.Fatalf("unexpected localized failure JSON: %s", rec.Body.String())
+	}
+
+	// Direct freeze of the exact same wide stream succeeds and auto-splits pages.
+	c := &sqlCapture{}
+	defer c.dispose()
+	if err := c.freeze(t.Context(), wideStream); err != nil {
+		t.Fatalf("direct freeze of wide stream should succeed, got %v", err)
+	}
+	if len(c.pages) < 2 || c.count != 60 {
+		t.Fatalf("expected multi-page split for 60x100KB rows, got pages=%d count=%d", len(c.pages), c.count)
+	}
+	p0, err := c.page(t.Context(), 0)
+	if err != nil || len(p0.Rows) == 0 || !p0.More {
+		t.Fatalf("first frozen page failed: rows=%d more=%v err=%v", len(p0.Rows), p0.More, err)
+	}
+
+	// 2. Single row exceeding 4 MB -> rowExceedsPageBudget in both preview and freeze.
+	giant := strings.Repeat("g", sqlResultBytes+1024)
+	giantStream := func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"giant"}); err != nil {
+			return err
+		}
+		v := giant
+		return emit(sqlResultRow{Values: []*string{&v}, Kinds: "t"})
+	}
+	_, err = collectLiveSQLPage(giantStream, false)
+	if i18n.ErrorKey(err) != "service.databaseQuery.rowExceedsPageBudget" {
+		t.Fatalf("expected rowExceedsPageBudget on preview, got %v", err)
+	}
+	var badCapture sqlCapture
+	err = badCapture.freeze(t.Context(), giantStream)
+	if i18n.ErrorKey(err) != "service.databaseQuery.rowExceedsPageBudget" {
+		t.Fatalf("expected rowExceedsPageBudget on freeze, got %v", err)
+	}
+
+	// 3. Workspace reuse exceeding 40 MB -> workspaceMemoryBudgetExceeded.
+	chunk := strings.Repeat("m", 1<<20)
+	wsStream := func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"blob"}); err != nil {
+			return err
+		}
+		for range 42 {
+			v := chunk
+			if err := emit(sqlResultRow{Values: []*string{&v}, Kinds: "t"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err = collectLiveSQLPage(wsStream, true)
+	if i18n.ErrorKey(err) != "service.databaseQuery.workspaceMemoryBudgetExceeded" {
+		t.Fatalf("expected workspaceMemoryBudgetExceeded, got %v", err)
+	}
+	if !strings.Contains(i18n.Locale("en").ErrorText(err), "40 MB") {
+		t.Fatalf("expected 40 MB in English message: %q", i18n.Locale("en").ErrorText(err))
+	}
+}
+
+func TestSQLCaptureBinaryELCAP001RoundtripAndVisitRaw(t *testing.T) {
+	isolateTestStorage(t)
+	a, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	// Build 150 rows spanning multiple 64-row slabs and multiple pages, exercising:
+	// nil vs empty string, multi-byte UTF-8, quotes/backslashes/newlines, Number, Kinds, Uncached.
+	const totalRows = 150
+	expected := make([]sqlResultRow, totalRows)
+	for i := range totalRows {
+		empty := ""
+		utf8Val := fmt.Sprintf("中文🎉行%d\"quote\\slash\nnewline", i)
+		numVal := fmt.Sprintf("%d.25", i)
+		var uncached []int
+		if i%17 == 0 {
+			uncached = []int{1, 3}
+		}
+		var vals []*string
+		var kinds string
+		if i%2 == 0 {
+			vals = []*string{&numVal, nil, &empty, &utf8Val}
+			kinds = "n0tt"
+		} else {
+			vals = []*string{&numVal, &empty, nil, &utf8Val}
+			kinds = "nt0t"
+		}
+		expected[i] = sqlResultRow{
+			Number:   i + 1,
+			Kinds:    kinds,
+			Uncached: uncached,
+			Values:   vals,
+		}
+	}
+
+	c := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+	err = c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"num", "a", "b", "text"}); err != nil {
+			return err
+		}
+		for _, row := range expected {
+			if err := emit(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.dispose()
+
+	// Verify file starts with exact 8-byte "ELCAP001" magic header and page 0 offset is 8.
+	var hdr [8]byte
+	if _, err := c.file.ReadAt(hdr[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	if string(hdr[:]) != sqlCaptureMagic {
+		t.Fatalf("file header = %q, want %q", string(hdr[:]), sqlCaptureMagic)
+	}
+	if len(c.pages) != 2 || c.pages[0].offset != 8 || c.pages[1].row != 100 {
+		t.Fatalf("unexpected pages: %+v", c.pages)
+	}
+
+	// Retain ALL rows across multiple 64-row slabs via visit(capturePage{}, ...) to verify slab independence.
+	var got []sqlResultRow
+	if err := c.visit(t.Context(), capturePage{}, c.count, func(row sqlResultRow) error {
+		got = append(got, row)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != totalRows {
+		t.Fatalf("visit returned %d rows, want %d", len(got), totalRows)
+	}
+	for i := range totalRows {
+		w, g := expected[i], got[i]
+		if g.Number != w.Number || g.Kinds != w.Kinds || !slices.Equal(g.Uncached, w.Uncached) || len(g.Values) != len(w.Values) {
+			t.Fatalf("row %d metadata mismatch: got %+v want %+v", i, g, w)
+		}
+		for j := range w.Values {
+			if (w.Values[j] == nil) != (g.Values[j] == nil) {
+				t.Fatalf("row %d col %d nil mismatch: got %v want %v", i, j, g.Values[j], w.Values[j])
+			}
+			if w.Values[j] != nil && *w.Values[j] != *g.Values[j] {
+				t.Fatalf("row %d col %d value mismatch: got %q want %q", i, j, *g.Values[j], *w.Values[j])
+			}
+		}
+	}
+
+	// Verify visitRaw matches every cell, kind, and uncached index without []*string.
+	rawIdx := 0
+	if err := c.visitRaw(t.Context(), capturePage{}, c.count, func(values []string, kinds string, uncached []int) error {
+		w := expected[rawIdx]
+		if kinds != w.Kinds || !slices.Equal(uncached, w.Uncached) || len(values) != len(w.Values) {
+			t.Fatalf("visitRaw row %d meta mismatch: kinds=%q uncached=%v", rawIdx, kinds, uncached)
+		}
+		for j, ptr := range w.Values {
+			wantVal := ""
+			if ptr != nil {
+				wantVal = *ptr
+			}
+			if values[j] != wantVal {
+				t.Fatalf("visitRaw row %d col %d = %q, want %q", rawIdx, j, values[j], wantVal)
+			}
+		}
+		rawIdx++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rawIdx != totalRows {
+		t.Fatalf("visitRaw emitted %d rows, want %d", rawIdx, totalRows)
+	}
+
+	// Verify frozen -> XLSX via visitRaw (using a capture without uncached formulas).
+	clean := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+	if err := clean.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"num", "empty", "nul", "utf8"}); err != nil {
+			return err
+		}
+		for i := range 5 {
+			n := fmt.Sprintf("9007199254740993.%d", i)
+			e := ""
+			u := fmt.Sprintf("中文%d", i)
+			if err := emit(sqlResultRow{Values: []*string{&n, &e, nil, &u}, Kinds: "nt0t"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	token := a.liveResults.add(clean)
+	w := reconcilePost(t, a, "/api/database/query", map[string]any{"snapshot": token, "output": "xlsx"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("frozen XLSX export via visitRaw failed: %d %s", w.Code, w.Body.String())
+	}
+	xml := exportCheckpointParts(t, w.Body.Bytes())["xl/worksheets/sheet1.xml"]
+	if !strings.Contains(xml, "9007199254740993.4") || !strings.Contains(xml, "中文4") {
+		t.Fatal("frozen visitRaw XLSX export missing expected content")
+	}
+
+	// Verify corrupt header is cleanly rejected.
+	if _, err := c.file.WriteAt([]byte("BADMAGIC"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.visit(t.Context(), capturePage{}, c.count, func(sqlResultRow) error { return nil }); err == nil {
+		t.Fatal("expected error for corrupt capture header in visit")
+	}
+	if err := c.visitRaw(t.Context(), capturePage{}, c.count, func([]string, string, []int) error { return nil }); err == nil {
+		t.Fatal("expected error for corrupt capture header in visitRaw")
+	}
+}
+
+func TestSQLCaptureStageBudgetFileLimitAndLockOrdering(t *testing.T) {
+	t.Run("cumulative budget enforcement and full release", func(t *testing.T) {
+		isolateTestStorage(t)
+		a := &App{}
+		defer a.Close()
+
+		payload := strings.Repeat("a", 2048)
+		stream := func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"p"}); err != nil {
+				return err
+			}
+			for range 5 {
+				v := payload
+				if err := emit(sqlResultRow{Values: []*string{&v}, Kinds: "t"}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		// Probe size of one capture.
+		probe := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+		if err := probe.freeze(t.Context(), stream); err != nil {
+			t.Fatal(err)
+		}
+		oneSize := probe.bytes
+		if a.sqlCaptureStageBudget().Used() != oneSize {
+			t.Fatalf("budget mismatch: used=%d bytes=%d", a.sqlCaptureStageBudget().Used(), oneSize)
+		}
+		probe.dispose()
+		if a.sqlCaptureStageBudget().Used() != 0 {
+			t.Fatalf("dispose leaked budget: %d", a.sqlCaptureStageBudget().Used())
+		}
+
+		// Configure tight budget holding 1 capture but not 2.
+		a.sqlCaptureBudget = taskmanager.NewByteBudget(oneSize + oneSize/2)
+		c1 := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+		if err := c1.freeze(t.Context(), stream); err != nil {
+			t.Fatal(err)
+		}
+		tok1 := a.liveResults.add(c1)
+
+		c2 := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+		err := c2.freeze(t.Context(), stream)
+		if i18n.ErrorKey(err) != "service.databaseQuery.captureStageBudgetExceeded" {
+			t.Fatalf("expected captureStageBudgetExceeded, got %v", err)
+		}
+		if a.sqlCaptureStageBudget().Used() != oneSize {
+			t.Fatalf("failed c2 leaked budget: used=%d want=%d", a.sqlCaptureStageBudget().Used(), oneSize)
+		}
+
+		// Removing c1 releases budget so c2 succeeds.
+		a.liveResults.remove(tok1)
+		if a.sqlCaptureStageBudget().Used() != 0 {
+			t.Fatalf("remove leaked budget: %d", a.sqlCaptureStageBudget().Used())
+		}
+		c3 := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+		if err := c3.freeze(t.Context(), stream); err != nil {
+			t.Fatalf("c3 should succeed after freeing budget: %v", err)
+		}
+		a.liveResults.add(c3)
+		a.Close()
+		if a.sqlCaptureStageBudget().Used() != 0 {
+			t.Fatalf("App.Close leaked capture budget: %d", a.sqlCaptureStageBudget().Used())
+		}
+	})
+
+	t.Run("per-file limit returns localized frozenExceedsSizeLimit", func(t *testing.T) {
+		isolateTestStorage(t)
+		a := &App{}
+		defer a.Close()
+		c := &sqlCapture{budget: a.sqlCaptureStageBudget(), fileLimit: 1024}
+		err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"x"}); err != nil {
+				return err
+			}
+			v := strings.Repeat("z", 2048)
+			return emit(sqlResultRow{Values: []*string{&v}, Kinds: "t"})
+		})
+		if i18n.ErrorKey(err) != "service.databaseQuery.frozenExceedsSizeLimit" {
+			t.Fatalf("expected frozenExceedsSizeLimit, got %v", err)
+		}
+		if a.sqlCaptureStageBudget().Used() != 0 {
+			t.Fatalf("file limit failure leaked budget: %d", a.sqlCaptureStageBudget().Used())
+		}
+	})
+
+	t.Run("serveCapturedSQL acquires exportSem before capture RLock", func(t *testing.T) {
+		isolateTestStorage(t)
+		a, err := New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+
+		c := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+		if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"a"}); err != nil {
+				return err
+			}
+			v := "1"
+			return emit(sqlResultRow{Values: []*string{&v}, Kinds: "n"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		token := a.liveResults.add(c)
+
+		// Saturate exportSem.
+		for range cap(a.exportSem) {
+			a.exportSem <- struct{}{}
+		}
+		defer func() {
+			for range cap(a.exportSem) {
+				<-a.exportSem
+			}
+		}()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		body, _ := json.Marshal(map[string]any{"snapshot": token, "output": "xlsx"})
+		req := httptest.NewRequest(http.MethodPost, "/api/database/query", strings.NewReader(string(body))).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.handleDatabaseQuery(rec, req)
+		}()
+
+		// Give goroutine time to block on exportSem, then remove/dispose capture.
+		// If exportSem were acquired AFTER c.mu.RLock(), liveResults.remove would deadlock!
+		time.Sleep(15 * time.Millisecond)
+		removed := make(chan struct{})
+		go func() {
+			defer close(removed)
+			a.liveResults.remove(token)
+		}()
+		select {
+		case <-removed:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatal("liveResults.remove deadlocked against serveCapturedSQL waiting on exportSem")
+		}
+		cancel()
+		<-done
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("cancelled blocked export got %d, want 409", rec.Code)
+		}
+	})
+}
+
+func TestLiveSQLRowCallbackReuseZeroAllocsAndSanitizeFastPath(t *testing.T) {
+	// Verify sanitizeLiveSQLValueKind fast path and fallback parity.
+	cases := []struct {
+		raw  string
+		kind byte
+		want byte
+	}{
+		{"42", onlinedb.Number, onlinedb.Number},
+		{"-12345.6789", onlinedb.Number, onlinedb.Number},
+		{"9007199254740993.125", onlinedb.Number, onlinedb.Number}, // >18 digits -> fallback
+		{"1.5e10", onlinedb.Number, onlinedb.Number},               // scientific -> fallback
+		{"NaN", onlinedb.Number, onlinedb.Text},
+		{"Infinity", onlinedb.Number, onlinedb.Text},
+		{"not-a-num", onlinedb.Number, onlinedb.Text},
+		{"00123", onlinedb.Text, onlinedb.Text},
+		{"", onlinedb.Null, onlinedb.Null},
+	}
+	for _, tc := range cases {
+		got := sanitizeLiveSQLValueKind(onlinedb.Value{Raw: tc.raw, Kind: tc.kind}, true)
+		if got != tc.want {
+			t.Fatalf("sanitizeLiveSQLValueKind(%q, %c) = %c, want %c", tc.raw, tc.kind, got, tc.want)
+		}
+	}
+
+	// Verify reuseBuffers=true performs 0 heap allocations per row in steady state.
+	input := []onlinedb.Value{
+		{Raw: "12345.67", Kind: onlinedb.Number},
+		{Raw: "hello", Kind: onlinedb.Text},
+		{Raw: "", Kind: onlinedb.Null},
+		{Raw: "", Kind: onlinedb.Text},
+	}
+	var lastKinds string
+	cb := makeLiveSQLRowCallback(true, true, func(row sqlResultRow) error {
+		lastKinds = row.Kinds
+		if row.Values[0] == nil || *row.Values[0] != "12345.67" || row.Values[2] != nil || row.Values[3] == nil || *row.Values[3] != "" {
+			t.Fatalf("unexpected row values: %+v", row)
+		}
+		return nil
+	})
+	// Warm up one row to allocate reusable buffers.
+	if err := cb(input); err != nil {
+		t.Fatal(err)
+	}
+	if lastKinds != "nt0t" {
+		t.Fatalf("unexpected kinds: %q", lastKinds)
+	}
+	allocs := testing.AllocsPerRun(200, func() {
+		if err := cb(input); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("makeLiveSQLRowCallback(reuseBuffers=true) allocated %.1f times/row, want 0", allocs)
+	}
+}
+
+func TestSQLCaptureFreezePanicReleasesBudgetAndStage(t *testing.T) {
+	isolateTestStorage(t)
+	a := &App{}
+	defer a.Close()
+
+	c := &sqlCapture{budget: a.sqlCaptureStageBudget()}
+	var panicked any
+	var stagePath string
+	var usedBeforePanic int64
+
+	func() {
+		defer func() {
+			panicked = recover()
+		}()
+		_ = c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"payload"}); err != nil {
+				return err
+			}
+			// Emit >64 KiB so bufio.Writer flushes to sqlStageWriter and reserves budget bytes.
+			chunk := strings.Repeat("p", 32<<10)
+			for range 4 {
+				v := chunk
+				if err := emit(sqlResultRow{Values: []*string{&v}, Kinds: "t"}); err != nil {
+					return err
+				}
+			}
+			stagePath = c.file.Name()
+			usedBeforePanic = a.sqlCaptureStageBudget().Used()
+			panic("simulated stream panic")
+		})
+	}()
+
+	if panicked != "simulated stream panic" {
+		t.Fatalf("expected simulated panic, got %v", panicked)
+	}
+	if usedBeforePanic <= 0 {
+		t.Fatalf("expected positive budget usage before panic, got %d", usedBeforePanic)
+	}
+	if used := a.sqlCaptureStageBudget().Used(); used != 0 {
+		t.Fatalf("sqlCaptureBudget leaked %d bytes after panic in freeze", used)
+	}
+	if stagePath != "" {
+		if _, err := os.Stat(stagePath); !os.IsNotExist(err) {
+			t.Fatalf("stage file leaked after panic in freeze: %v", err)
+		}
+	}
+}
+
+func TestCaptureBatchReaderRejectsCorruptLengthExceedingRemaining(t *testing.T) {
+	t.Run("bogus 200 MiB cell near EOF after earlier row does not allocate 200 MiB", func(t *testing.T) {
+		var buf []byte
+		firstVal := strings.Repeat("x", 256)
+		buf = append(buf, appendCaptureRow(nil, sqlResultRow{
+			Number: 1,
+			Kinds:  "t",
+			Values: []*string{&firstVal},
+		})...)
+		// Append a corrupted second row claiming a 200 MiB cell length right before EOF.
+		buf = binary.AppendUvarint(buf, 2)           // row number
+		buf = binary.AppendUvarint(buf, 1)           // kinds len
+		buf = append(buf, 't')                       // kinds
+		buf = binary.AppendUvarint(buf, 0)           // uncached len
+		buf = binary.AppendUvarint(buf, 1)           // ncols
+		buf = binary.AppendUvarint(buf, (200<<20)+1) // bogus 200 MiB cell tag
+		buf = append(buf, 'a', 'b', 'c')             // truncated payload at EOF
+
+		// Initialize remaining to (200 MiB + 100): a fixed maxBytes check would accept
+		// 200 MiB and call slices.Grow(arena, 200 MiB), whereas decrementing remaining
+		// drops below 200 MiB after Row 1 (>256 bytes) and rejects before growing.
+		reader := newCaptureBatchReader(bytes.NewReader(buf), (200<<20)+100)
+		_, err := reader.readBatch(2)
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
+			t.Fatalf("expected corrupt cell length error, got %v", err)
+		}
+		if cap(reader.arena) >= 1<<20 {
+			t.Fatalf("captureBatchReader over-allocated arena: cap=%d bytes", cap(reader.arena))
+		}
+	})
+
+	t.Run("corrupted on-disk capture file near EOF fails cleanly", func(t *testing.T) {
+		isolateTestStorage(t)
+		c := &sqlCapture{}
+		if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+			if err := begin([]string{"a"}); err != nil {
+				return err
+			}
+			v1, v2 := "hello", "world-payload-for-overwrite"
+			if err := emit(sqlResultRow{Number: 1, Kinds: "t", Values: []*string{&v1}}); err != nil {
+				return err
+			}
+			return emit(sqlResultRow{Number: 2, Kinds: "t", Values: []*string{&v2}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer c.dispose()
+
+		// Overwrite the second row right after the header + first row with a bogus 200 MiB cell length.
+		firstRow := appendCaptureRow(nil, sqlResultRow{
+			Number: 1,
+			Kinds:  "t",
+			Values: []*string{new("hello")},
+		})
+		var badRow []byte
+		badRow = binary.AppendUvarint(badRow, 2)
+		badRow = binary.AppendUvarint(badRow, 1)
+		badRow = append(badRow, 't')
+		badRow = binary.AppendUvarint(badRow, 0)
+		badRow = binary.AppendUvarint(badRow, 1)
+		badRow = binary.AppendUvarint(badRow, (200<<20)+1)
+		off := int64(len(sqlCaptureMagic) + len(firstRow))
+		if _, err := c.file.WriteAt(badRow, off); err != nil {
+			t.Fatal(err)
+		}
+
+		err := c.visit(t.Context(), capturePage{}, c.count, func(sqlResultRow) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
+			t.Fatalf("visit expected corrupt cell length error, got %v", err)
+		}
+		err = c.visitRaw(t.Context(), capturePage{}, c.count, func([]string, string, []int) error { return nil })
+		if err == nil || !strings.Contains(err.Error(), "corrupt frozen SQL capture cell length") {
+			t.Fatalf("visitRaw expected corrupt cell length error, got %v", err)
+		}
+	})
+}
+
+func BenchmarkSQLCaptureFreezeVisitAndRaw(b *testing.B) {
+	configureTestStorage(b.TempDir(), func(k, v string) error { b.Setenv(k, v); return nil })
+	const rows = 5000
+	const cols = 8
+	sampleVals := make([]string, cols)
+	samplePtrs := make([]*string, cols)
+	for j := range cols {
+		if j%2 == 0 {
+			sampleVals[j] = fmt.Sprintf("12345.%02d", j)
+		} else {
+			sampleVals[j] = fmt.Sprintf("customer-record-value-%04d", j)
+		}
+		samplePtrs[j] = &sampleVals[j]
+	}
+	colNames := make([]string, cols)
+	for j := range cols {
+		colNames[j] = fmt.Sprintf("col%d", j)
+	}
+	kinds := "ntntntnt"
+
+	b.Run("Freeze5k", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			c := &sqlCapture{}
+			err := c.freeze(b.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+				if err := begin(colNames); err != nil {
+					return err
+				}
+				for i := range rows {
+					if err := emit(sqlResultRow{Number: i + 1, Kinds: kinds, Values: samplePtrs}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			c.dispose()
+		}
+	})
+
+	c := &sqlCapture{}
+	if err := c.freeze(b.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin(colNames); err != nil {
+			return err
+		}
+		for i := range rows {
+			if err := emit(sqlResultRow{Number: i + 1, Kinds: kinds, Values: samplePtrs}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		b.Fatal(err)
+	}
+	defer c.dispose()
+
+	b.Run("Visit5k", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			n := 0
+			if err := c.visit(b.Context(), c.firstPage(), c.count, func(row sqlResultRow) error {
+				n += len(row.Values)
+				return nil
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("VisitRaw5k", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			n := 0
+			if err := c.visitRaw(b.Context(), c.firstPage(), c.count, func(values []string, kinds string, uncached []int) error {
+				n += len(values)
+				return nil
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

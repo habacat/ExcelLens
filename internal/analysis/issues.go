@@ -144,13 +144,13 @@ func (p issuePlan) visit(values map[string]Value, inputs []metricInput, included
 		if field.id == "" {
 			continue
 		}
-		v := inputs[i].value
+		v := inputs[i].valuePtr()
 		if v.MissingCache {
 			if err := emit("missing_cache", p.fields[field.id], "公式没有缓存结果，未参与该字段的统计"); err != nil {
 				return err
 			}
 		} else if field.needs.number && v.Text != "" && !inputs[i].hasNumber() {
-			if err := emit("number", p.fields[field.id], numberIssueReason(v)); err != nil {
+			if err := emit("number", p.fields[field.id], numberIssueReason(*v)); err != nil {
 				return err
 			}
 		}
@@ -176,13 +176,13 @@ func (p *issuePlan) visitSlots(values []Value, inputs []metricInput, included bo
 		if field.id == "" {
 			continue
 		}
-		v := inputs[i].value
+		v := inputs[i].valuePtr()
 		if v.MissingCache {
 			if err := emit("missing_cache", p.metricFields[i], "公式没有缓存结果，未参与该字段的统计"); err != nil {
 				return err
 			}
 		} else if field.needs.number && v.Text != "" && !inputs[i].hasNumber() {
-			if err := emit("number", p.metricFields[i], numberIssueReason(v)); err != nil {
+			if err := emit("number", p.metricFields[i], numberIssueReason(*v)); err != nil {
 				return err
 			}
 		}

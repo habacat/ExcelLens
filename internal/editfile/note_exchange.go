@@ -80,7 +80,7 @@ func (p *xlsxPackage) writeReviewNotes(ctx context.Context, dst io.Writer, items
 			add[name] = value
 		}
 	}
-	return opc.RewriteWithAdditions(ctx, dst, p.zip, add, func(f *zip.File) (opc.Change, error) {
+	return opc.RewriteWithAdditionsOptions(ctx, dst, p.zip, add, opcRewriteOptions(), func(f *zip.File) (opc.Change, error) {
 		raw, ok := n.updates[f.Name]
 		if !ok {
 			return opc.Change{}, nil

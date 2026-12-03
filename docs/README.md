@@ -5,6 +5,7 @@
 | 目录 / 文件 | 用途 |
 | --- | --- |
 | [user/sql.md](user/sql.md) | 工作表查询、编辑副本和在线浏览 |
+| [releases/1.25.4.md](releases/1.25.4.md) | R14–R18 处置、全栈根因优化、对抗审计与实测验证 |
 | [releases/1.25.2.md](releases/1.25.2.md) | 固化分页、工作区校验、原生下载和综合性能 |
 | [releases/1.25.3.md](releases/1.25.3.md) | SQL 完整性、工作簿速度和最终交付验证 |
 | [releases/1.25.1.md](releases/1.25.1.md) | SQL 审计、在线结果固化与流式导出 |

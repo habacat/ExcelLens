@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"excellens/internal/formats"
+	"excellens/internal/zipread"
 )
 
 type conditionalInput struct {
@@ -60,6 +61,7 @@ func (r *conditionalRead) readForeignPrefix(meta SheetMeta, row, col int) (CellD
 		return CellData{}, err
 	}
 	defer archive.Close()
+	zipread.UseDeflate(&archive.Reader)
 	if len(archive.File) > maxArchiveEntries || fingerprintZip(archive.File) != r.w.Fingerprint {
 		return CellData{}, errors.New("来源已改变，请重新打开工作簿")
 	}

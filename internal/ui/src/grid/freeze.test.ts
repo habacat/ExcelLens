@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import type { ApiRequestOptions } from '../contracts/common.ts';
 import type { SheetViewportResponse } from '../contracts/workbook.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
-import { FrozenPanes } from './freeze.ts';
+import {
+  FrozenPanes,
+  invalidateGridClientSize,
+  readGridClientSize,
+  setGridClientSize,
+} from './freeze.ts';
 import { createInitialWorkbookState, type ViewportRequest } from './state.ts';
 
 const tick = (): Promise<void> =>
@@ -206,6 +211,49 @@ test('a current frozen read still propagates genuine source failures', async () 
       'A failed part releases its sibling reads',
     );
     h.panes.reset();
+  } finally {
+    h.restore();
+  }
+});
+
+test('frozen pane requests use compact=1 and grid client-size cache avoids live reads until invalidated', async () => {
+  const h = fixture();
+  try {
+    const reading = h.pending(h.panes.refresh(true));
+    await tick();
+    assert.ok(h.calls.length > 0);
+    for (const call of h.calls) {
+      assert.ok(call.url.includes('compact=1'), `expected compact=1 in ${call.url}`);
+    }
+    h.panes.reset();
+    await Promise.allSettled([reading]);
+
+    const el = document.createElement('div');
+    let reads = 0;
+    Object.defineProperty(el, 'clientWidth', {
+      get: () => {
+        reads++;
+        return 820;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(el, 'clientHeight', {
+      get: () => {
+        reads++;
+        return 540;
+      },
+      configurable: true,
+    });
+    assert.deepEqual(readGridClientSize(el), { width: 820, height: 540 });
+    assert.equal(reads, 2);
+
+    setGridClientSize(el, 900, 600);
+    assert.deepEqual(readGridClientSize(el), { width: 900, height: 600 });
+    assert.equal(reads, 2, 'cached client size returns without re-reading layout properties');
+
+    invalidateGridClientSize(el);
+    assert.deepEqual(readGridClientSize(el), { width: 820, height: 540 });
+    assert.equal(reads, 4, 'invalidation restores live layout measurement');
   } finally {
     h.restore();
   }

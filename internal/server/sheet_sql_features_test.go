@@ -16,6 +16,7 @@ import (
 	"excellens/internal/analysis"
 	"excellens/internal/editdoc"
 	"excellens/internal/onlinedb"
+	"excellens/internal/sheetsql"
 	"excellens/internal/workbook"
 )
 
@@ -1103,6 +1104,161 @@ func TestSheetSQLRound2ReviewFixes(t *testing.T) {
 					t.Fatalf("canonical mismatch for %q: (%d,%d,%d) vs (%d,%d,%d)", raw, gLo, gHi, gSc, wLo, wHi, wSc)
 				}
 			}
+		}
+	}
+}
+
+func TestSheetSQLPredicatesPackedKeysTopKAndUnionPassThrough(t *testing.T) {
+	// 1. O(1) IN / NOT IN 3-valued NULL, cross-type, textAmounts, and >59-bit/negative numbers.
+	inCases := []struct {
+		name        string
+		op          string
+		lits        []sheetsql.Literal
+		cell        sqlCell
+		ok          bool
+		textAmounts bool
+		want        bool
+	}{
+		{"in_text_hit", "IN", []sheetsql.Literal{{Kind: "text", Text: "a"}, {Kind: "text", Text: "b"}}, sqlCell{typ: "s", raw: "b"}, true, false, true},
+		{"in_text_with_null_hit", "IN", []sheetsql.Literal{{Kind: "null"}, {Kind: "text", Text: "a"}}, sqlCell{typ: "s", raw: "a"}, true, false, true},
+		{"not_in_text_with_null_miss", "NOT IN", []sheetsql.Literal{{Kind: "null"}, {Kind: "text", Text: "b"}}, sqlCell{typ: "s", raw: "a"}, true, false, false},
+		{"not_in_text_with_null_hit", "NOT IN", []sheetsql.Literal{{Kind: "null"}, {Kind: "text", Text: "a"}}, sqlCell{typ: "s", raw: "a"}, true, false, false},
+		{"not_in_text_clean_miss", "NOT IN", []sheetsql.Literal{{Kind: "text", Text: "b"}, {Kind: "text", Text: "c"}}, sqlCell{typ: "s", raw: "a"}, true, false, true},
+		{"not_in_mixed_text_amount_true", "NOT IN", []sheetsql.Literal{{Kind: "text", Text: "foo"}, {Kind: "number", Text: "200"}}, sqlCell{typ: "inlineStr", raw: "100"}, true, true, true},
+		{"in_mixed_text_amount_hit", "IN", []sheetsql.Literal{{Kind: "text", Text: "foo"}, {Kind: "number", Text: "100.00"}}, sqlCell{typ: "inlineStr", raw: "100"}, true, true, true},
+		{"not_in_mixed_text_non_num", "NOT IN", []sheetsql.Literal{{Kind: "text", Text: "foo"}, {Kind: "number", Text: "200"}}, sqlCell{typ: "inlineStr", raw: "bar"}, true, true, false},
+		{"in_num_packed_decimal", "IN", []sheetsql.Literal{{Kind: "number", Text: "12.50"}, {Kind: "number", Text: "-7.25"}, {Kind: "number", Text: "9007199254740993.125"}}, sqlCell{typ: "n", raw: "12.5"}, true, false, true},
+		{"in_num_neg", "IN", []sheetsql.Literal{{Kind: "number", Text: "12.50"}, {Kind: "number", Text: "-7.25"}}, sqlCell{typ: "n", raw: "-7.250"}, true, false, true},
+		{"in_num_large", "IN", []sheetsql.Literal{{Kind: "number", Text: "9007199254740993.125"}}, sqlCell{typ: "n", raw: "9007199254740993.1250"}, true, false, true},
+		{"in_bool_hit", "IN", []sheetsql.Literal{{Kind: "boolean", Text: "true"}, {Kind: "null"}}, sqlCell{typ: "b", raw: "1"}, true, false, true},
+		{"not_in_bool_mixed_unknown", "NOT IN", []sheetsql.Literal{{Kind: "boolean", Text: "false"}, {Kind: "text", Text: "TRUE"}}, sqlCell{typ: "b", raw: "1"}, true, false, false},
+		{"not_in_null_cell", "NOT IN", []sheetsql.Literal{{Kind: "text", Text: "a"}}, sqlCell{}, false, false, false},
+	}
+	for _, tc := range inCases {
+		pred, err := compileSQLTest(1, sheetsql.Condition{Op: tc.op, Values: tc.lits})
+		if err != nil {
+			t.Fatalf("%s: compileSQLTest: %v", tc.name, err)
+		}
+		if got := evalSQLTestOnCellPtr(&tc.cell, tc.ok, tc.textAmounts, &pred); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. Multi-wildcard LIKE and UTF-8 underscore matching.
+	likeCases := []struct {
+		pattern, text string
+		want          bool
+	}{
+		{"foo%bar%baz", "fooXXbarYYbaz", true},
+		{"foo%bar%baz", "fooXXbarYYba", false},
+		{"foo%bar%baz", "XfooXXbarYYbaz", false},
+		{"%a%b%", "xayb", true},
+		{"%a%b%", "xbya", false},
+		{"a%%b", "ab", true},
+		{"a%%b", "a", false},
+		{"a%%b", "aba", false},
+		{"甲_乙%丙", "甲中乙123丙", true},
+		{"甲_乙%丙", "甲乙123丙", false},
+	}
+	for _, tc := range likeCases {
+		p := compileSQLLike(tc.pattern)
+		if got := p.matches(tc.text); got != tc.want {
+			t.Fatalf("LIKE(%q, %q) = %v want %v", tc.pattern, tc.text, got, tc.want)
+		}
+	}
+
+	// 3. isPlainExactDecimal soundness against analysis.ParseResultNumber.
+	for _, s := range []string{
+		"", "+", "-", ".", "+.", "-.", "0", "-0", "+0.0", ".5", "5.", "1..2",
+		"9007199254740993.125", "-123456789012345678901234567890123456",
+		"1234567890123456789012345678901234567", "1e5", "1,000", " 12", "12 ", "abc",
+	} {
+		if isPlainExactDecimal(s) {
+			if _, ok := analysis.ParseResultNumber(s); !ok {
+				t.Fatalf("isPlainExactDecimal(%q) = true, but ParseResultNumber rejected it", s)
+			}
+		}
+	}
+
+	// 4. GROUP BY packed numeric keys + COUNT(DISTINCT) + ORDER BY LIMIT Top-K stability + UNION ALL pass-through sink.
+	isolateTestStorage(t)
+	app, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	var csv strings.Builder
+	csv.WriteString("grp,val\n")
+	for i := 0; i < 400; i++ {
+		// 100 distinct decimal groups (0.25 .. 25.00), 4 rows each, with equal counts to test Top-K tie-break stability.
+		g := i % 100
+		fmt.Fprintf(&csv, "%d.%02d,%d.5\n", g/4, (g%4)*25, i%10)
+	}
+	path := filepath.Join(t.TempDir(), "agg.csv")
+	if err := os.WriteFile(path, []byte(csv.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	wb := app.currentWorkbook()
+	if _, err := wb.BuildIndex(wb.Sheets[0], nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	runSQL := func(q string) sheetSQLResult {
+		t.Helper()
+		return decodeResponse[sheetSQLResult](t, sqlHTTP(t, app, sheetSQLRequest{Book: sourceBookID(wb), Sheet: wb.Sheets[0].Name, Header: 1, SQL: q}))
+	}
+	// Top-K heap path (100 groups, LIMIT 5 -> 5 < 100/4=25) with tied sort keys.
+	qTopK := "SELECT grp, COUNT(*) AS cnt, COUNT(DISTINCT val) AS dv FROM sheet GROUP BY grp ORDER BY cnt DESC LIMIT 5 OFFSET 2"
+	res := runSQL(qTopK)
+	if len(res.Rows) != 5 {
+		t.Fatalf("expected 5 Top-K rows, got %d", len(res.Rows))
+	}
+	// Verify exact match against full-sort result (LIMIT 100 -> takes full sort, slice [2:7]).
+	resFull := runSQL("SELECT grp, COUNT(*) AS cnt, COUNT(DISTINCT val) AS dv FROM sheet GROUP BY grp ORDER BY cnt DESC LIMIT 100")
+	for i := range 5 {
+		gotG, wantG := *res.Rows[i].Values[0], *resFull.Rows[i+2].Values[0]
+		gotDV, wantDV := *res.Rows[i].Values[2], *resFull.Rows[i+2].Values[2]
+		if gotG != wantG || gotDV != wantDV {
+			t.Fatalf("Top-K mismatch at %d: got (%s, dv=%s) want (%s, dv=%s)", i, gotG, gotDV, wantG, wantDV)
+		}
+	}
+
+	// UNION ALL pass-through streaming to s.sink with OFFSET + LIMIT.
+	unionSQL := "SELECT grp, val FROM sheet WHERE grp BETWEEN 0 AND 1 UNION ALL SELECT grp, val FROM sheet WHERE grp BETWEEN 2 AND 3 LIMIT 15 OFFSET 5"
+	wantUnion := runSQL(unionSQL)
+	stmt, err := sheetsql.Parse(unionSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binder := sqlBinder{app: app, wb: wb, req: sheetSQLRequest{SQL: unionSQL, Book: sourceBookID(wb), Sheet: wb.Sheets[0].Name, Header: 1}, plan: &sqlExecutionPlan{}}
+	src, bound, err := binder.bind(t.Context(), stmt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamed []sqlResultRow
+	src.strictOutput = true
+	src.sink = func(row sqlResultRow) error {
+		cp := sqlResultRow{Kinds: row.Kinds, Values: make([]*string, len(row.Values))}
+		for i, p := range row.Values {
+			if p != nil {
+				s := *p
+				cp.Values[i] = &s
+			}
+		}
+		streamed = append(streamed, cp)
+		return nil
+	}
+	if _, err := src.execute(t.Context(), bound, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(streamed) != len(wantUnion.Rows) {
+		t.Fatalf("UNION ALL pass-through count=%d want %d", len(streamed), len(wantUnion.Rows))
+	}
+	for i := range streamed {
+		if streamed[i].Kinds != wantUnion.Rows[i].Kinds || *streamed[i].Values[0] != *wantUnion.Rows[i].Values[0] || *streamed[i].Values[1] != *wantUnion.Rows[i].Values[1] {
+			t.Fatalf("UNION ALL pass-through row %d mismatch", i)
 		}
 	}
 }

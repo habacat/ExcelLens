@@ -2,14 +2,12 @@ package workbook
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
-	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
-	"sync"
 	"time"
 
 	"excellens/internal/formats"
@@ -437,453 +435,6 @@ func (s *filterScanner) publishColumns() {
 	}
 }
 
-// filterWorkerState holds per-worker scratch used by both serial and parallel
-// row evaluation so both paths execute the exact same filter/sort logic.
-type filterWorkerState struct {
-	s          *filterScanner
-	file       *os.File
-	stream     indexedStream
-	cells      []CellData
-	decoded    []CellData
-	exists     []bool
-	hasCell    []bool
-	sstIDs     []int
-	rawSlices  [][]byte
-	rawIsText  []bool
-	slotMatch  []uint8 // 0=undecided, 1=fail, 2=pass (from chunkColumnDict text rule cache)
-	dStarts    []int
-	dEnds      []int
-	builders   []*cachedColumn    // non-nil only on serial scan
-	chunkDicts []*chunkColumnDict // non-nil only on parallel scan
-}
-
-func newFilterWorkerState(s *filterScanner, f *os.File, maxEnd int64, builders []*cachedColumn, chunkDicts []*chunkColumnDict) *filterWorkerState {
-	nCols := len(s.columns)
-	ws := &filterWorkerState{
-		s:          s,
-		file:       f,
-		stream:     indexedStream{f: f, idx: s.idx, sequential: !s.isODS, maxEnd: maxEnd},
-		cells:      make([]CellData, nCols),
-		decoded:    make([]CellData, 0, max(1, len(s.missing))),
-		exists:     make([]bool, nCols),
-		hasCell:    make([]bool, nCols),
-		sstIDs:     make([]int, nCols),
-		rawSlices:  make([][]byte, nCols),
-		rawIsText:  make([]bool, nCols),
-		slotMatch:  make([]uint8, nCols),
-		dStarts:    make([]int, nCols),
-		dEnds:      make([]int, nCols),
-		builders:   builders,
-		chunkDicts: chunkDicts,
-	}
-	return ws
-}
-
-func (ws *filterWorkerState) release() {
-	ws.stream.release()
-}
-
-func (ws *filterWorkerState) hasAnyActiveBuilder() bool {
-	for _, b := range ws.builders {
-		if b != nil {
-			return true
-		}
-	}
-	for _, d := range ws.chunkDicts {
-		if d != nil && !d.aborted {
-			return true
-		}
-	}
-	return false
-}
-
-func (ws *filterWorkerState) recordCellBuilders(pos int) {
-	if ws.builders != nil {
-		for slot, builder := range ws.builders {
-			if builder != nil {
-				if ws.exists[slot] && !ws.hasCell[slot] {
-					kind := byte(3)
-					if ws.rawIsText[slot] {
-						kind = 2
-					}
-					ws.builders[slot] = writeColumnCacheBytes(builder, pos, ws.rawSlices[slot], kind)
-				} else {
-					ws.builders[slot] = writeColumnCache(builder, pos, ws.cells[slot], ws.exists[slot])
-				}
-			}
-		}
-	}
-	if ws.chunkDicts != nil {
-		for slot, d := range ws.chunkDicts {
-			if d == nil || d.aborted {
-				continue
-			}
-			if !ws.exists[slot] {
-				if pass, decided := d.writeTextBytesAndMatch(pos, nil, false); decided {
-					if pass {
-						ws.slotMatch[slot] = 2
-					} else {
-						ws.slotMatch[slot] = 1
-					}
-				}
-			} else if !ws.hasCell[slot] {
-				if ws.rawIsText[slot] {
-					if pass, decided := d.writeTextBytesAndMatch(pos, ws.rawSlices[slot], true); decided {
-						if pass {
-							ws.slotMatch[slot] = 2
-						} else {
-							ws.slotMatch[slot] = 1
-						}
-					}
-				} else {
-					d.writeRawBytes(pos, ws.rawSlices[slot], 3)
-				}
-			} else if sstID := ws.sstIDs[slot]; sstID >= 0 {
-				d.writeSSTCell(pos, sstID, ws.cells[slot].Raw)
-			} else {
-				d.writeCell(pos, ws.cells[slot], true)
-			}
-		}
-	}
-}
-
-// evalRow evaluates one row at position pos using two-phase late materialization
-// and zero-alloc byte paths for ELNROW03 dense text and standard XLSX XML rows.
-// When matched is true (and !header), ws.cells / ws.exists contain all sortSlots.
-func (ws *filterWorkerState) evalRow(pos int, header, needSortKeys bool) (bool, error) {
-	s := ws.s
-	nCols := len(s.columns)
-	for i := 0; i < nCols; i++ {
-		ws.exists[i] = false
-		ws.hasCell[i] = false
-		ws.sstIDs[i] = -1
-		ws.slotMatch[i] = 0
-	}
-
-	// Fast path when all columns are already cached.
-	if s.cached {
-		if header {
-			return false, nil
-		}
-		for _, rule := range s.prepared {
-			slot := rule.slot
-			if !ws.hasCell[slot] {
-				ws.cells[slot], ws.exists[slot] = cacheCell(s.views[slot], pos)
-				ws.hasCell[slot] = true
-			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
-				return false, nil
-			}
-		}
-		if needSortKeys {
-			for _, slot := range s.sortSlots {
-				if !ws.hasCell[slot] {
-					ws.cells[slot], ws.exists[slot] = cacheCell(s.views[slot], pos)
-					ws.hasCell[slot] = true
-				}
-			}
-		}
-		return true, nil
-	}
-
-	// Pre-check cached rule columns before touching the row bytes if no column
-	// builders need this row (zero I/O decoding on rejected rows!).
-	needBuilders := ws.hasAnyActiveBuilder()
-	if !header && !needBuilders && len(s.prepared) > 0 {
-		for _, rule := range s.prepared {
-			view := s.views[rule.slot]
-			if view == nil {
-				continue
-			}
-			slot := rule.slot
-			if !ws.hasCell[slot] {
-				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
-				ws.hasCell[slot] = true
-			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
-				return false, nil
-			}
-		}
-	}
-
-	// Header rows without active column builders need no cell reads at all.
-	if header && !needBuilders {
-		return false, nil
-	}
-
-	// ODS always uses the indexed stream decoder.
-	if s.isODS {
-		return ws.evalGenericRow(pos, header, needSortKeys, nil, RowOffset{})
-	}
-
-	rawRow, off, err := ws.stream.readRaw(pos)
-	if err != nil {
-		return false, err
-	}
-
-	if s.isExternal {
-		matched, handled, err := ws.evalDenseExternalRow(pos, header, needSortKeys, rawRow)
-		if err != nil || handled {
-			return matched, err
-		}
-		return ws.evalGenericRow(pos, header, needSortKeys, rawRow, off)
-	}
-
-	matched, handled, err := ws.evalFastXLSXRow(pos, header, needSortKeys, rawRow)
-	if err != nil || handled {
-		return matched, err
-	}
-	return ws.evalGenericRow(pos, header, needSortKeys, rawRow, off)
-}
-
-func (ws *filterWorkerState) evalDenseExternalRow(pos int, header, needSortKeys bool, data []byte) (matched, handled bool, err error) {
-	if len(data) == 0 {
-		return false, true, io.ErrUnexpectedEOF
-	}
-	var count uint64
-	p := 0
-	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
-		count = denseTextRowFlag | uint64(data[0]&0x7f)
-		p = 3
-	} else if b := data[0]; b < 0x80 {
-		count = uint64(b)
-		p = 1
-	} else {
-		v, n := binary.Uvarint(data)
-		if n <= 0 {
-			return false, true, errors.New("外部行缓存的整数编码损坏")
-		}
-		count = v
-		p = n
-	}
-	if count&denseTextRowFlag == 0 {
-		return false, false, nil
-	}
-	cols := count &^ denseTextRowFlag
-	if cols == 0 || cols > formats.ExcelColumns {
-		return false, true, errors.New("外部行缓存列数损坏")
-	}
-
-	s := ws.s
-	maxNeeded := s.last
-	for col := 1; col <= int(cols); col++ {
-		if p >= len(data) {
-			return false, true, io.ErrUnexpectedEOF
-		}
-		var size uint64
-		if b := data[p]; b < 0x80 {
-			size = uint64(b)
-			p++
-		} else {
-			v, n := binary.Uvarint(data[p:])
-			if n <= 0 {
-				return false, true, errors.New("外部行缓存的整数编码损坏")
-			}
-			size = v
-			p += n
-		}
-		if size > maxExternalCell || size > uint64(len(data)-p) {
-			return false, true, errors.New("外部行缓存单元格长度损坏")
-		}
-		if col <= maxNeeded && size > 0 {
-			if slot := s.slotOf(col); slot >= 0 && s.views[slot] == nil {
-				ws.dStarts[slot] = p
-				ws.dEnds[slot] = p + int(size)
-				ws.exists[slot] = true
-			}
-		}
-		p += int(size)
-	}
-	if p != len(data) {
-		return false, true, errors.New("外部行缓存存在多余字节")
-	}
-
-	// Update column cache builders directly from borrowed bytes (0 allocs for dictionary hits).
-	if ws.builders != nil {
-		for slot, builder := range ws.builders {
-			if builder != nil {
-				if ws.exists[slot] {
-					ws.builders[slot] = writeColumnCacheBytes(builder, pos, data[ws.dStarts[slot]:ws.dEnds[slot]], 2)
-				}
-			}
-		}
-	}
-	if ws.chunkDicts != nil {
-		for slot, d := range ws.chunkDicts {
-			if d != nil && !d.aborted {
-				var raw []byte
-				ok := ws.exists[slot]
-				if ok {
-					raw = data[ws.dStarts[slot]:ws.dEnds[slot]]
-				}
-				if pass, decided := d.writeTextBytesAndMatch(pos, raw, ok); decided {
-					if pass {
-						ws.slotMatch[slot] = 2
-					} else {
-						ws.slotMatch[slot] = 1
-					}
-				}
-			}
-		}
-	}
-	if header {
-		return false, true, nil
-	}
-
-	// Evaluate all filter rules (O(1) chunkDict cache or zero-alloc bytes).
-	for _, rule := range s.prepared {
-		slot := rule.slot
-		if view := s.views[slot]; view != nil {
-			if !ws.hasCell[slot] {
-				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
-				ws.hasCell[slot] = true
-			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
-				return false, true, nil
-			}
-			continue
-		}
-		if sm := ws.slotMatch[slot]; sm != 0 {
-			if sm == 1 {
-				return false, true, nil
-			}
-			continue
-		}
-		var raw []byte
-		ok := ws.exists[slot]
-		if ok {
-			raw = data[ws.dStarts[slot]:ws.dEnds[slot]]
-		}
-		if !matchCompiledFilterBytes(raw, true, ok, rule) {
-			return false, true, nil
-		}
-	}
-
-	// Materialize sort keys ONLY for matched rows.
-	if needSortKeys {
-		for _, slot := range s.sortSlots {
-			if view := s.views[slot]; view != nil {
-				if !ws.hasCell[slot] {
-					ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
-					ws.hasCell[slot] = true
-				}
-				continue
-			}
-			if ws.exists[slot] && !ws.hasCell[slot] {
-				val := string(data[ws.dStarts[slot]:ws.dEnds[slot]])
-				ws.cells[slot] = CellData{Col: s.columns[slot], Raw: val, Display: val, Type: "inlineStr"}
-				ws.hasCell[slot] = true
-			}
-		}
-	}
-	return true, true, nil
-}
-
-func (ws *filterWorkerState) evalGenericRow(pos int, header, needSortKeys bool, rawRow []byte, off RowOffset) (bool, error) {
-	s := ws.s
-	for slot := range s.columns {
-		if s.views[slot] == nil {
-			ws.exists[slot] = false
-			ws.hasCell[slot] = false
-			ws.sstIDs[slot] = -1
-			ws.slotMatch[slot] = 0
-		}
-	}
-	first, last := s.first, s.last
-	colFilter := &s.allColFilter
-	formatVal := s.allNeedsFormat
-	var selected map[int]struct{}
-	if s.lateMaterialize {
-		first, last = s.ruleFirst, s.ruleLast
-		colFilter = &s.missingRuleFilter
-		formatVal = true
-		if s.isODS {
-			selected = s.missingRuleMap
-		}
-	} else if s.isODS {
-		selected = s.missing
-	}
-
-	if first <= last {
-		opts := RowReadOptions{FormatValue: formatVal, OmitRef: true, colFilter: colFilter, cellScratch: &ws.decoded}
-		var row RowData
-		var err error
-		if s.isODS {
-			row, err = ws.stream.readWithOptions(s.w, pos, first, last, selected, opts)
-		} else if s.isExternal {
-			row, err = s.w.decodeExternalRow(rawRow, off.Number, first, last, nil, opts)
-		} else {
-			row, err = s.w.readRowFromFileWithOptions(ws.file, s.idx, pos, first, last, nil, opts)
-		}
-		if err != nil {
-			return false, err
-		}
-		for _, cell := range row.Cells {
-			if slot := s.slotOf(cell.Col); slot >= 0 && s.views[slot] == nil {
-				ws.cells[slot] = cell
-				ws.exists[slot] = true
-				ws.hasCell[slot] = true
-			}
-		}
-		clear(ws.decoded[:min(len(row.Cells), cap(ws.decoded))])
-	}
-
-	ws.recordCellBuilders(pos)
-	if header {
-		return false, nil
-	}
-
-	for _, rule := range s.prepared {
-		slot := rule.slot
-		if view := s.views[slot]; view != nil {
-			if !ws.hasCell[slot] {
-				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
-				ws.hasCell[slot] = true
-			}
-		}
-		if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
-			return false, nil
-		}
-	}
-
-	if needSortKeys {
-		if s.lateMaterialize && s.hasMissingSortOnly {
-			var sortSel map[int]struct{}
-			if s.isODS {
-				sortSel = s.missingSortOnlyMap
-			}
-			opts := RowReadOptions{FormatValue: s.sortOnlyNeedsFormat, OmitRef: true, colFilter: &s.missingSortOnlyFilter, cellScratch: &ws.decoded}
-			var row RowData
-			var err error
-			if s.isODS {
-				row, err = ws.stream.readWithOptions(s.w, pos, s.sortOnlyFirst, s.sortOnlyLast, sortSel, opts)
-			} else if s.isExternal {
-				row, err = s.w.decodeExternalRow(rawRow, off.Number, s.sortOnlyFirst, s.sortOnlyLast, nil, opts)
-			} else {
-				row, err = s.w.readRowFromFileWithOptions(ws.file, s.idx, pos, s.sortOnlyFirst, s.sortOnlyLast, nil, opts)
-			}
-			if err != nil {
-				return false, err
-			}
-			for _, cell := range row.Cells {
-				if slot := s.slotOf(cell.Col); slot >= 0 && s.views[slot] == nil {
-					ws.cells[slot] = cell
-					ws.exists[slot] = true
-					ws.hasCell[slot] = true
-				}
-			}
-			clear(ws.decoded[:min(len(row.Cells), cap(ws.decoded))])
-		}
-		for _, slot := range s.sortSlots {
-			if view := s.views[slot]; view != nil && !ws.hasCell[slot] {
-				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
-				ws.hasCell[slot] = true
-			}
-		}
-	}
-	return true, nil
-}
-
 func (s *filterScanner) scan(ctx context.Context, start, headerRow int, visit func(int, bool) error, recordDone func(int) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -895,39 +446,86 @@ func (s *filterScanner) scan(ctx context.Context, start, headerRow int, visit fu
 	}
 	if len(filters) > 0 {
 		needSort := len(s.sortSlots) > 0
-		var mask uint64
-		for position := start; position < end; position++ {
-			if position&31 == 0 {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			}
-			header := headerRow > 0 && s.idx.RowAt(position).Number <= headerRow
-			if (position-start)%64 == 0 {
-				mask = dictionaryBlockMask(filters, position, min(position+64, end))
-			}
-			matched := mask&1 != 0
-			mask >>= 1
-			if header || matched {
-				if matched && !header && needSort {
-					if err := s.readSortSlots(position); err != nil {
+		checkHeader := headerRow > 0
+		if recordDone == nil {
+			pos := start
+			for pos < end && checkHeader {
+				if (pos-start)&4095 == 0 {
+					if err := ctx.Err(); err != nil {
 						return err
 					}
 				}
-				if err := visit(position, header); err != nil {
+				if s.idx.RowAt(pos).Number > headerRow {
+					break
+				}
+				if err := visit(pos, true); err != nil {
 					return err
 				}
+				pos++
 			}
-			if recordDone != nil {
+			blocks := 0
+			for blockStart := pos; blockStart < end; blockStart += 64 {
+				if blocks&63 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				blocks++
+				mask := dictionaryBlockMask(filters, blockStart, min(blockStart+64, end))
+				if mask == 0 {
+					continue
+				}
+				for mask != 0 {
+					bit := bits.TrailingZeros64(mask)
+					mask &= mask - 1
+					p := blockStart + bit
+					if needSort {
+						if err := s.readSortSlots(p); err != nil {
+							return err
+						}
+					}
+					if err := visit(p, false); err != nil {
+						return err
+					}
+				}
+			}
+			return ctx.Err()
+		}
+		for blockStart := start; blockStart < end; blockStart += 64 {
+			blockEnd := min(blockStart+64, end)
+			mask := dictionaryBlockMask(filters, blockStart, blockEnd)
+			for position := blockStart; position < blockEnd; position++ {
+				if position&31 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				header := false
+				if checkHeader {
+					if s.idx.RowAt(position).Number <= headerRow {
+						header = true
+					} else {
+						checkHeader = false
+					}
+				}
+				matched := mask&1 != 0
+				mask >>= 1
+				if header || matched {
+					if matched && !header && needSort {
+						if err := s.readSortSlots(position); err != nil {
+							return err
+						}
+					}
+					if err := visit(position, header); err != nil {
+						return err
+					}
+				}
 				if err := recordDone(position + 1); err != nil {
 					return err
 				}
 			}
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return nil
+		return ctx.Err()
 	}
 
 	ws := newFilterWorkerState(s, s.file, 0, s.builders, nil)
@@ -937,13 +535,21 @@ func (s *filterScanner) scan(ctx context.Context, start, headerRow int, visit fu
 	ws.cells = s.cells
 	ws.exists = s.exists
 	needSort := len(s.sortSlots) > 0
+	checkHeader := headerRow > 0
 	for position := start; position < end; position++ {
 		if position&31 == 0 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
-		header := headerRow > 0 && s.idx.RowAt(position).Number <= headerRow
+		header := false
+		if checkHeader {
+			if s.idx.RowAt(position).Number <= headerRow {
+				header = true
+			} else {
+				checkHeader = false
+			}
+		}
 		matched, err := ws.evalRow(position, header, needSort)
 		if err != nil {
 			return err
@@ -987,853 +593,6 @@ func addFilterSortRecord(ctx context.Context, sorter *rowindex.RowSorter, scanne
 		}
 	}
 	return sorter.Add(ctx, position, scratch)
-}
-
-var (
-	parallelDictSortChunkRows        = 4096
-	parallelSortChunkByteCapOverride int64 // test hook; 0 uses QuerySortMemoryBytes/(maxInFlight*4)
-)
-
-func parallelSortChunkByteBudget(maxInFlight int) int64 {
-	if parallelSortChunkByteCapOverride > 0 {
-		return parallelSortChunkByteCapOverride
-	}
-	div := int64(max(1, maxInFlight) * 4)
-	return max(int64(256<<10), formats.QuerySortMemoryBytes/div)
-}
-
-type filterChunkResult struct {
-	chunkID      int
-	startPos     int
-	endPos       int
-	processedEnd int // < endPos if worker hit chunkByteBudget; consumer drains remainder
-	headers      []int
-	matched      []int
-	sortVals     []sortValue // flattened: len == len(matched) * len(keys)
-	chunkDicts   []*chunkColumnDict
-	err          error
-}
-
-func (w *Workbook) filterRowOrderParallel(
-	ctx context.Context,
-	idx *SheetIndex,
-	scanner *filterScanner,
-	keys []SortKey,
-	opts FilterOptions,
-	order *rowindex.RowOrderBuilder,
-	sorter *rowindex.RowSorter,
-	progress func(int, int),
-) error {
-	total := idx.RowCount()
-	workers := min(runtime.GOMAXPROCS(0), 6)
-	if workers < 2 {
-		workers = 2
-	}
-	chunkSize := 16384
-	if sorter != nil && len(scanner.prepared) == 0 {
-		chunkSize = 4096
-	} else if total >= 256*1024 {
-		chunkSize = 32768
-	}
-	if total < workers*chunkSize {
-		chunkSize = max(4096, (total+workers-1)/workers)
-	}
-	numChunks := (total + chunkSize - 1) / chunkSize
-	if workers > numChunks {
-		workers = numChunks
-	}
-	maxInFlight := min(numChunks, workers*2)
-	var chunkByteBudget int64
-	if sorter != nil {
-		chunkByteBudget = parallelSortChunkByteBudget(maxInFlight)
-	}
-
-	// Build low-cardinality dictionary caches ONLY for uncached filter columns
-	// (never for high-cardinality sort-only columns).
-	var cacheRuleSlots []int
-	if total >= 1024 && len(scanner.ruleSlots) > 0 {
-		for _, slot := range scanner.ruleSlots {
-			if scanner.views[slot] == nil {
-				cacheRuleSlots = append(cacheRuleSlots, slot)
-			}
-		}
-		if len(cacheRuleSlots) > 4 || estimatedColumnBytes(total)*int64(len(cacheRuleSlots)) > columnCacheBudget/2 {
-			cacheRuleSlots = nil
-		}
-	}
-	// Group compiled rules by slot so each chunkColumnDict evaluates each unique
-	// text value once per chunk instead of once per row.
-	var slotTextRules [][]compiledFilterRule
-	allRuleSlotsInDict := false
-	if len(cacheRuleSlots) > 0 {
-		slotTextRules = make([][]compiledFilterRule, len(scanner.columns))
-		for _, rule := range scanner.prepared {
-			slotTextRules[rule.slot] = append(slotTextRules[rule.slot], rule)
-		}
-		allRuleSlotsInDict = len(cacheRuleSlots) == len(scanner.ruleSlots)
-	}
-	var allChunkDicts [][]*chunkColumnDict
-	cacheTargets := make([]*cachedColumn, len(scanner.columns))
-	if len(cacheRuleSlots) > 0 {
-		allChunkDicts = make([][]*chunkColumnDict, len(cacheRuleSlots))
-		for k := range allChunkDicts {
-			allChunkDicts[k] = make([]*chunkColumnDict, numChunks)
-			// Workers own disjoint row ranges. Only the final dictionary needs
-			// merging; kinds and codes can stay in the eventual cache arrays.
-			cacheTargets[cacheRuleSlots[k]] = &cachedColumn{
-				codes: make([]uint32, total), kind: make([]byte, total),
-				dictionary: []string{""}, bytes: estimatedColumnBytes(total) + 80,
-			}
-		}
-	}
-
-	// Precompute compact column->slot lookup for dense ELNROW03 block walking.
-	var uncachedSlotByCol []int8
-	var uncachedSlots []int
-	if scanner.isExternal && !scanner.cached && scanner.last >= 0 && scanner.last < 256 && len(scanner.columns) <= 127 {
-		uncachedSlotByCol = make([]int8, scanner.last+1)
-		for i := range uncachedSlotByCol {
-			uncachedSlotByCol[i] = -1
-		}
-		for slot, col := range scanner.columns {
-			if scanner.views[slot] == nil {
-				uncachedSlotByCol[col] = int8(slot)
-				uncachedSlots = append(uncachedSlots, slot)
-			}
-		}
-	}
-
-	workCtx, cancelWork := context.WithCancel(ctx)
-	consumerDone := make(chan struct{})
-	var (
-		errMu          sync.Mutex
-		firstWorkerErr error
-	)
-	recordWorkerErr := func(err error) {
-		if err == nil {
-			return
-		}
-		errMu.Lock()
-		if firstWorkerErr == nil {
-			firstWorkerErr = err
-		}
-		errMu.Unlock()
-	}
-	getWorkerErr := func() error {
-		errMu.Lock()
-		err := firstWorkerErr
-		errMu.Unlock()
-		return err
-	}
-
-	jobs := make(chan int, maxInFlight)
-	results := make(chan filterChunkResult, maxInFlight)
-	for id := 0; id < maxInFlight; id++ {
-		jobs <- id
-	}
-	nextDispatch := maxInFlight
-	if nextDispatch >= numChunks {
-		close(jobs)
-	}
-
-	kLen := len(keys)
-	var maxRecord int64
-	if sorter != nil {
-		maxRecord = sorter.MaxRecord()
-	}
-
-	var wg sync.WaitGroup
-	for wIdx := 0; wIdx < workers; wIdx++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			wf, openErr := os.Open(idx.XMLPath)
-			if openErr == nil {
-				defer func() { _ = wf.Close() }()
-			}
-			var ws *filterWorkerState
-			if openErr == nil {
-				ws = newFilterWorkerState(scanner, wf, 0, nil, nil)
-				defer ws.release()
-			}
-			var rowKeys []sortValue
-			if kLen > 0 {
-				rowKeys = make([]sortValue, kLen)
-			}
-			for {
-				var chunkID int
-				var ok bool
-				select {
-				case <-workCtx.Done():
-					return
-				case chunkID, ok = <-jobs:
-					if !ok {
-						return
-					}
-				}
-				cStart := chunkID * chunkSize
-				cEnd := min(cStart+chunkSize, total)
-				res := filterChunkResult{chunkID: chunkID, startPos: cStart, endPos: cEnd, processedEnd: cEnd}
-				if openErr != nil {
-					res.err = openErr
-					recordWorkerErr(openErr)
-					cancelWork()
-				} else {
-					var shardMaxEnd int64
-					if cEnd > cStart {
-						lastOff := idx.RowAt(cEnd - 1)
-						if lastOff.End > 0 && lastOff.End <= idx.XMLSize {
-							shardMaxEnd = lastOff.End
-						}
-					}
-					ws.stream.maxEnd = shardMaxEnd
-					var chunkDicts []*chunkColumnDict
-					if len(cacheRuleSlots) > 0 {
-						chunkDicts = make([]*chunkColumnDict, len(scanner.columns))
-						for _, slot := range cacheRuleSlots {
-							chunkDicts[slot] = newChunkColumnDict(cStart, cEnd, slotTextRules[slot], cacheTargets[slot])
-						}
-					}
-					ws.chunkDicts = chunkDicts
-					clear(ws.slotMatch)
-
-					checkHeader := opts.HeaderRow > 0 && cStart < cEnd && idx.RowAt(cStart).Number <= opts.HeaderRow
-					var chunkBytes int64
-					maxNeeded := scanner.last
-
-					recordRow := func(pos int, header, matched bool) bool {
-						if header {
-							if sorter == nil {
-								res.matched = append(res.matched, pos)
-							} else {
-								res.headers = append(res.headers, pos)
-							}
-							return true
-						}
-						if !matched {
-							return true
-						}
-						if sorter == nil {
-							res.matched = append(res.matched, pos)
-							return true
-						}
-						clear(rowKeys)
-						var recBytes int64
-						for k, slot := range scanner.sortSlots {
-							if ws.exists[slot] {
-								rowKeys[k] = makeSortValue(ws.cells[slot], keys[k].Mode)
-							}
-							recBytes += rowindex.SortValueBytes(rowKeys[k])
-							if recBytes > maxRecord {
-								err := errors.New("单行排序比较键过长，请减少排序列或缩小范围；此次排序未发布结果")
-								res.err = err
-								recordWorkerErr(err)
-								cancelWork()
-								return false
-							}
-						}
-						res.matched = append(res.matched, pos)
-						res.sortVals = append(res.sortVals, rowKeys...)
-						chunkBytes += recBytes + int64(kLen)*64 + 8
-						return true
-					}
-
-					if len(uncachedSlotByCol) > 0 {
-						// Fast contiguous ELNROW03 dense-row block walk directly inside ws.stream.block.
-						slotByCol := uncachedSlotByCol
-						dStarts := ws.dStarts
-						dEnds := ws.dEnds
-						exists := ws.exists
-						slotMatch := ws.slotMatch
-						var ruleDicts []*chunkColumnDict
-						if chunkDicts != nil && len(cacheRuleSlots) > 0 {
-							ruleDicts = make([]*chunkColumnDict, len(cacheRuleSlots))
-							for k, slot := range cacheRuleSlots {
-								ruleDicts[k] = chunkDicts[slot]
-							}
-						}
-						pos := cStart
-						for pos < cEnd && res.err == nil {
-							if sorter != nil && len(res.matched) > 0 && chunkBytes >= chunkByteBudget {
-								res.processedEnd = pos
-								break
-							}
-							if err := workCtx.Err(); err != nil {
-								res.err = err
-								break
-							}
-							_, firstOff, err := ws.stream.readRaw(pos)
-							if err != nil {
-								res.err = err
-								recordWorkerErr(err)
-								cancelWork()
-								break
-							}
-							block := ws.stream.block
-							bStart := ws.stream.start
-							bEnd := ws.stream.end
-							off := firstOff
-							for {
-								if sorter != nil && len(res.matched) > 0 && chunkBytes >= chunkByteBudget {
-									res.processedEnd = pos
-									break
-								}
-								if (pos-cStart)&127 == 0 {
-									if err := workCtx.Err(); err != nil {
-										res.err = err
-										break
-									}
-								}
-								header := false
-								if checkHeader {
-									if off.Number <= opts.HeaderRow {
-										header = true
-									} else {
-										checkHeader = false
-									}
-								}
-								data := block[off.Start-bStart : off.End-bStart]
-								if len(data) < 3 || data[0] <= 0x80 || data[1] != 0x80 || data[2] != 0x04 {
-									ws.stream.lastStart, ws.stream.hasLast = off.Start, true
-									matched, err := ws.evalRow(pos, header, kLen > 0)
-									if err != nil {
-										res.err = err
-										recordWorkerErr(err)
-										cancelWork()
-										break
-									}
-									if !recordRow(pos, header, matched) {
-										break
-									}
-								} else {
-									cols := int(data[0] & 0x7f)
-									p := 3
-									rem := len(data)
-									for _, slot := range uncachedSlots {
-										exists[slot] = false
-									}
-									var frameErr error
-									extractEnd := min(cols, maxNeeded)
-									for col := 1; col <= extractEnd; col++ {
-										if p >= rem {
-											frameErr = io.ErrUnexpectedEOF
-											break
-										}
-										var size int
-										if b := data[p]; b < 0x80 {
-											size = int(b)
-											p++
-										} else {
-											v, n := binary.Uvarint(data[p:])
-											if n <= 0 {
-												frameErr = errors.New("外部行缓存的整数编码损坏")
-												break
-											}
-											if v > maxExternalCell || v > uint64(rem-p-n) {
-												frameErr = errors.New("外部行缓存单元格长度损坏")
-												break
-											}
-											size = int(v)
-											p += n
-										}
-										if size > rem-p {
-											frameErr = errors.New("外部行缓存单元格长度损坏")
-											break
-										}
-										if size > 0 {
-											if slot := slotByCol[col]; slot >= 0 {
-												dStarts[slot] = p
-												dEnds[slot] = p + size
-												exists[slot] = true
-											}
-										}
-										p += size
-									}
-									if frameErr == nil {
-										for col := extractEnd + 1; col <= cols; col++ {
-											if p >= rem {
-												frameErr = io.ErrUnexpectedEOF
-												break
-											}
-											var size int
-											if b := data[p]; b < 0x80 {
-												size = int(b)
-												p++
-											} else {
-												v, n := binary.Uvarint(data[p:])
-												if n <= 0 {
-													frameErr = errors.New("外部行缓存的整数编码损坏")
-													break
-												}
-												if v > maxExternalCell || v > uint64(rem-p-n) {
-													frameErr = errors.New("外部行缓存单元格长度损坏")
-													break
-												}
-												size = int(v)
-												p += n
-											}
-											if size > rem-p {
-												frameErr = errors.New("外部行缓存单元格长度损坏")
-												break
-											}
-											p += size
-										}
-									}
-									if frameErr == nil && p != rem {
-										frameErr = errors.New("外部行缓存存在多余字节")
-									}
-									if frameErr != nil {
-										res.err = frameErr
-										recordWorkerErr(frameErr)
-										cancelWork()
-										break
-									}
-
-									rowMatched := !header
-									allDecided := allRuleSlotsInDict && len(ruleDicts) > 0
-									if len(ruleDicts) > 0 {
-										for k, slot := range cacheRuleSlots {
-											d := ruleDicts[k]
-											if d == nil || d.aborted {
-												slotMatch[slot] = 0
-												allDecided = false
-												continue
-											}
-											var raw []byte
-											ok := exists[slot]
-											if ok {
-												raw = data[dStarts[slot]:dEnds[slot]]
-											}
-											if pass, decided := d.writeTextBytesAndMatch(pos, raw, ok); decided {
-												if pass {
-													slotMatch[slot] = 2
-												} else {
-													slotMatch[slot] = 1
-													rowMatched = false
-												}
-											} else {
-												slotMatch[slot] = 0
-												allDecided = false
-											}
-										}
-									}
-
-									if rowMatched && !allDecided {
-										for _, rule := range scanner.prepared {
-											slot := rule.slot
-											if view := scanner.views[slot]; view != nil {
-												c, ex := cacheCell(view, pos)
-												if !matchCompiledFilter(c, ex, rule) {
-													rowMatched = false
-													break
-												}
-												continue
-											}
-											if chunkDicts != nil {
-												if sm := slotMatch[slot]; sm != 0 {
-													if sm == 1 {
-														rowMatched = false
-														break
-													}
-													continue
-												}
-											}
-											var raw []byte
-											ok := exists[slot]
-											if ok {
-												raw = data[dStarts[slot]:dEnds[slot]]
-											}
-											if !matchCompiledFilterBytes(raw, true, ok, rule) {
-												rowMatched = false
-												break
-											}
-										}
-									}
-
-									if header {
-										if sorter == nil {
-											res.matched = append(res.matched, pos)
-										} else {
-											res.headers = append(res.headers, pos)
-										}
-									} else if rowMatched {
-										if sorter == nil {
-											res.matched = append(res.matched, pos)
-										} else {
-											clear(rowKeys)
-											var recBytes int64
-											for k, slot := range scanner.sortSlots {
-												if view := scanner.views[slot]; view != nil {
-													c, ex := cacheCell(view, pos)
-													if ex {
-														rowKeys[k] = makeSortValue(c, keys[k].Mode)
-													}
-												} else if exists[slot] {
-													val := string(data[dStarts[slot]:dEnds[slot]])
-													rowKeys[k] = makeSortValue(CellData{Col: scanner.columns[slot], Raw: val, Display: val, Type: "inlineStr"}, keys[k].Mode)
-												}
-												recBytes += rowindex.SortValueBytes(rowKeys[k])
-												if recBytes > maxRecord {
-													err := errors.New("单行排序比较键过长，请减少排序列或缩小范围；此次排序未发布结果")
-													res.err = err
-													recordWorkerErr(err)
-													cancelWork()
-													break
-												}
-											}
-											if res.err != nil {
-												break
-											}
-											res.matched = append(res.matched, pos)
-											res.sortVals = append(res.sortVals, rowKeys...)
-											chunkBytes += recBytes + int64(kLen)*64 + 8
-										}
-									}
-								}
-								ws.stream.lastStart, ws.stream.hasLast = off.Start, true
-								pos++
-								if pos >= cEnd {
-									break
-								}
-								nextOff := idx.RowAt(pos)
-								if nextOff.Start < bStart || nextOff.End > bEnd || nextOff.End <= nextOff.Start || nextOff.End-nextOff.Start > maxExternalRowBytes {
-									break
-								}
-								off = nextOff
-							}
-							if res.processedEnd < cEnd {
-								break
-							}
-						}
-					} else if !scanner.isExternal && !scanner.isODS && !scanner.cached && len(cacheRuleSlots) == len(scanner.ruleSlots) {
-						// Contiguous XLSX block walk directly inside ws.stream.block.
-						nCols := len(scanner.columns)
-						pos := cStart
-						for pos < cEnd && res.err == nil {
-							if sorter != nil && len(res.matched) > 0 && chunkBytes >= chunkByteBudget {
-								res.processedEnd = pos
-								break
-							}
-							if err := workCtx.Err(); err != nil {
-								res.err = err
-								break
-							}
-							_, firstOff, err := ws.stream.readRaw(pos)
-							if err != nil {
-								res.err = err
-								recordWorkerErr(err)
-								cancelWork()
-								break
-							}
-							block := ws.stream.block
-							bStart := ws.stream.start
-							bEnd := ws.stream.end
-							off := firstOff
-							for {
-								if sorter != nil && len(res.matched) > 0 && chunkBytes >= chunkByteBudget {
-									res.processedEnd = pos
-									break
-								}
-								if (pos-cStart)&63 == 0 {
-									if err := workCtx.Err(); err != nil {
-										res.err = err
-										break
-									}
-								}
-								header := false
-								if checkHeader {
-									if off.Number <= opts.HeaderRow {
-										header = true
-									} else {
-										checkHeader = false
-									}
-								}
-								if header && len(cacheRuleSlots) == 0 {
-									if !recordRow(pos, true, false) {
-										break
-									}
-								} else {
-									for i := 0; i < nCols; i++ {
-										ws.exists[i] = false
-										ws.hasCell[i] = false
-										ws.sstIDs[i] = -1
-										ws.slotMatch[i] = 0
-									}
-									rawRow := block[off.Start-bStart : off.End-bStart]
-									matched, handled, evalErr := ws.evalFastXLSXRow(pos, header, kLen > 0, rawRow)
-									if evalErr == nil && !handled {
-										matched, evalErr = ws.evalGenericRow(pos, header, kLen > 0, rawRow, off)
-									}
-									if evalErr != nil {
-										res.err = evalErr
-										recordWorkerErr(evalErr)
-										cancelWork()
-										break
-									}
-									if !recordRow(pos, header, matched) {
-										break
-									}
-								}
-								ws.stream.lastStart, ws.stream.hasLast = off.Start, true
-								pos++
-								if pos >= cEnd {
-									break
-								}
-								nextOff := idx.RowAt(pos)
-								if nextOff.Start < bStart || nextOff.End > bEnd || nextOff.End <= nextOff.Start || nextOff.End-nextOff.Start > maxExternalRowBytes {
-									break
-								}
-								off = nextOff
-							}
-							if res.processedEnd < cEnd {
-								break
-							}
-						}
-					} else {
-						for pos := cStart; pos < cEnd; pos++ {
-							if sorter != nil && len(res.matched) > 0 && chunkBytes >= chunkByteBudget {
-								res.processedEnd = pos
-								break
-							}
-							if (pos-cStart)&63 == 0 {
-								if err := workCtx.Err(); err != nil {
-									res.err = err
-									break
-								}
-							}
-							header := false
-							if checkHeader {
-								if idx.RowAt(pos).Number <= opts.HeaderRow {
-									header = true
-								} else {
-									checkHeader = false
-								}
-							}
-							matched, err := ws.evalRow(pos, header, kLen > 0)
-							if err != nil {
-								res.err = err
-								recordWorkerErr(err)
-								cancelWork()
-								break
-							}
-							if !recordRow(pos, header, matched) {
-								break
-							}
-						}
-					}
-					ws.chunkDicts = nil
-					if res.err == nil && len(cacheRuleSlots) > 0 {
-						res.chunkDicts = make([]*chunkColumnDict, len(cacheRuleSlots))
-						for k, slot := range cacheRuleSlots {
-							d := chunkDicts[slot]
-							if res.processedEnd == cEnd {
-								d.finishWorkerScratch()
-							}
-							res.chunkDicts[k] = d
-						}
-					}
-				}
-				select {
-				case results <- res:
-				case <-consumerDone:
-					return
-				}
-				if res.err != nil {
-					return
-				}
-			}
-		}()
-	}
-
-	workersDone := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(results)
-		close(workersDone)
-	}()
-	defer func() {
-		cancelWork()
-		close(consumerDone)
-		<-workersDone
-	}()
-
-	var (
-		drainFile *os.File
-		drainWS   *filterWorkerState
-		drainKeys []sortValue
-	)
-	defer func() {
-		if drainWS != nil {
-			drainWS.release()
-		}
-		if drainFile != nil {
-			_ = drainFile.Close()
-		}
-	}()
-
-	pending := make(map[int]filterChunkResult, maxInFlight)
-	lastReport := time.Now()
-	for expect := 0; expect < numChunks; expect++ {
-		var res filterChunkResult
-		gotChunk := false
-		for !gotChunk {
-			if r, ok := pending[expect]; ok {
-				delete(pending, expect)
-				res = r
-				gotChunk = true
-				break
-			}
-			select {
-			case r, ok := <-results:
-				if !ok {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := getWorkerErr(); err != nil {
-						return err
-					}
-					return errors.New("并行筛选提前中断")
-				}
-				pending[r.chunkID] = r
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		if nextDispatch < numChunks && res.err == nil {
-			select {
-			case jobs <- nextDispatch:
-				nextDispatch++
-				if nextDispatch >= numChunks {
-					close(jobs)
-				}
-			case <-workCtx.Done():
-			}
-		}
-		if res.err != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if errors.Is(res.err, context.Canceled) {
-				if err := getWorkerErr(); err != nil {
-					return err
-				}
-			}
-			return res.err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for _, pos := range res.headers {
-			if err := order.Add(ctx, pos); err != nil {
-				return err
-			}
-		}
-		if sorter == nil {
-			for _, pos := range res.matched {
-				if err := order.Add(ctx, pos); err != nil {
-					return err
-				}
-			}
-		} else {
-			for i, pos := range res.matched {
-				if err := sorter.Add(ctx, pos, res.sortVals[i*kLen:(i+1)*kLen]); err != nil {
-					return err
-				}
-			}
-			res.sortVals = nil
-			res.matched = nil
-		}
-
-		// If worker hit chunkByteBudget, drain remaining [processedEnd, endPos) directly
-		// into sorter/order with O(1) memory while keeping chunkDicts complete.
-		if res.processedEnd < res.endPos {
-			if drainWS == nil {
-				var err error
-				drainFile, err = os.Open(idx.XMLPath)
-				if err != nil {
-					return err
-				}
-				drainWS = newFilterWorkerState(scanner, drainFile, 0, nil, nil)
-				if kLen > 0 {
-					drainKeys = make([]sortValue, kLen)
-				}
-			}
-			var drainDicts []*chunkColumnDict
-			if len(cacheRuleSlots) > 0 && len(res.chunkDicts) == len(cacheRuleSlots) {
-				drainDicts = make([]*chunkColumnDict, len(scanner.columns))
-				for k, slot := range cacheRuleSlots {
-					drainDicts[slot] = res.chunkDicts[k]
-				}
-			}
-			drainWS.chunkDicts = drainDicts
-			for pos := res.processedEnd; pos < res.endPos; pos++ {
-				if (pos-res.processedEnd)&63 == 0 {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-				}
-				header := opts.HeaderRow > 0 && idx.RowAt(pos).Number <= opts.HeaderRow
-				matched, err := drainWS.evalRow(pos, header, kLen > 0)
-				if err != nil {
-					return err
-				}
-				if header {
-					if err := order.Add(ctx, pos); err != nil {
-						return err
-					}
-					continue
-				}
-				if !matched {
-					continue
-				}
-				if sorter == nil {
-					if err := order.Add(ctx, pos); err != nil {
-						return err
-					}
-					continue
-				}
-				clear(drainKeys)
-				var recBytes int64
-				for k, slot := range scanner.sortSlots {
-					if drainWS.exists[slot] {
-						drainKeys[k] = makeSortValue(drainWS.cells[slot], keys[k].Mode)
-					}
-					recBytes += rowindex.SortValueBytes(drainKeys[k])
-					if recBytes > maxRecord {
-						return errors.New("单行排序比较键过长，请减少排序列或缩小范围；此次排序未发布结果")
-					}
-				}
-				if err := sorter.Add(ctx, pos, drainKeys); err != nil {
-					return err
-				}
-			}
-			drainWS.chunkDicts = nil
-			for _, d := range res.chunkDicts {
-				d.finishWorkerScratch()
-			}
-		}
-
-		for k := range cacheRuleSlots {
-			if k < len(res.chunkDicts) {
-				allChunkDicts[k][expect] = res.chunkDicts[k]
-			}
-		}
-		if progress != nil && (res.endPos == total || time.Since(lastReport) >= 250*time.Millisecond) {
-			progress(res.endPos, total)
-			lastReport = time.Now()
-		}
-	}
-
-	// Publish low-cardinality filter column caches after complete uncancelled scan.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	for k, slot := range cacheRuleSlots {
-		if merged := mergeChunkColumnDicts(cacheTargets[slot], allChunkDicts[k]); merged != nil {
-			w.cacheColumn(idx, scanner.columns[slot], merged)
-		}
-	}
-	return nil
 }
 
 func (w *Workbook) filterRowOrder(ctx context.Context, idx *SheetIndex, rules []FilterRule, opts FilterOptions, progress func(int, int)) (*RowOrder, error) {
@@ -1888,8 +647,23 @@ func (w *Workbook) filterRowOrder(ctx context.Context, idx *SheetIndex, rules []
 	}
 
 	if sorter != nil {
-		if err := sorter.Finish(ctx, func(position int) error { return order.Add(ctx, position) }, opts.Phase); err != nil {
+		var sortBatchBuf [256]int
+		sortBatch := sortBatchBuf[:0]
+		if err := sorter.Finish(ctx, func(position int) error {
+			sortBatch = append(sortBatch, position)
+			if len(sortBatch) == len(sortBatchBuf) {
+				err := order.AddBatchContext(ctx, sortBatch)
+				sortBatch = sortBatch[:0]
+				return err
+			}
+			return nil
+		}, opts.Phase); err != nil {
 			return nil, err
+		}
+		if len(sortBatch) > 0 {
+			if err := order.AddBatchContext(ctx, sortBatch); err != nil {
+				return nil, err
+			}
 		}
 		if opts.Phase != nil {
 			opts.Phase("正在建立行号定位", 0, 0)
@@ -1908,371 +682,127 @@ func runSerialFilterScan(
 	sorter *rowindex.RowSorter,
 	progress func(int, int),
 ) error {
+	total := idx.RowCount()
+	filters, err := scanner.dictionaryFilters(ctx, total)
+	if err != nil {
+		return err
+	}
+	if len(filters) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var rowKeys []sortValue
+		if sorter != nil {
+			rowKeys = make([]sortValue, len(keys))
+			defer clear(rowKeys)
+		}
+		var batchBuf [256]int
+		batch := batchBuf[:0]
+		flushBatch := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			err := order.AddBatchContext(ctx, batch)
+			batch = batch[:0]
+			return err
+		}
+		pos := 0
+		if opts.HeaderRow > 0 {
+			for pos < total {
+				if pos&4095 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				if idx.RowAt(pos).Number > opts.HeaderRow {
+					break
+				}
+				batch = append(batch, pos)
+				if len(batch) == len(batchBuf) {
+					if err := flushBatch(); err != nil {
+						return err
+					}
+				}
+				pos++
+			}
+			if sorter != nil {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+			}
+		}
+		lastReport := time.Now()
+		blocks := 0
+		for blockStart := pos; blockStart < total; blockStart += 64 {
+			if blocks&63 == 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if progress != nil && blocks > 0 && time.Since(lastReport) >= 250*time.Millisecond {
+					progress(blockStart, total)
+					lastReport = time.Now()
+				}
+			}
+			blocks++
+			mask := dictionaryBlockMask(filters, blockStart, min(blockStart+64, total))
+			if mask == 0 {
+				continue
+			}
+			if sorter == nil {
+				for mask != 0 {
+					bit := bits.TrailingZeros64(mask)
+					mask &= mask - 1
+					batch = append(batch, blockStart+bit)
+					if len(batch) == len(batchBuf) {
+						if err := flushBatch(); err != nil {
+							return err
+						}
+					}
+				}
+			} else {
+				for mask != 0 {
+					bit := bits.TrailingZeros64(mask)
+					mask &= mask - 1
+					p := blockStart + bit
+					if err := scanner.readSortSlots(p); err != nil {
+						return err
+					}
+					if err := addFilterSortRecord(ctx, sorter, scanner, keys, rowKeys, p); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := flushBatch(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if progress != nil {
+			progress(total, total)
+		}
+		return nil
+	}
+
 	rowKeys := make([]sortValue, len(keys))
-	lastReport := time.Now()
-	err := scanner.scan(ctx, 0, opts.HeaderRow, func(position int, header bool) error {
+	var recordDone func(int) error
+	if progress != nil {
+		lastReport := time.Now()
+		recordDone = func(next int) error {
+			if next == total || (next-1)&4095 == 0 && time.Since(lastReport) >= 250*time.Millisecond {
+				progress(next, total)
+				lastReport = time.Now()
+			}
+			return nil
+		}
+	}
+	err = scanner.scan(ctx, 0, opts.HeaderRow, func(position int, header bool) error {
 		if header || sorter == nil {
 			return order.Add(ctx, position)
 		}
 		return addFilterSortRecord(ctx, sorter, scanner, keys, rowKeys, position)
-	}, func(next int) error {
-		if progress != nil && (next == idx.RowCount() || (next-1)&4095 == 0 && time.Since(lastReport) >= 250*time.Millisecond) {
-			progress(next, idx.RowCount())
-			lastReport = time.Now()
-		}
-		return nil
-	})
+	}, recordDone)
 	clear(rowKeys)
 	return err
-}
-
-func (w *Workbook) filterDictSortParallel(
-	ctx context.Context,
-	idx *SheetIndex,
-	scanner *filterScanner,
-	filters []dictionaryFilter,
-	keys []SortKey,
-	opts FilterOptions,
-	order *rowindex.RowOrderBuilder,
-	sorter *rowindex.RowSorter,
-	progress func(int, int),
-) error {
-	total := idx.RowCount()
-	matched := make([]int, 0, min(total, 1024))
-	var mask uint64
-	for pos := 0; pos < total; pos++ {
-		if pos&1023 == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		if pos&63 == 0 {
-			mask = dictionaryBlockMask(filters, pos, min(pos+64, total))
-		}
-		hit := mask&1 != 0
-		mask >>= 1
-		if opts.HeaderRow > 0 && idx.RowAt(pos).Number <= opts.HeaderRow {
-			if err := order.Add(ctx, pos); err != nil {
-				return err
-			}
-			continue
-		}
-		if hit {
-			matched = append(matched, pos)
-		}
-	}
-	if len(matched) == 0 {
-		if progress != nil {
-			progress(total, total)
-		}
-		return nil
-	}
-	kLen := len(keys)
-	if len(matched) < 512 {
-		rowKeys := make([]sortValue, kLen)
-		for _, pos := range matched {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := scanner.readSortSlots(pos); err != nil {
-				return err
-			}
-			if err := addFilterSortRecord(ctx, sorter, scanner, keys, rowKeys, pos); err != nil {
-				return err
-			}
-		}
-		clear(rowKeys)
-		if progress != nil {
-			progress(total, total)
-		}
-		return nil
-	}
-
-	workers := min(runtime.GOMAXPROCS(0), 6, (len(matched)+255)/256)
-	if workers < 2 {
-		workers = 2
-	}
-	chunkLen := max(256, parallelDictSortChunkRows)
-	if len(matched) < workers*chunkLen {
-		chunkLen = max(256, (len(matched)+workers-1)/workers)
-	}
-	numChunks := (len(matched) + chunkLen - 1) / chunkLen
-	if workers > numChunks {
-		workers = numChunks
-	}
-	maxInFlight := min(numChunks, workers*2)
-	chunkByteBudget := parallelSortChunkByteBudget(maxInFlight)
-
-	type sortFetchChunk struct {
-		chunkID   int
-		doneCount int // < len(positions) if chunkByteBudget hit; consumer drains remainder
-		vals      []sortValue
-		err       error
-	}
-
-	workCtx, cancelWork := context.WithCancel(ctx)
-	consumerDone := make(chan struct{})
-	var (
-		errMu          sync.Mutex
-		firstWorkerErr error
-	)
-	recordWorkerErr := func(err error) {
-		if err == nil {
-			return
-		}
-		errMu.Lock()
-		if firstWorkerErr == nil {
-			firstWorkerErr = err
-		}
-		errMu.Unlock()
-	}
-	getWorkerErr := func() error {
-		errMu.Lock()
-		err := firstWorkerErr
-		errMu.Unlock()
-		return err
-	}
-
-	jobs := make(chan int, maxInFlight)
-	results := make(chan sortFetchChunk, maxInFlight)
-	for id := 0; id < maxInFlight; id++ {
-		jobs <- id
-	}
-	nextDispatch := maxInFlight
-	if nextDispatch >= numChunks {
-		close(jobs)
-	}
-
-	maxRecord := sorter.MaxRecord()
-	var wg sync.WaitGroup
-	for wIdx := 0; wIdx < workers; wIdx++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			wf, openErr := os.Open(idx.XMLPath)
-			if openErr == nil {
-				defer func() { _ = wf.Close() }()
-			}
-			var rs indexedStream
-			if openErr == nil {
-				rs = indexedStream{f: wf, idx: idx, sequential: false}
-				defer rs.release()
-			}
-			decoded := make([]CellData, 0, len(scanner.missingSortMap))
-			cells := make([]CellData, len(scanner.columns))
-			exists := make([]bool, len(scanner.columns))
-			rowKeys := make([]sortValue, kLen)
-			readOpts := RowReadOptions{
-				FormatValue: scanner.sortNeedsFormat,
-				OmitRef:     true,
-				colFilter:   &scanner.missingSortFilter,
-				cellScratch: &decoded,
-			}
-			for {
-				var chunkID int
-				var ok bool
-				select {
-				case <-workCtx.Done():
-					return
-				case chunkID, ok = <-jobs:
-					if !ok {
-						return
-					}
-				}
-				cStart := chunkID * chunkLen
-				cEnd := min(cStart+chunkLen, len(matched))
-				positions := matched[cStart:cEnd]
-				res := sortFetchChunk{chunkID: chunkID, doneCount: len(positions)}
-				if openErr != nil {
-					res.err = openErr
-					recordWorkerErr(openErr)
-					cancelWork()
-				} else {
-					var shardMaxEnd int64
-					useSeq := false
-					if len(positions) > 0 {
-						firstOff := idx.RowAt(positions[0])
-						lastOff := idx.RowAt(positions[len(positions)-1])
-						if lastOff.End > 0 && lastOff.End <= idx.XMLSize {
-							shardMaxEnd = lastOff.End
-						}
-						if len(positions) >= 8 && lastOff.End > firstOff.Start {
-							avgStride := (lastOff.End - firstOff.Start) / int64(len(positions))
-							useSeq = avgStride <= indexedReadAhead/4
-						}
-					}
-					rs.maxEnd = shardMaxEnd
-					rs.sequential = useSeq
-					vals := make([]sortValue, 0, min(len(positions), 512)*kLen)
-					var chunkBytes int64
-					for i, pos := range positions {
-						if i > 0 && chunkBytes >= chunkByteBudget {
-							res.doneCount = i
-							break
-						}
-						if i&63 == 0 {
-							if err := workCtx.Err(); err != nil {
-								res.err = err
-								break
-							}
-						}
-						for _, slot := range scanner.sortSlots {
-							if view := scanner.views[slot]; view != nil {
-								cells[slot], exists[slot] = cacheCell(view, pos)
-							} else {
-								exists[slot] = false
-							}
-						}
-						row, err := rs.readWithOptions(w, pos, scanner.sortFirst, scanner.sortLast, nil, readOpts)
-						if err != nil {
-							res.err = err
-							recordWorkerErr(err)
-							cancelWork()
-							break
-						}
-						for _, cell := range row.Cells {
-							if slot := scanner.slotOf(cell.Col); slot >= 0 && scanner.views[slot] == nil {
-								cells[slot], exists[slot] = cell, true
-							}
-						}
-						clear(decoded[:min(len(row.Cells), cap(decoded))])
-						clear(rowKeys)
-						var recBytes int64
-						for k, slot := range scanner.sortSlots {
-							if exists[slot] {
-								rowKeys[k] = makeSortValue(cells[slot], keys[k].Mode)
-							}
-							recBytes += rowindex.SortValueBytes(rowKeys[k])
-							if recBytes > maxRecord {
-								err := errors.New("单行排序比较键过长，请减少排序列或缩小范围；此次排序未发布结果")
-								res.err = err
-								recordWorkerErr(err)
-								cancelWork()
-								break
-							}
-						}
-						if res.err != nil {
-							break
-						}
-						vals = append(vals, rowKeys...)
-						chunkBytes += recBytes + int64(kLen)*64
-					}
-					if res.err == nil {
-						res.vals = vals
-					}
-				}
-				select {
-				case results <- res:
-				case <-consumerDone:
-					return
-				}
-				if res.err != nil {
-					return
-				}
-			}
-		}()
-	}
-
-	workersDone := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(results)
-		close(workersDone)
-	}()
-	defer func() {
-		cancelWork()
-		close(consumerDone)
-		<-workersDone
-	}()
-
-	var drainKeys []sortValue
-	pending := make(map[int]sortFetchChunk, maxInFlight)
-	lastReport := time.Now()
-	for expect := 0; expect < numChunks; expect++ {
-		var res sortFetchChunk
-		gotChunk := false
-		for !gotChunk {
-			if r, ok := pending[expect]; ok {
-				delete(pending, expect)
-				res = r
-				gotChunk = true
-				break
-			}
-			select {
-			case r, ok := <-results:
-				if !ok {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := getWorkerErr(); err != nil {
-						return err
-					}
-					return errors.New("并行排序键值读取提前中断")
-				}
-				pending[r.chunkID] = r
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		if nextDispatch < numChunks && res.err == nil {
-			select {
-			case jobs <- nextDispatch:
-				nextDispatch++
-				if nextDispatch >= numChunks {
-					close(jobs)
-				}
-			case <-workCtx.Done():
-			}
-		}
-		if res.err != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if errors.Is(res.err, context.Canceled) {
-				if err := getWorkerErr(); err != nil {
-					return err
-				}
-			}
-			return res.err
-		}
-		cStart := expect * chunkLen
-		cEnd := min(cStart+chunkLen, len(matched))
-		positions := matched[cStart:cEnd]
-		vals := res.vals
-		for i := 0; i < res.doneCount; i++ {
-			if err := sorter.Add(ctx, positions[i], vals[i*kLen:(i+1)*kLen]); err != nil {
-				return err
-			}
-		}
-		res.vals = nil
-		if res.doneCount < len(positions) {
-			if drainKeys == nil {
-				drainKeys = make([]sortValue, kLen)
-			}
-			for i := res.doneCount; i < len(positions); i++ {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				pos := positions[i]
-				if err := scanner.readSortSlots(pos); err != nil {
-					return err
-				}
-				if err := addFilterSortRecord(ctx, sorter, scanner, keys, drainKeys, pos); err != nil {
-					return err
-				}
-			}
-		}
-		if progress != nil && (expect == numChunks-1 || time.Since(lastReport) >= 250*time.Millisecond) {
-			donePos := total
-			if expect < numChunks-1 && len(positions) > 0 {
-				donePos = positions[len(positions)-1] + 1
-			}
-			progress(donePos, total)
-			lastReport = time.Now()
-		}
-	}
-	if progress != nil {
-		progress(total, total)
-	}
-	return nil
 }

@@ -69,6 +69,10 @@ func ValueWithNumber(text, display string, numeric bool, exact ExactNum) Value {
 // exactNumber returns the exact numeric value without allocating *big.Rat when
 // the value fits in fixed128 (or was pre-parsed onto v).
 func (v Value) exactNumber() (ExactNum, bool) {
+	return v.exactNumberPtr()
+}
+
+func (v *Value) exactNumberPtr() (ExactNum, bool) {
 	if v.exact != nil {
 		return ExactNum{rat: v.exact}, true
 	}

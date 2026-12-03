@@ -1,6 +1,7 @@
 package editfile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,5 +192,108 @@ func TestMacroContainerBindingAndLocalCalculation(t *testing.T) {
 	got := c.Cells[editdoc.Address{Sheet: "摘要", Row: 1, Col: 1}]
 	if got.State != "calculated" || got.Value.Raw != "9" {
 		t.Fatal(got)
+	}
+}
+
+func TestSinglePassOfficeWindowBOMFallbackAndTurboInlineStr(t *testing.T) {
+	isolateEditFileStorage(t)
+	// Build a Native workbook (via conditionalFormatting coordinate part) whose sheet XML:
+	// - starts with a UTF-8 BOM
+	// - spans >300 KiB to exercise sheetBufReader.fill() across selected/unselected boundaries
+	// - includes <is><t xml:space="preserve">  spaced 中文  </t></is> and scientific/signed decimals
+	// - includes an XML comment inside <sheetData> to exercise xml.Decoder fallback + single-pass capture
+	var sheet strings.Builder
+	sheet.WriteString("\xef\xbb\xbf")
+	sheet.WriteString(`<worksheet xmlns="` + mainNS + `"><sheetData>`)
+	for r := 1; r <= 3200; r++ {
+		if r == 1600 {
+			sheet.WriteString(`<!-- boundary fallback comment -->`)
+		}
+		fmt.Fprintf(&sheet, `<row r="%d"><c r="A%d"><v>%d</v></c><c r="B%d" t="inlineStr"><is><t xml:space="preserve">  row %d 中文  </t></is></c><c r="C%d"><v>-%d.25e+1</v></c></row>`, r, r, r, r, r, r, r)
+	}
+	sheet.WriteString(`</sheetData><conditionalFormatting sqref="A1:A3200"><cfRule type="cellIs" operator="greaterThan" priority="1"><formula>10</formula></cfRule></conditionalFormatting></worksheet>`)
+
+	path := writeEditBook(t, func(parts map[string]string) {
+		parts["xl/worksheets/sheet1.xml"] = sheet.String()
+	})
+	wb, err := workbook.OpenWorkbook(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wb.ClearIndexes()
+	f, err := workbook.OpenEditSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	layout, proof, err := InspectXLSX(t.Context(), f, wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !layout.Native {
+		t.Fatal("expected Native layout due to conditionalFormatting")
+	}
+	a1 := editdoc.Address{Sheet: "数据", Row: 2, Col: 2}
+	aMid := editdoc.Address{Sheet: "数据", Row: 1600, Col: 1}
+	aEnd := editdoc.Address{Sheet: "数据", Row: 3199, Col: 2}
+	cells, err := ReadXLSXCells(t.Context(), f, layout, []editdoc.Address{a1, aMid, aEnd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cells[a1].Value.Raw != "  row 2 中文  " || cells[aMid].Value.Raw != "1600" || cells[aEnd].Value.Raw != "  row 3199 中文  " {
+		t.Fatalf("unexpected read values: %+v", cells)
+	}
+	edits := map[editdoc.Address]editdoc.Value{
+		a1:   {Kind: "text", Raw: "  edited 2 中文  "},
+		aMid: {Kind: "number", Raw: "99999"},
+		aEnd: {Kind: "text", Raw: "  edited 3199  "},
+	}
+	outPath := filepath.Join(t.TempDir(), "native-copy.xlsx")
+	out, err := os.Create(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	saved, err := WriteXLSX(t.Context(), out, f, layout, proof, edits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyXLSX(t.Context(), out, saved); err != nil {
+		t.Fatalf("fused Native VerifyXLSX failed: %v", err)
+	}
+	// Verify plain-mode scanSheetStream turbo loop also handles xml:space="preserve" inlineStr & fused decimal <v>.
+	plainSheet := strings.Replace(sheet.String(), `<conditionalFormatting sqref="A1:A3200"><cfRule type="cellIs" operator="greaterThan" priority="1"><formula>10</formula></cfRule></conditionalFormatting>`, "", 1)
+	plainSheet = strings.Replace(plainSheet, `<!-- boundary fallback comment -->`, "", 1)
+	plainPath := writeEditBook(t, func(parts map[string]string) {
+		parts["xl/worksheets/sheet1.xml"] = plainSheet
+	})
+	wb2, err := workbook.OpenWorkbook(plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wb2.ClearIndexes()
+	f2, err := workbook.OpenEditSource(plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	layout2, proof2, err := InspectXLSX(t.Context(), f2, wb2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout2.Native {
+		t.Fatal("expected non-Native layout for plain inlineStr sheet")
+	}
+	out2, err := os.Create(filepath.Join(t.TempDir(), "plain-copy.xlsx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out2.Close()
+	saved2, err := WriteXLSX(t.Context(), out2, f2, layout2, proof2, edits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyXLSX(t.Context(), out2, saved2); err != nil {
+		t.Fatalf("plain turbo VerifyXLSX failed: %v", err)
 	}
 }

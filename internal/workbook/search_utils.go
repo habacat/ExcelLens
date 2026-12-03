@@ -57,43 +57,81 @@ func minInt(a, b int) int {
 }
 
 type searchTextQuery struct {
-	needle      string
-	needleBytes []byte
-	literal     bool
-	asciiNeedle bool
-	needDotI    bool
-	needKelvin  bool
-	anchorPos   int
-	anchorLower byte
-	anchorUpper byte
+	needle         string
+	needleBytes    []byte
+	literal        bool
+	asciiNeedle    bool
+	mixedASCII     bool
+	needDotI       bool
+	needKelvin     bool
+	anchorPos      int
+	anchorLower    byte
+	anchorUpper    byte
+	checkPos       int
+	checkLower     byte
+	checkUpper     byte
+	litAnchor      string
+	litAnchorBytes []byte
+	litAnchorPos   int
 }
 
 // Lowercasing cannot introduce or remove ASCII nonletters or basic Han
 // characters. For these common amount, ID and Chinese queries, strings.Contains
 // can use the standard library's architecture-dispatched substring search.
-// For pure-ASCII case-folded queries, only U+0130 ('İ' -> 'i') and U+212A
-// ('K' -> 'k') in the entire Unicode standard lowercase to ASCII; all other
-// UTF-8 haystacks (including Chinese text) can be scanned directly at byte
-// level with zero allocations.
+// For pure-ASCII case-folded queries (and mixed literal + ASCII-letter queries),
+// only U+0130 ('İ' -> 'i') and U+212A ('K' -> 'k') in the entire Unicode
+// standard lowercase to ASCII; all other UTF-8 haystacks (including Chinese
+// text) can be scanned directly at byte level with zero allocations.
 func newSearchTextQuery(lower string) searchTextQuery {
 	q := searchTextQuery{
 		needle:      lower,
 		needleBytes: []byte(lower),
 		literal:     true,
 		asciiNeedle: true,
+		checkPos:    -1,
 	}
-	for _, r := range lower {
-		if !literalSearchRune(r) {
+	mixedOK := true
+	runStart := -1
+	bestStart, bestEnd := 0, 0
+	for i, r := range lower {
+		isLit := literalSearchRune(r)
+		if !isLit {
 			q.literal = false
+			if runStart >= 0 {
+				if i-runStart > bestEnd-bestStart {
+					bestStart, bestEnd = runStart, i
+				}
+				runStart = -1
+			}
+			if r < 'a' || r > 'z' {
+				mixedOK = false
+			}
+		} else if runStart < 0 {
+			runStart = i
 		}
 		if r >= 0x80 {
 			q.asciiNeedle = false
 		}
 	}
-	if !q.asciiNeedle || q.literal || len(lower) == 0 {
+	if runStart >= 0 && len(lower)-runStart > bestEnd-bestStart {
+		bestStart, bestEnd = runStart, len(lower)
+	}
+	if q.literal || len(lower) == 0 {
+		return q
+	}
+	if !q.asciiNeedle {
+		if mixedOK && bestEnd > bestStart {
+			q.mixedASCII = true
+			q.litAnchor = lower[bestStart:bestEnd]
+			q.litAnchorBytes = q.needleBytes[bestStart:bestEnd]
+			q.litAnchorPos = bestStart
+			q.needDotI = strings.IndexByte(lower, 'i') >= 0
+			q.needKelvin = strings.IndexByte(lower, 'k') >= 0
+		}
 		return q
 	}
 	bestScore := -1
+	secondScore := -1
 	for i := 0; i < len(lower); i++ {
 		c := lower[i]
 		switch c {
@@ -124,6 +162,12 @@ func newSearchTextQuery(lower string) searchTextQuery {
 			score = int(asciiLetterRarity[c-'a'])
 		}
 		if score > bestScore {
+			if bestScore >= 0 {
+				secondScore = bestScore
+				q.checkPos = q.anchorPos
+				q.checkLower = q.anchorLower
+				q.checkUpper = q.anchorUpper
+			}
 			bestScore = score
 			q.anchorPos = i
 			q.anchorLower = c
@@ -131,6 +175,15 @@ func newSearchTextQuery(lower string) searchTextQuery {
 				q.anchorUpper = c - ('a' - 'A')
 			} else {
 				q.anchorUpper = c
+			}
+		} else if score > secondScore {
+			secondScore = score
+			q.checkPos = i
+			q.checkLower = c
+			if c >= 'a' && c <= 'z' {
+				q.checkUpper = c - ('a' - 'A')
+			} else {
+				q.checkUpper = c
 			}
 		}
 	}
@@ -148,20 +201,104 @@ func (q searchTextQuery) contains(value string) bool {
 	if q.literal {
 		return strings.Contains(value, q.needle)
 	}
-	if !q.asciiNeedle {
-		return strings.Contains(strings.ToLower(value), q.needle)
+	if q.asciiNeedle {
+		return q.containsASCIIStr(value)
 	}
-	return q.containsASCIIStr(value)
+	if q.mixedASCII {
+		return q.containsMixedStr(value)
+	}
+	return strings.Contains(strings.ToLower(value), q.needle)
 }
 
 func (q searchTextQuery) containsBytes(value []byte) bool {
 	if q.literal {
 		return bytes.Contains(value, q.needleBytes)
 	}
-	if !q.asciiNeedle {
+	if q.asciiNeedle {
+		return q.containsASCIIBytes(value)
+	}
+	if q.mixedASCII {
+		return q.containsMixedBytes(value)
+	}
+	return strings.Contains(strings.ToLower(string(value)), q.needle)
+}
+
+func (q searchTextQuery) containsMixedStr(value string) bool {
+	n := len(q.needle)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	limit := len(value) - n
+	anchorPos := q.litAnchorPos
+	anchor := q.litAnchor
+	anchorEnd := anchorPos + len(anchor)
+	pos := 0
+	sawAnchor := false
+	for pos <= limit {
+		idx := strings.Index(value[pos+anchorPos:limit+anchorEnd], anchor)
+		if idx < 0 {
+			break
+		}
+		sawAnchor = true
+		cand := pos + idx
+		if (anchorPos == 0 || matchFoldASCIIStr(value[cand:cand+anchorPos], q.needle[:anchorPos])) &&
+			(anchorEnd == n || matchFoldASCIIStr(value[cand+anchorEnd:cand+n], q.needle[anchorEnd:])) {
+			return true
+		}
+		pos = cand + 1
+	}
+	if !sawAnchor {
+		return false
+	}
+	if q.needDotI && strings.Contains(value, "\xc4\xb0") {
+		return strings.Contains(strings.ToLower(value), q.needle)
+	}
+	if q.needKelvin && strings.Contains(value, "\xe2\x84\xaa") {
+		return strings.Contains(strings.ToLower(value), q.needle)
+	}
+	return false
+}
+
+func (q searchTextQuery) containsMixedBytes(value []byte) bool {
+	n := len(q.needleBytes)
+	if n == 0 {
+		return true
+	}
+	if len(value) < n {
+		return false
+	}
+	limit := len(value) - n
+	anchorPos := q.litAnchorPos
+	anchor := q.litAnchorBytes
+	anchorEnd := anchorPos + len(anchor)
+	pos := 0
+	sawAnchor := false
+	for pos <= limit {
+		idx := bytes.Index(value[pos+anchorPos:limit+anchorEnd], anchor)
+		if idx < 0 {
+			break
+		}
+		sawAnchor = true
+		cand := pos + idx
+		if (anchorPos == 0 || matchFoldASCIIBytes(value[cand:cand+anchorPos], q.needleBytes[:anchorPos])) &&
+			(anchorEnd == n || matchFoldASCIIBytes(value[cand+anchorEnd:cand+n], q.needleBytes[anchorEnd:])) {
+			return true
+		}
+		pos = cand + 1
+	}
+	if !sawAnchor {
+		return false
+	}
+	if q.needDotI && bytes.Contains(value, utf8DotI) {
 		return strings.Contains(strings.ToLower(string(value)), q.needle)
 	}
-	return q.containsASCIIBytes(value)
+	if q.needKelvin && bytes.Contains(value, utf8Kelvin) {
+		return strings.Contains(strings.ToLower(string(value)), q.needle)
+	}
+	return false
 }
 
 func (q searchTextQuery) containsASCIIStr(value string) bool {
@@ -185,7 +322,7 @@ func (q searchTextQuery) containsASCIIStr(value string) bool {
 			}
 			sawAnchor = true
 			cand := pos + idx
-			if n == 1 || matchFoldASCIIStr(value[cand:cand+n], q.needle) {
+			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchFoldASCIIStr(value[cand:cand+n], q.needle)) {
 				return true
 			}
 			pos = cand + 1
@@ -239,7 +376,7 @@ func (q searchTextQuery) containsASCIIStr(value string) bool {
 				}
 			}
 			sawAnchor = true
-			if n == 1 || matchFoldASCIIStr(value[cand:cand+n], q.needle) {
+			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchFoldASCIIStr(value[cand:cand+n], q.needle)) {
 				return true
 			}
 			pos = cand + 1
@@ -278,7 +415,7 @@ func (q searchTextQuery) containsASCIIBytes(value []byte) bool {
 			}
 			sawAnchor = true
 			cand := pos + idx
-			if n == 1 || matchFoldASCIIBytes(value[cand:cand+n], q.needleBytes) {
+			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchFoldASCIIBytes(value[cand:cand+n], q.needleBytes)) {
 				return true
 			}
 			pos = cand + 1
@@ -332,7 +469,7 @@ func (q searchTextQuery) containsASCIIBytes(value []byte) bool {
 				}
 			}
 			sawAnchor = true
-			if n == 1 || matchFoldASCIIBytes(value[cand:cand+n], q.needleBytes) {
+			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchFoldASCIIBytes(value[cand:cand+n], q.needleBytes)) {
 				return true
 			}
 			pos = cand + 1

@@ -430,6 +430,9 @@ func (a *App) handleRowViewStatus(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, 404, "service.rowViewTasks.visibleRowTasksHaveBecome")
 		return
 	}
+	if !waitJobStatus(r, job.done) {
+		return
+	}
 	job.mu.RLock()
 	payload := map[string]any{"id": job.ID, "status": job.Status, "scanned": job.Scanned, "total": job.Total, "error": job.Error, "viewId": job.ResultID}
 	job.mu.RUnlock()

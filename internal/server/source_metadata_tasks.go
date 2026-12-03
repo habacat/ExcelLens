@@ -146,6 +146,42 @@ func metadataTaskPayload[T any](locale i18n.Locale, job *sourceMetadataTask[T]) 
 	return map[string]any{"id": job.ID, "status": job.Status, "stage": locale.Stage(job.Stage), "error": job.Error, "doneBytes": job.DoneBytes, "totalBytes": job.TotalBytes, "workbookKey": job.Workbook.Fingerprint, "book": sourceBookID(job.Workbook), "sheet": job.Meta.Name}
 }
 
+func serveMetadataTaskStatus[T any](a *App, w http.ResponseWriter, r *http.Request, jobs map[string]*sourceMetadataTask[T], notFoundKey i18n.Key, decorate func(map[string]any, *sourceMetadataTask[T])) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	a.mu.RLock()
+	job := jobs[id]
+	var done <-chan struct{}
+	found := job != nil && a.wb == job.Workbook && !job.discarded
+	if found {
+		done = job.done
+	}
+	a.mu.RUnlock()
+	if !found {
+		writeMessage(w, 404, notFoundKey)
+		return
+	}
+	if !waitJobStatus(r, done) {
+		return
+	}
+	a.mu.RLock()
+	job = jobs[id]
+	if job == nil || a.wb != job.Workbook || job.discarded {
+		a.mu.RUnlock()
+		writeMessage(w, 404, notFoundKey)
+		return
+	}
+	payload := metadataTaskPayload(responseLocale(w), job)
+	if decorate != nil {
+		decorate(payload, job)
+	}
+	a.mu.RUnlock()
+	writeJSON(w, payload)
+}
+
 func metadataActionID(w http.ResponseWriter, r *http.Request, limit int64) (string, error) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)

@@ -14,6 +14,7 @@ import (
 	"excellens/internal/fileidentity"
 	"excellens/internal/formats"
 	"excellens/internal/styles"
+	"excellens/internal/zipread"
 )
 
 const xlsbCacheDomain = "xlsb-biff12-v3"
@@ -64,6 +65,7 @@ func openXLSBParts(file string) (*zip.ReadCloser, map[string]*zip.File, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("不是有效的 XLSB 容器：%w", err)
 	}
+	zipread.UseDeflate(&book.Reader)
 	if len(book.File) > maxArchiveEntries {
 		book.Close()
 		return nil, nil, errors.New("XLSB 部件数量超过上限")

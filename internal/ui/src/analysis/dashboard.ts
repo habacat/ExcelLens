@@ -151,6 +151,18 @@ interface RenderedCardHandle {
 type DashboardCardViewMode = 'chart' | 'table' | 'kpi';
 type DashboardSlicerMode = 'search' | 'in' | 'range';
 
+interface ReadonlyDashboardConfig {
+  readonly widgets?: readonly DashboardWidgetConfig[];
+  readonly slicers?: readonly DashboardSlicerConfig[];
+  readonly linkage?: boolean;
+}
+
+const EMPTY_DASHBOARD_CONFIG: ReadonlyDashboardConfig = Object.freeze({
+  widgets: Object.freeze([]),
+  slicers: Object.freeze([]),
+  linkage: false,
+});
+
 const MAX_DASHBOARD_SLICERS = 12;
 const MAX_CARD_TABLE_ROWS = 30;
 const ICON_ID_PATTERN = /^[a-z0-9-]+$/i;
@@ -386,6 +398,10 @@ export class AnalysisDashboardController {
     }
   }
 
+  private readConfig(): ReadonlyDashboardConfig {
+    return this.d.state.workspace?.dashboardConfig ?? EMPTY_DASHBOARD_CONFIG;
+  }
+
   private currentConfig(): DashboardConfig {
     const raw = this.d.state.workspace?.dashboardConfig;
     return {
@@ -395,7 +411,10 @@ export class AnalysisDashboardController {
     };
   }
 
-  private widgetConfigFor(cfg: DashboardConfig, reportId: string): DashboardWidgetConfig {
+  private widgetConfigFor(
+    cfg: ReadonlyDashboardConfig,
+    reportId: string,
+  ): Readonly<DashboardWidgetConfig> {
     const found = cfg.widgets?.find((w) => w.reportId === reportId);
     if (found) return found;
     return { reportId, colSpan: 2, viewMode: 'chart' };
@@ -464,7 +483,7 @@ export class AnalysisDashboardController {
 
   private async addSlicer(): Promise<void> {
     const { state, askText, allFields } = this.d;
-    if ((this.currentConfig().slicers?.length ?? 0) >= MAX_DASHBOARD_SLICERS) return;
+    if ((this.readConfig().slicers?.length ?? 0) >= MAX_DASHBOARD_SLICERS) return;
 
     const firstRowId = state.workspace?.reports[0]?.query.rows?.[0] ?? '';
     const fields = allFields();
@@ -500,7 +519,7 @@ export class AnalysisDashboardController {
   private buildCardQuery(report: AnalysisReport): WorkspaceAnalysisQuery {
     const viewQuery = cloneJson({ ...report.query, rows: report.query.rows ?? [] });
     const filters = [...(viewQuery.dashboardFilters ?? [])];
-    const cfg = this.currentConfig();
+    const cfg = this.readConfig();
     for (const slicer of cfg.slicers ?? []) {
       if (slicer.source && slicer.source !== report.query.source) continue;
       const filter = slicerToFilter(slicer.field, normalizeSlicerMode(slicer.mode), this.slicerValues.get(slicer.id) ?? '');
@@ -519,7 +538,7 @@ export class AnalysisDashboardController {
   }
 
   private renderSlicers(): void {
-    const cfg = this.currentConfig();
+    const cfg = this.readConfig();
     const linkageToggle = byId('analysisDashboardLinkage');
     if (linkageToggle instanceof HTMLInputElement) {
       linkageToggle.checked = Boolean(cfg.linkage);
@@ -659,7 +678,7 @@ export class AnalysisDashboardController {
     col: string,
   ): void {
     const { state, activateResult, renderResult, drill } = this.d;
-    const cfg = this.currentConfig();
+    const cfg = this.readConfig();
     if (cfg.linkage && keys.length > 0 && report.query.rows?.length) {
       const rowField = report.query.rows[0] ?? '';
       const val = keys[0] ?? '';
@@ -986,7 +1005,7 @@ export class AnalysisDashboardController {
     state.dashboardObserver = lazyObserver;
 
     if (state.tab !== 'dashboard') return;
-    const cfg = this.currentConfig();
+    const cfg = this.readConfig();
     const modeLabels = chartModeLabels();
 
     for (const report of reports) {
@@ -1216,7 +1235,7 @@ export class AnalysisDashboardController {
         const mode: ChartMode = isChartMode(activeChartType) ? activeChartType : 'bar';
         const metricNames = measures.map((m, idx) => metricDisplayName(m, idx, snap.sourceFields));
         const chartPlot = projectChartResult(snap.result, mode, metric, metricNames);
-        const latestWidget = this.widgetConfigFor(this.currentConfig(), report.id);
+        const latestWidget = this.widgetConfigFor(this.readConfig(), report.id);
         const renderOptions: ChartRenderOptions = {
           ...(latestWidget.showLabels ? { showLabels: true } : {}),
           ...(latestWidget.referenceLine ? { referenceLine: latestWidget.referenceLine } : {}),

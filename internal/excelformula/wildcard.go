@@ -1,25 +1,6 @@
 package excelformula
 
-import (
-	"strings"
-	"unicode"
-)
-
-func FoldRune(r rune) rune {
-	if r < 0x80 {
-		if r >= 'a' && r <= 'z' {
-			return r - ('a' - 'A')
-		}
-		return r
-	}
-	minimum := r
-	for folded := unicode.SimpleFold(r); folded != r; folded = unicode.SimpleFold(folded) {
-		if folded < minimum {
-			minimum = folded
-		}
-	}
-	return minimum
-}
+import "strings"
 
 type Token struct {
 	Kind byte // 'c' literal rune, '?' any single rune, '*' zero or more runes

@@ -546,8 +546,9 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       book === this.s.workbookKey &&
       !ctrl.signal.aborted;
     try {
+      const pollStarted = performance.now();
       const data = await this.api(
-        `/api/export/status?id=${encodeURIComponent(job)}`,
+        `/api/export/status?id=${encodeURIComponent(job)}&wait=1`,
         { signal: ctrl.signal },
         decodeExportStatusResponse,
       );
@@ -592,9 +593,10 @@ export class ExportCenter implements ExportCenterClipboardBridge {
         this.refresh();
         return;
       }
+      const delay = performance.now() - pollStarted < 50 ? 340 : 0;
       this.timer = this.timers.setTimeout(() => {
         void this.poll();
-      }, 340);
+      }, delay);
     } catch (err: unknown) {
       if (!current()) return;
       if (getHttpStatus(err) === 404) {
