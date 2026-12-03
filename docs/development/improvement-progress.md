@@ -4,7 +4,7 @@
 
 ### 1.25.4 R14–R18 处置、全栈根因优化、职责拆分与发布前对抗审计
 
-本版接续 v1.25.3 审阅结论，完成 R14–R18 全部根因处置、前后端超长单文件职责拆分、文本上传并发指纹与分块并行 CSV 索引、零 `CellData` 密集外部行聚合、XLSX 非 ASCII 快速拒绝与 SWAR 扫描等全栈优化，以及发布前五路零信任对抗审计修复。标准七步、Windows 全仓竞态八步、14 项静态分析零诊断、714 项前端单测、9 项 R17 单测、PostgreSQL/MariaDB/MySQL 实连、真实 Chromium QA 套件及 31 对 HTTP + 5 对 Chromium 配对实测均已通过，进入标签双包正式构建与公开交付。[版本说明与实测](../releases/1.25.4.md)
+本版接续 v1.25.3 审阅结论，完成 R14–R18 全部根因处置、前后端超长单文件职责拆分、文本上传并发指纹与分块并行 CSV 索引、零 `CellData` 密集外部行聚合、XLSX 非 ASCII 快速拒绝与 SWAR 扫描等全栈优化，以及发布前五路零信任对抗审计修复。标签 `7ab0f7b` 已正式发布；Windows 完整包（137 项）、标签完整源码包（4,037 项）、空缓存离线源码复建逐字节比对、双平台 CI（`#47118914503`、`#47118915287`）及四件公开附件匿名下载均已核验通过。[GitHub 发行页](https://github.com/habacat/ExcelLens/releases/tag/v1.25.4) · [交付核验收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.4/github-release.json) · [版本说明与实测](../releases/1.25.4.md)
 
 ### 1.25.3 固化结果完整性、工作簿速度与正式发行
 
