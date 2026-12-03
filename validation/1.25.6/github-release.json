@@ -1,0 +1,67 @@
+{
+  "version": "1.25.6",
+  "result": "PASS",
+  "release": "https://github.com/habacat/ExcelLens/releases/tag/v1.25.6",
+  "releaseID": 468112781,
+  "publishedAt": "2026-12-03T17:46:28Z",
+  "tagCommit": "1418230a5a6b393598ecd52dc0b819ee4c4a3340",
+  "anonymousDownloads": "PASS",
+  "manifestMatches": true,
+  "assets": [
+    {
+      "name": "ExcelLens_1.25.6_Performance.json",
+      "size": 108592,
+      "sha256": "9a79e2f139fb263014ce48d9efdc727c35e1eabc440fba2e31826ca5c74f624f"
+    },
+    {
+      "name": "ExcelLens_1.25.6_SHA256SUMS.txt",
+      "size": 303,
+      "sha256": "8ed3ee607d4628f658f43b6e4d3b7bb3d35a6211c76f7ba8f5d9cdaa83fe9944"
+    },
+    {
+      "name": "ExcelLens_1.25.6_Source_Full.zip",
+      "size": 17437683,
+      "sha256": "bb2475cd19394116e050c8029000aae95898765bd44fc36ec1c0de6d763422d1"
+    },
+    {
+      "name": "ExcelLens_1.25.6_Windows_x64_Full.zip",
+      "size": 13350056,
+      "sha256": "bc1e784b2314d65d4069d2f03c550cfe0b70d7ce34052ac67ce5d481793a5e08"
+    }
+  ],
+  "ci": [
+    {
+      "branch": "main",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/47164478123",
+      "conclusion": "success",
+      "jobs": [
+        "check (ubuntu-latest)",
+        "check (windows-latest)"
+      ]
+    },
+    {
+      "branch": "v1.25.6",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/47164477621",
+      "conclusion": "success",
+      "jobs": [
+        "check (windows-latest)",
+        "check (ubuntu-latest)"
+      ]
+    }
+  ],
+  "offlineRebuild": {
+    "version": "1.25.6",
+    "result": "PASS",
+    "commit": "1418230a5a6b393598ecd52dc0b819ee4c4a3340",
+    "initiallyEmptyCaches": true,
+    "GOPROXY": "off",
+    "vendor": true,
+    "cgoEnabled": false,
+    "unpackedBytes": 60893184,
+    "packedBytes": 12854272,
+    "sha256": "a320889c9fb08755526741fe913cb843fbc33d9c4994b837a0166252352df31a",
+    "identicalToWindowsPackage": true
+  },
+  "windowsFileCount": 137,
+  "sourceFileCount": 4055
+}
