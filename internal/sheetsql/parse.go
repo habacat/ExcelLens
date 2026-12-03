@@ -1,4 +1,4 @@
-// Package sheetsql parses the single-table SQL dialect used by workbook views
+// Package sheetsql parses the SQL dialect used by workbook views
 // and the online database browser. It never opens files or connections.
 package sheetsql
 
@@ -14,10 +14,14 @@ import (
 const PageSize = 100
 const MaxFields = 128
 const MaxOffset = 10_000_000
+const MaxInValues = 64
 
 type Identifier struct {
-	Text   string
-	Quoted bool
+	Text            string
+	Quoted          bool
+	Qualifier       string
+	QualifierQuoted bool
+	Position        int // bound projection position; never accepted from SQL text
 }
 
 func (id Identifier) Wildcard() bool { return !id.Quoted && id.Text == "*" }
@@ -32,6 +36,8 @@ func (id Identifier) Matches(name string) bool {
 type Field struct {
 	Identifier
 	Function, Alias string
+	Distinct        bool
+	ImplicitAlias   bool
 }
 
 func (f Field) Label() string {
@@ -39,6 +45,9 @@ func (f Field) Label() string {
 		return f.Alias
 	}
 	if f.Function != "" {
+		if f.Distinct {
+			return f.Function + "(DISTINCT " + f.Text + ")"
+		}
 		return f.Function + "(" + f.Text + ")"
 	}
 	return f.Text
@@ -46,9 +55,12 @@ func (f Field) Label() string {
 
 type Literal struct{ Kind, Text string }
 type Condition struct {
-	Field Identifier
-	Op    string
-	Value Literal
+	Field    Identifier
+	Function string
+	Distinct bool
+	Op       string
+	Value    Literal
+	Values   []Literal
 }
 type Sort struct {
 	Field Identifier
@@ -58,19 +70,40 @@ type Assignment struct {
 	Field Identifier
 	Value Literal
 }
+type JoinKey struct{ Left, Right Identifier }
+type Join struct {
+	Table       Identifier
+	Alias       string
+	AliasQuoted bool
+	Left        bool
+	Right       bool
+	Keys        []JoinKey
+}
+
 type Statement struct {
+	Alias         string
+	AliasQuoted   bool
+	Distinct      bool
+	Join          *Join
+	Union         []Statement
 	Command       string
 	Table         Identifier
 	Fields        []Field
 	Where         []Condition
 	Groups        []Identifier
+	Having        []Condition
 	Order         []Sort
 	Set           []Assignment
 	Limit, Offset int
 }
 
+func (s Statement) ReadOnly() bool { return s.Command == "SELECT" || s.Command == "DESCRIBE" }
+
 // RefersTo binds the unquoted sheet shorthand to the current selection.
 func (s Statement) RefersTo(table string) bool {
+	if s.Table.Qualifier != "" {
+		return false
+	}
 	return !s.Table.Quoted && s.Table.Matches("sheet") || s.Table.Matches(table)
 }
 
@@ -132,6 +165,23 @@ func lex(s string) ([]token, error) {
 				i += n
 			}
 			kind, value = "word", s[start:i]
+		case r == '-' && i+1 < len(s) && s[i+1] == '-':
+			i += 2
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		case r == '/' && i+1 < len(s) && s[i+1] == '*':
+			i += 2
+			end := strings.Index(s[i:], "*/")
+			if end < 0 {
+				return nil, fmt.Errorf("SQL at byte %d: unclosed comment", start+1)
+			}
+			i += end + 2
+			continue
+		case r == '.' && (i+1 == len(s) || s[i+1] < '0' || s[i+1] > '9'):
+			i++
+			value = "."
 		case strings.ContainsRune("+-0123456789.", r):
 			value = number.FindString(s[i:])
 			if value == "" {
@@ -180,6 +230,102 @@ func (p *parser) name() Identifier {
 	p.i++
 	return Identifier{Text: t.value, Quoted: t.kind == "name"}
 }
+func (p *parser) column() Identifier {
+	id := p.name()
+	if p.take(".") {
+		qualifier := id
+		id = p.name()
+		id.Qualifier, id.QualifierQuoted = qualifier.Text, qualifier.Quoted
+	}
+	return id
+}
+func (p *parser) alias() (string, bool) {
+	if p.take("AS") {
+		id := p.name()
+		return id.Text, id.Quoted
+	}
+	t := p.peek()
+	if t.kind == "name" {
+		id := p.name()
+		return id.Text, true
+	}
+	if t.kind == "word" {
+		switch strings.ToUpper(t.value) {
+		case "INNER", "LEFT", "OUTER", "JOIN", "ON", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "UNION", "RIGHT", "FULL", "CROSS", "AND":
+			return "", false
+		}
+		id := p.name()
+		return id.Text, false
+	}
+	return "", false
+}
+func (p *parser) source(s *Statement) {
+	s.Table = p.column()
+	s.Alias, s.AliasQuoted = p.alias()
+	left := p.take("LEFT")
+	right := false
+	inner := false
+	if left {
+		p.take("OUTER")
+	} else if p.take("RIGHT") {
+		right = true
+		p.take("OUTER")
+	} else {
+		inner = p.take("INNER")
+	}
+	if left || right || inner {
+		p.need("JOIN")
+	} else if !p.take("JOIN") {
+		return
+	}
+	j := &Join{Left: left, Right: right, Table: p.column()}
+	j.Alias, j.AliasQuoted = p.alias()
+	p.need("ON")
+	for {
+		a := p.column()
+		p.need("=")
+		b := p.column()
+		j.Keys = append(j.Keys, JoinKey{a, b})
+		if len(j.Keys) > 4 {
+			p.fail("JOIN accepts up to four equality keys")
+		}
+		if !p.take("AND") {
+			break
+		}
+	}
+	s.Join = j
+}
+func (p *parser) selectCore() Statement {
+	s := Statement{Command: "SELECT", Limit: -1}
+	if p.take("DISTINCT") {
+		s.Distinct = true
+	}
+	s.Fields = p.fields()
+	p.need("FROM")
+	p.source(&s)
+	if p.take("WHERE") {
+		s.Where = p.conditions(false)
+	}
+	if p.take("GROUP") {
+		p.need("BY")
+		s.Groups = p.names()
+	}
+	if p.take("HAVING") {
+		s.Having = p.conditions(true)
+	}
+	p.checkSize(s)
+	return s
+}
+func (p *parser) checkSize(s Statement) {
+	if len(s.Fields) > MaxFields || len(s.Set) > MaxFields || len(s.Groups) > 8 || len(s.Order) > 8 || len(s.Where) > 16 || len(s.Having) > 16 {
+		p.fail("too many fields or conditions")
+	}
+	for _, f := range s.Fields {
+		if f.Wildcard() && f.Function == "" && (len(s.Fields) != 1 || f.Alias != "") {
+			p.fail("select * on its own")
+		}
+	}
+}
 func (p *parser) literal() Literal {
 	t := p.peek()
 	if t.kind == "text" || t.kind == "number" {
@@ -211,7 +357,7 @@ func (p *parser) bound(max int) int {
 func (p *parser) names() []Identifier {
 	var v []Identifier
 	for {
-		v = append(v, p.name())
+		v = append(v, p.column())
 		if !p.take(",") {
 			return v
 		}
@@ -225,7 +371,7 @@ func (p *parser) fields() []Field {
 			f.Identifier = Identifier{Text: "*"}
 		} else {
 			t := p.peek()
-			f.Identifier = p.name()
+			f.Identifier = p.column()
 			if p.take("(") {
 				f.Function = strings.ToUpper(f.Text)
 				switch f.Function {
@@ -233,16 +379,22 @@ func (p *parser) fields() []Field {
 				default:
 					p.fail("unknown aggregate")
 				}
-				if t.kind != "word" {
+				if t.kind != "word" || f.Qualifier != "" {
 					p.fail("expected aggregate")
 				}
-				if p.take("*") {
+				if p.take("DISTINCT") {
+					if f.Function != "COUNT" {
+						p.fail("DISTINCT is only supported in COUNT")
+					}
+					f.Distinct = true
+					f.Identifier = p.column()
+				} else if p.take("*") {
 					f.Identifier = Identifier{Text: "*"}
 					if f.Function != "COUNT" {
 						p.fail("only COUNT accepts *")
 					}
 				} else {
-					f.Identifier = p.name()
+					f.Identifier = p.column()
 				}
 				p.need(")")
 			}
@@ -256,10 +408,37 @@ func (p *parser) fields() []Field {
 		}
 	}
 }
-func (p *parser) conditions() []Condition {
+func (p *parser) conditions(allowAgg bool) []Condition {
 	var v []Condition
 	for {
-		c := Condition{Field: p.name()}
+		t0 := p.peek()
+		c := Condition{Field: p.column()}
+		if allowAgg && p.take("(") {
+			c.Function = strings.ToUpper(c.Field.Text)
+			switch c.Function {
+			case "COUNT", "SUM", "AVG", "MIN", "MAX":
+			default:
+				p.fail("unknown aggregate")
+			}
+			if t0.kind != "word" || c.Field.Qualifier != "" {
+				p.fail("expected aggregate")
+			}
+			if p.take("DISTINCT") {
+				if c.Function != "COUNT" {
+					p.fail("DISTINCT is only supported in COUNT")
+				}
+				c.Distinct = true
+				c.Field = p.column()
+			} else if p.take("*") {
+				c.Field = Identifier{Text: "*"}
+				if c.Function != "COUNT" {
+					p.fail("only COUNT accepts *")
+				}
+			} else {
+				c.Field = p.column()
+			}
+			p.need(")")
+		}
 		if p.take("IS") {
 			c.Op = "IS NULL"
 			if p.take("NOT") {
@@ -267,17 +446,63 @@ func (p *parser) conditions() []Condition {
 			}
 			p.need("NULL")
 		} else {
-			t := p.peek()
-			switch t.value {
-			case "=", "<>", "!=", "<", "<=", ">", ">=":
-				p.need(t.value)
-				c.Op = t.value
+			neg := p.take("NOT")
+			switch {
+			case p.take("IN"):
+				c.Op = "IN"
+				if neg {
+					c.Op = "NOT IN"
+				}
+				p.need("(")
+				for {
+					c.Values = append(c.Values, p.literal())
+					if len(c.Values) > MaxInValues {
+						p.fail("IN accepts up to 64 values")
+					}
+					if !p.take(",") {
+						break
+					}
+				}
+				p.need(")")
+			case p.take("BETWEEN"):
+				c.Op = "BETWEEN"
+				if neg {
+					c.Op = "NOT BETWEEN"
+				}
+				lo := p.literal()
+				p.need("AND")
+				hi := p.literal()
+				if lo.Kind == "null" || hi.Kind == "null" {
+					p.fail("BETWEEN bounds cannot be NULL")
+				}
+				if lo.Kind != hi.Kind {
+					p.fail("BETWEEN bounds must have the same type")
+				}
+				c.Values = []Literal{lo, hi}
+			case p.take("LIKE"):
+				c.Op = "LIKE"
+				if neg {
+					c.Op = "NOT LIKE"
+				}
+				c.Value = p.literal()
+				if c.Value.Kind != "text" {
+					p.fail("LIKE requires a quoted string pattern")
+				}
+			case neg:
+				p.fail("expected IN, BETWEEN or LIKE after NOT")
 			default:
-				p.fail("expected comparison or IS NULL")
-			}
-			c.Value = p.literal()
-			if c.Value.Kind == "null" {
-				p.fail("use IS NULL or IS NOT NULL")
+				t := p.peek()
+				switch t.value {
+				case "=", "<>", "!=", "<", "<=", ">", ">=":
+					p.need(t.value)
+					c.Op = t.value
+				default:
+					p.fail("expected comparison or IS NULL")
+				}
+				c.Value = p.literal()
+				if c.Value.Kind == "null" {
+					p.fail("use IS NULL or IS NOT NULL")
+				}
 			}
 		}
 		v = append(v, c)
@@ -296,12 +521,17 @@ func Parse(input string) (Statement, error) {
 	switch {
 	case p.take("DESCRIBE"), p.take("DESC"):
 		s.Command = "DESCRIBE"
-		s.Table = p.name()
+		s.Table = p.column()
 	case p.take("SELECT"):
-		s.Command = "SELECT"
-		s.Fields = p.fields()
-		p.need("FROM")
-		s.Table = p.name()
+		s = p.selectCore()
+		for p.take("UNION") {
+			p.need("ALL")
+			p.need("SELECT")
+			s.Union = append(s.Union, p.selectCore())
+			if len(s.Union) > 15 {
+				p.fail("UNION ALL accepts up to 16 inputs")
+			}
+		}
 	case p.take("UPDATE"):
 		s.Command = "UPDATE"
 		s.Table = p.name()
@@ -337,21 +567,17 @@ func Parse(input string) (Statement, error) {
 	default:
 		p.fail("expected SELECT, DESCRIBE, INSERT, UPDATE or DELETE")
 	}
-	if (s.Command == "SELECT" || s.Command == "UPDATE" || s.Command == "DELETE") && p.take("WHERE") {
-		s.Where = p.conditions()
+	if (s.Command == "UPDATE" || s.Command == "DELETE") && p.take("WHERE") {
+		s.Where = p.conditions(false)
 	}
 	if (s.Command == "UPDATE" || s.Command == "DELETE") && len(s.Where) == 0 {
 		p.fail("WHERE is required for edits")
 	}
 	if s.Command == "SELECT" {
-		if p.take("GROUP") {
-			p.need("BY")
-			s.Groups = p.names()
-		}
 		if p.take("ORDER") {
 			p.need("BY")
 			for {
-				o := Sort{Field: p.name()}
+				o := Sort{Field: p.column()}
 				if p.take("DESC") {
 					o.Desc = true
 				} else {
@@ -374,14 +600,7 @@ func Parse(input string) (Statement, error) {
 	if p.peek().kind != "end" {
 		p.fail("unexpected clause or second statement")
 	}
-	if len(s.Fields) > MaxFields || len(s.Set) > MaxFields || len(s.Groups) > 8 || len(s.Order) > 8 || len(s.Where) > 16 {
-		p.fail("too many fields or conditions")
-	}
-	for _, f := range s.Fields {
-		if f.Wildcard() && f.Function == "" && (len(s.Fields) != 1 || f.Alias != "") {
-			p.fail("select * on its own")
-		}
-	}
+	p.checkSize(s)
 	return s, p.err
 }
 

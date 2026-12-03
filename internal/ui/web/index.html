@@ -34,6 +34,7 @@
   <link rel="stylesheet" href="/assets/row-views.css">
   <link rel="stylesheet" href="/assets/selection-quick.css">
   <link rel="stylesheet" href="/assets/snapshots.css">
+  <link rel="stylesheet" href="/assets/sql-workbench.css">
   <link rel="stylesheet" href="/assets/task-recovery.css">
   <link rel="stylesheet" href="/assets/tracing.css">
   <link rel="stylesheet" href="/assets/transpose.css">
@@ -107,6 +108,10 @@
     <symbol id="i-trash" viewBox="0 0.25 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 11.6A1.5 1.5 0 0 0 9.3 20h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7"/></symbol>
     <symbol id="i-highlight" viewBox="0 0 24 24"><path d="M12 3.5v5M12 15.5v5M3.5 12h5M15.5 12h5"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></symbol>
     <symbol id="i-grip" viewBox="0 0 24 24"><path stroke-width="2.2" d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></symbol>
+    <symbol id="i-sql" viewBox="0 0 24 24"><ellipse cx="12" cy="6.5" rx="7" ry="2.5"/><path d="M5 6.5v11a7 2.5 0 0 0 14 0v-11M5 12a7 2.5 0 0 0 14 0"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5.5 17 12 7 18.5Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.8"/></symbol>
+    <symbol id="i-format-code" viewBox="0 0 24 24"><path d="M4.5 6h15M8.5 10h11M8.5 14h11M4.5 18h15M4.5 10l2 2-2 2"/></symbol>
     <symbol id="i-chart-bar" viewBox="0 0 24 24"><path d="M4 20h16M7 20v-7M12 20V6M17 20v-10"/></symbol>
     <symbol id="i-chart-horizontal" viewBox="0 0 24 24"><path d="M4 4v16M4 7h10M4 12h15M4 17h7"/></symbol>
     <symbol id="i-chart-line" viewBox="0 0 24 24"><path d="M4 20h16M5 15l4.5-4.5 4 3L19 7"/></symbol>
@@ -167,7 +172,6 @@
         <button id="searchOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.searchCtrlF`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>{{.T `html.main.search`}}</button>
         <button id="filterOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.filterCtrlShiftL`}}" aria-pressed="false"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-filter"/></svg>{{.T `html.main.filter`}}</button>
         <button id="clearFilterBtn" data-toolbar-priority="1" data-toolbar-when-enabled class="tool-button" type="button" disabled title="{{.T `html.main.clearFilters`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-filter-off"/></svg>{{.T `html.main.clearFilters`}}</button>
-        <button id="sheetSqlBtn" data-toolbar-priority="1" class="tool-button" type="button" disabled aria-haspopup="dialog" aria-controls="sqlDialog" title="{{.T `ui.sql.title`}}">SQL</button>
         <button id="multiSortBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.sort`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sort"/></svg>{{.T `html.main.sort`}}</button>
         <button id="freezeBtn" data-toolbar-priority="1" class="tool-button" type="button" disabled aria-haspopup="dialog" title="{{.T `html.main.freezePane`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-freeze"/></svg><span id="freezeBtnLabel">{{.T `html.main.freeze`}}</span></button>
         <span class="ribbon-sep" aria-hidden="true"></span>
@@ -177,6 +181,7 @@
       </div>
       <div id="ribbonData" class="ribbon-panel" role="tabpanel" data-ribbon-panel="data" aria-labelledby="ribbonTabData" hidden>
         <button id="advancedFilterBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.filterAccordingMultipleConditions`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sliders"/></svg>{{.T `html.main.advancedFiltering`}}</button>
+        <button id="sheetSqlBtn" data-toolbar-priority="1" class="tool-button" type="button" disabled aria-controls="sqlWorkbench" title="{{.T `ui.sql.title`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sql"/></svg>SQL</button>
         <button id="textHeaderBtn" data-toolbar-priority="1" class="tool-button" type="button" hidden disabled title="{{.T `html.main.txtHeader`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-header"/></svg>{{.T `html.main.headerRow`}}</button>
         <button id="duplicateOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.searchDuplicateValuesCtrlShift`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-duplicate"/></svg>{{.T `html.main.findDuplicates`}}</button>
         <button id="inspectOpenBtn" data-toolbar-priority="0" class="tool-button" type="button" disabled title="{{.T `html.main.locateFormulasConstantsErrorsBlanks`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-target"/></svg>{{.T `html.main.locationCriteria`}}</button>
@@ -1272,7 +1277,7 @@
           <div id="analysisChartCard" class="analysis-chart-card"><div class="analysis-card-header"><div><h3>{{.T `html.main.chart`}}</h3><span id="analysisChartSummary">{{.T `html.main.generateChartAfterSelectingCategories`}}</span></div><div class="analysis-chart-tools"><label class="analysis-toggle-pill"><input id="analysisChartLabelsToggle" type="checkbox"><span>{{.T `html.main.chartDataLabels`}}</span></label><select id="analysisChartRefMode" class="analysis-chart-select" aria-label="{{.T `html.main.chartRefLine`}}"><option value="">{{.T `html.main.chartRefNone`}}</option><option value="mean">{{.T `html.main.chartRefMean`}}</option><option value="median">{{.T `html.main.chartRefMedian`}}</option><option value="fixed">{{.T `html.main.chartRefFixed`}}</option></select><input id="analysisChartRefValue" type="text" class="analysis-control analysis-ref-input" placeholder="0" hidden aria-label="{{.T `html.main.chartRefFixed`}}"><button id="analysisSnapshotSave" type="button" class="analysis-outline-button" disabled>{{.T `html.main.saveSnapshot`}}</button><button id="analysisChartImage" type="button" class="analysis-outline-button" disabled>{{.T `html.main.exportImage`}}</button><label for="analysisChartMetric" id="analysisChartMetricLabel" hidden>{{.T `html.main.indicator`}}</label><select id="analysisChartMetric" class="analysis-chart-select" hidden aria-label="{{.T `html.main.selectChartIndicators`}}"></select><label for="analysisChartSelect" class="sr-only">{{.T `html.main.type`}}</label><select id="analysisChartSelect" class="analysis-chart-select"><option value="bar">{{.T `html.main.verticalBarChart`}}</option><option value="horizontal">{{.T `html.main.horizontalBarChart`}}</option><option value="line">{{.T `html.main.lineChart`}}</option><option value="area">{{.T `html.main.area`}}</option><option value="combo">{{.T `ui.charts.modeCombo`}}</option><option value="pareto">{{.T `ui.charts.modePareto`}}</option><option value="stacked">{{.T `html.main.stackedBarChart`}}</option><option value="stacked100">{{.T `ui.charts.modeStacked100`}}</option><option value="waterfall">{{.T `ui.charts.modeWaterfall`}}</option><option value="funnel">{{.T `ui.charts.modeFunnel`}}</option><option value="treemap">{{.T `ui.charts.modeTreemap`}}</option><option value="donut">{{.T `html.main.ringShaped`}}</option><option value="pie">{{.T `html.main.pieChart`}}</option><option value="scatter">{{.T `html.main.scatterPlot`}}</option><option value="xy_scatter">{{.T `ui.charts.modeXyScatter`}}</option><option value="radar">{{.T `ui.charts.modeRadar`}}</option><option value="heatmap">{{.T `html.main.thermalMatrix`}}</option></select></div></div>
           <div id="analysisChartPicker" class="analysis-chart-picker" role="toolbar" aria-label="{{.T `html.main.type`}}"></div>
           <div id="analysisChartDrillBar" class="analysis-chart-drill-bar" hidden></div>
-          <div class="analysis-plot-wrap"><canvas id="analysisChart" aria-label="{{.T `html.main.interactiveSummaryChart`}}" role="img"></canvas><div id="analysisChartHint" class="analysis-chart-hint">{{.T `html.main.selectFromLeftHandField`}}</div><div id="analysisChartTooltip" class="analysis-chart-tooltip" hidden></div></div></div>
+          <div class="analysis-plot-wrap"><canvas id="analysisChart" width="0" height="0" aria-label="{{.T `html.main.interactiveSummaryChart`}}" role="img"></canvas><div id="analysisChartHint" class="analysis-chart-hint">{{.T `html.main.selectFromLeftHandField`}}</div><div id="analysisChartTooltip" class="analysis-chart-tooltip" hidden></div></div></div>
           <div id="analysisTableCard" class="analysis-table-card"><div class="analysis-card-header"><div><h3>{{.T `html.main.pivotResults`}}</h3><span id="analysisTableSummary">{{.T `html.main.waitingResultGeneration`}}</span></div><div class="analysis-pivot-toolbar"><input id="analysisPivotSearch" type="search" class="analysis-control analysis-pivot-search" placeholder="{{.T `html.main.pivotSearchPlaceholder`}}" aria-label="{{.T `html.main.pivotSearchPlaceholder`}}"><div id="analysisPivotStyle" class="analysis-segmented" role="group"><button type="button" data-pivot-style="none" class="is-active">{{.T `html.main.pivotStyleNone`}}</button><button type="button" data-pivot-style="bars">{{.T `html.main.pivotStyleBars`}}</button><button type="button" data-pivot-style="heat">{{.T `html.main.pivotStyleHeat`}}</button><button type="button" data-pivot-style="sign">{{.T `html.main.pivotStyleSign`}}</button><button type="button" data-pivot-style="alert">{{.T `html.main.pivotStyleAlert`}}</button></div><span id="analysisPivotAlertBar" class="analysis-pivot-alert" hidden><select id="analysisPivotAlertOp" class="analysis-control" aria-label="{{.T `html.main.pivotStyleAlert`}}"><option value="gt">&gt;</option><option value="gte">&gt;=</option><option value="lt">&lt;</option><option value="lte">&lt;=</option></select><input id="analysisPivotAlertValue" type="text" class="analysis-control analysis-ref-input" placeholder="0" aria-label="{{.T `html.main.pivotAlertThreshold`}}"></span><button id="analysisPivotCopy" type="button" class="analysis-outline-button button-with-icon" disabled><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span>{{.T `html.main.pivotCopyTable`}}</span></button><span id="analysisTableHint" class="analysis-table-hint">{{.T `html.main.viewDetailsClickingOnValues`}}</span></div></div><div id="analysisTreeTools" class="analysis-tree-tools" hidden><button id="analysisTreeCollapse" class="analysis-quiet-button" type="button">{{.T `html.main.closeAll`}}</button><span class="status-spacer"></span><button id="analysisTreePrevious" class="analysis-quiet-button" type="button">{{.T `html.main.previousPage`}}</button><span id="analysisTreePage" role="status"></span><button id="analysisTreeNext" class="analysis-quiet-button" type="button">{{.T `html.main.nextPage`}}</button></div><div class="analysis-table-scroll"><table id="analysisPivotTable" class="analysis-data-table"></table></div></div>
         </section>
         <section class="analysis-panel" data-analysis-panel="dashboard" hidden>
@@ -1337,19 +1342,163 @@
     <div class="analysis-clusters-main"><section class="analysis-clusters-master" aria-label="{{.T `html.main.candidateGroups`}}"><div id="analysisClustersGroups" class="analysis-clusters-list"></div><div class="analysis-clusters-pager"><button id="analysisClustersPrev" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.previousPage`}}</button><span id="analysisClustersPage">{{.T `html.main.notYetChecked`}}</span><button id="analysisClustersNext" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.nextPage`}}</button></div></section><section class="analysis-clusters-detail" aria-label="{{.T `html.main.candidateOriginalText`}}"><h4 id="analysisClusterDetailTitle">{{.T `html.main.selectCandidateGroupsViewOriginal`}}</h4><div id="analysisClusterDetailKey" class="analysis-clusters-key"></div><div id="analysisClusterVariants" class="analysis-clusters-list"></div><div class="analysis-clusters-pager"><button id="analysisClusterVariantsPrev" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.previousPage`}}</button><span id="analysisClusterVariantsPage">{{.T `html.main.sourceLocationLimitedExample`}}</span><button id="analysisClusterVariantsNext" type="button" class="analysis-quiet-button" disabled>{{.T `html.main.nextPage`}}</button></div></section></div>
     <div class="analysis-clusters-footer"><p id="analysisClustersStatus" class="analysis-clusters-status" role="status" aria-live="polite"></p><button id="analysisClustersConfirm" type="button" class="analysis-primary-button" disabled>{{.T `html.main.addTextMapping`}}</button><button id="analysisClustersExport" type="button" class="analysis-outline-button" disabled>{{.T `html.main.candidateCsvExport`}}</button><label><input id="analysisClustersCSVGuard" type="checkbox" checked>{{.T `html.main.csvTextProtection`}}</label></div>
   </dialog>
-  <dialog id="sqlDialog" class="float-dialog sql-dialog" aria-labelledby="sqlTitle">
-    <div class="dialog-head"><h2 id="sqlTitle" class="dialog-title">{{.T `ui.sql.title`}}</h2><span id="sqlSource"></span><button class="dialog-close" id="sqlClose" aria-label="{{.T `html.main.close`}}"></button></div>
-    <div class="dialog-body sql-body">
-      <div class="sql-controls"><label id="sqlHeaderLabel">{{.T `ui.sql.header`}} <input id="sqlHeader" type="number" min="1" required value="1"></label>
-        <select id="sqlExample" aria-label="{{.T `ui.sql.examples`}}"><option value="">{{.T `ui.sql.examples`}}</option><option value="select">SELECT *</option><option value="describe">DESCRIBE</option><option value="filter">{{.T `ui.sql.filter`}}</option><option value="group">{{.T `ui.sql.group`}}</option><option value="update">UPDATE</option><option value="insert">INSERT</option><option value="delete">DELETE</option></select></div>
-      <textarea id="sqlInput" rows="4" spellcheck="false" aria-label="SQL" maxlength="16384"></textarea>
-      <div class="sql-controls"><button type="button" id="sqlRun" class="primary-button compact" title="Ctrl+Enter">{{.T `ui.sql.run`}}</button><button type="button" id="sqlStop" class="mini-button" hidden>{{.T `ui.common.cancel`}}</button><button type="button" id="sqlApply" class="primary-button compact" hidden>{{.T `ui.sql.apply`}}</button><span id="sqlStatus" role="status"></span></div>
-      <div id="sqlResults" tabindex="0"></div>
-      <div class="sql-controls"><button id="sqlPrev" class="mini-button" disabled>{{.T `html.main.previousPage`}}</button><button id="sqlNext" class="mini-button" disabled>{{.T `html.main.nextPage`}}</button></div>
-      <details id="sqlViewTools"><summary>{{.T `ui.sql.view`}}</summary><div class="sql-controls"><select id="sqlViews" aria-label="{{.T `ui.sql.view`}}"></select><input id="sqlName" maxlength="100" placeholder="{{.T `ui.sql.name`}}" aria-label="{{.T `ui.sql.name`}}"><button id="sqlSave" class="mini-button">{{.T `ui.sql.save`}}</button><button id="sqlDelete" class="mini-button">{{.T `ui.sql.remove`}}</button></div></details>
-      <details><summary>{{.T `ui.sql.syntax`}}</summary><p>{{.T `ui.sql.instructions`}}</p><code>SELECT COUNT(*) AS n FROM sheet</code></details>
+  <section id="sqlWorkbench" class="sql-workbench" hidden aria-labelledby="sqlWorkbenchTitle">
+    <header class="sql-topbar">
+      <div class="sql-brand">
+        <button id="sqlSidebarToggle" class="icon-button" type="button" aria-pressed="true" title="{{.T `html.main.toggleSidebar`}}" aria-label="{{.T `html.main.toggleSidebar`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-columns"/></svg></button>
+        <span class="sql-brand-icon" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-sql"/></svg></span>
+        <h2 id="sqlWorkbenchTitle" class="sql-brand-title">{{.T `ui.sql.title`}}</h2>
+        <span id="sqlSource" class="sql-source-pill"></span>
+        <span id="sqlModeBadge" class="sql-mode-badge"></span>
+      </div>
+      <div class="sql-topbar-controls">
+        <label id="sqlHeaderLabel" class="sql-header-field" for="sqlHeader"><span>{{.T `ui.sql.header`}}</span><input id="sqlHeader" type="number" min="1" max="__MAX_SOURCE_ROWS__" required value="1"></label>
+        <button id="sqlClose" class="sql-back-btn" type="button" title="{{.T `html.main.returnWorkbook`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-arrow-left"/></svg><span>{{.T `html.main.returnWorkbook`}}</span></button>
+      </div>
+    </header>
+    <div class="sql-tabbar" role="region" aria-label="{{.T `html.sql.queryTabs`}}">
+      <div id="sqlTabList" class="sql-tab-list" role="tablist" aria-label="{{.T `html.sql.queryTabs`}}"></div>
+      <button id="sqlNewTab" class="sql-new-tab" type="button" title="{{.T `html.sql.newQuery`}}" aria-label="{{.T `html.sql.newQuery`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg></button>
     </div>
-  </dialog>
+    <div id="sqlBodyLayout" class="sql-body-layout">
+      <aside id="sqlSidebar" class="sql-sidebar">
+        <div id="sqlSideTabs" class="sql-side-tabs" role="tablist">
+          <button type="button" role="tab" data-sql-side-tab="objects" class="is-active" aria-selected="true">{{.T `html.sql.objects`}}</button>
+          <button id="sqlSideTabViews" type="button" role="tab" data-sql-side-tab="views" aria-selected="false">{{.T `html.sql.views`}}</button>
+          <button type="button" role="tab" data-sql-side-tab="history" aria-selected="false">{{.T `html.sql.history`}}</button>
+        </div>
+        <div id="sqlObjectsPanel" class="sql-side-panel" data-sql-side-panel="objects">
+          <div class="sql-side-toolbar">
+            <input id="sqlObjectFilter" type="search" autocomplete="off" placeholder="{{.T `html.sql.filterObjects`}}" aria-label="{{.T `html.sql.filterObjects`}}">
+            <button id="sqlRefreshSchema" class="icon-button" type="button" title="{{.T `html.main.refresh`}}" aria-label="{{.T `html.main.refresh`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-refresh"/></svg></button>
+          </div>
+          <div id="sqlObjectTree" class="sql-side-scroll" role="tree" aria-label="{{.T `html.sql.objects`}}"></div>
+        </div>
+        <div id="sqlViewTools" class="sql-side-panel" data-sql-side-panel="views" hidden>
+          <div class="sql-side-toolbar">
+            <input id="sqlName" type="text" maxlength="100" autocomplete="off" placeholder="{{.T `ui.sql.name`}}" aria-label="{{.T `ui.sql.name`}}">
+            <button id="sqlSave" class="mini-button" type="button" title="{{.T `ui.sql.save`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-save"/></svg><span>{{.T `ui.sql.save`}}</span></button>
+          </div>
+          <div id="sqlViewsList" class="sql-side-scroll"></div>
+        </div>
+        <div id="sqlHistoryPanel" class="sql-side-panel" data-sql-side-panel="history" hidden>
+          <div class="sql-side-toolbar">
+            <span class="status-spacer"></span>
+            <button id="sqlClearHistory" class="mini-button" type="button">{{.T `html.sql.clear`}}</button>
+          </div>
+          <div id="sqlHistoryList" class="sql-side-scroll"></div>
+        </div>
+      </aside>
+      <div id="sqlSidebarHandle" class="sql-sidebar-handle" role="separator" aria-orientation="vertical" aria-label="{{.T `html.sql.resizeSidebar`}}"></div>
+      <div id="sqlMain" class="sql-main">
+        <div id="sqlEditorPane" class="sql-editor-pane">
+          <div class="sql-editor-bar" role="toolbar" aria-label="{{.T `html.sql.editorToolbar`}}">
+            <button id="sqlRun" class="primary-button" type="button" title="Ctrl+Enter"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-play"/></svg><span>{{.T `ui.sql.run`}}</span></button>
+            <button id="sqlRunSelected" class="mini-button" type="button" disabled>{{.T `html.sql.runSelected`}}</button>
+            <button id="sqlStop" class="mini-button danger" type="button" hidden><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-stop"/></svg><span>{{.T `html.sql.stop`}}</span></button>
+            <span class="sql-bar-sep" aria-hidden="true"></span>
+            <button id="sqlFormat" class="mini-button" type="button" title="Ctrl+Shift+F"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-format-code"/></svg><span>{{.T `html.sql.format`}}</span></button>
+            <select id="sqlExample" class="field-control sql-example-select" aria-label="{{.T `ui.sql.examples`}}">
+              <option value="">{{.T `ui.sql.examples`}}</option>
+              <option value="select">SELECT *</option>
+              <option value="describe">DESCRIBE</option>
+              <option value="filter">{{.T `ui.sql.filter`}}</option>
+              <option value="group">{{.T `ui.sql.group`}}</option>
+              <option value="distinct">{{.T `html.sql.distinct`}}</option>
+              <option value="join">INNER JOIN</option>
+              <option value="leftJoin">LEFT JOIN</option>
+              <option value="rightJoin">RIGHT JOIN</option>
+              <option value="union">UNION ALL</option>
+              <option value="update">UPDATE</option>
+              <option value="insert">INSERT</option>
+              <option value="delete">DELETE</option>
+            </select>
+            <button id="sqlClearEditor" class="mini-button" type="button">{{.T `html.sql.clear`}}</button>
+            <span class="status-spacer"></span>
+            <button id="sqlApply" class="primary-button" type="button" hidden>{{.T `ui.sql.apply`}}</button>
+          </div>
+          <div class="sql-editor-surface">
+            <div id="sqlLineNumbers" class="sql-line-numbers" aria-hidden="true"><div class="sql-ln is-current">1</div></div>
+            <div class="sql-code-stack">
+              <pre id="sqlHighlightLayer" class="sql-highlight-layer" aria-hidden="true"></pre>
+              <textarea id="sqlInput" class="sql-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="SQL" maxlength="16384"></textarea>
+            </div>
+            <div id="sqlAutocomplete" class="sql-autocomplete" role="listbox" hidden></div>
+          </div>
+        </div>
+        <div id="sqlSplitHandle" class="sql-split-handle" role="separator" aria-orientation="horizontal" aria-label="{{.T `html.sql.resizeEditor`}}"></div>
+        <div id="sqlOutputPane" class="sql-output-pane">
+          <div class="sql-output-bar">
+            <div id="sqlOutputTabs" class="sql-output-tabs" role="tablist" aria-label="{{.T `html.sql.outputTabs`}}">
+              <button type="button" role="tab" data-sql-out-tab="results" class="is-active" aria-selected="true"><span>{{.T `html.sql.results`}}</span><span id="sqlResultsBadge" class="sql-tab-badge" hidden></span></button>
+              <button type="button" role="tab" data-sql-out-tab="plan" aria-selected="false"><span>{{.T `ui.sql.plan`}}</span><span id="sqlPlanBadge" class="sql-tab-badge" hidden></span></button>
+              <button type="button" role="tab" data-sql-out-tab="messages" aria-selected="false"><span>{{.T `html.sql.messages`}}</span><span id="sqlMessagesBadge" class="sql-tab-badge" hidden></span></button>
+            </div>
+            <div id="sqlOutputActions" class="sql-output-actions">
+              <span id="sqlStalePill" class="sql-stale-pill" hidden>{{.T `html.sql.staleNotice`}}</span>
+              <button id="sqlCopyTsv" class="mini-button" type="button" disabled><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span>{{.T `html.sql.copyTsv`}}</span></button>
+              <button id="sqlExport" class="mini-button" type="button" disabled><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-export"/></svg><span>{{.T `ui.sql.export`}}</span></button>
+              <div id="sqlReuse" class="sql-reuse-group" hidden>
+                <input id="sqlResultName" type="text" maxlength="80" placeholder="{{.T `ui.sql.resultName`}}" aria-label="{{.T `ui.sql.resultName`}}">
+                <button id="sqlAnalyze" class="mini-button" type="button"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-sigma"/></svg><span>{{.T `ui.sql.analyze`}}</span></button>
+                <button id="sqlChart" class="mini-button" type="button"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg><span>{{.T `ui.sql.chart`}}</span></button>
+              </div>
+            </div>
+          </div>
+          <div id="sqlResultsPanel" class="sql-output-panel" data-sql-out-panel="results">
+            <div id="sqlResults" class="sql-results-viewport" tabindex="0"></div>
+            <div id="sqlCellInspector" class="sql-cell-inspector" hidden>
+              <span id="sqlCellCol" class="sql-cell-col"></span>
+              <span id="sqlCellVal" class="sql-cell-val"></span>
+              <button id="sqlCellCopy" class="mini-button sql-cell-copy" type="button">{{.T `html.main.copy`}}</button>
+              <button id="sqlCellClose" class="icon-button sql-cell-close" type="button" aria-label="{{.T `html.main.close`}}" title="{{.T `html.main.close`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="sql-results-footer">
+              <div class="sql-paging-group">
+                <button id="sqlPrev" class="mini-button" type="button" disabled title="{{.T `html.main.previousPage`}}"><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-chevron-left"/></svg><span>{{.T `html.main.previousPage`}}</span></button>
+                <span id="sqlPageInfo" class="sql-page-info"></span>
+                <button id="sqlNext" class="mini-button" type="button" disabled title="{{.T `html.main.nextPage`}}"><span>{{.T `html.main.nextPage`}}</span><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-chevron-right"/></svg></button>
+              </div>
+              <input id="sqlResultFilter" class="sql-result-filter" type="search" autocomplete="off" placeholder="{{.T `html.sql.filterResults`}}" aria-label="{{.T `html.sql.filterResults`}}">
+            </div>
+          </div>
+          <div id="sqlPlanPanel" class="sql-output-panel" data-sql-out-panel="plan" hidden>
+            <div class="sql-plan-scroll">
+              <div id="sqlPlanEmpty" class="sql-results-empty"></div>
+              <div id="sqlPlanContent" hidden>
+                <div id="sqlPlanKpis" class="sql-plan-kpis"></div>
+                <ul id="sqlPlanSteps" class="sql-plan-steps"></ul>
+              </div>
+              <div id="sqlNativePlanWrap" class="sql-native-plan-wrap" hidden>
+                <div class="sql-native-plan-bar">
+                  <button id="sqlDatabasePlan" class="mini-button" type="button" hidden>{{.T `ui.sql.explain`}}</button>
+                  <button id="sqlCopyPlan" class="mini-button" type="button" hidden><svg class="icon icon-small" aria-hidden="true" focusable="false"><use href="#i-copy"/></svg><span>{{.T `html.sql.copyPlan`}}</span></button>
+                </div>
+                <pre id="sqlNativePlan" class="sql-native-plan-pre" hidden></pre>
+              </div>
+            </div>
+          </div>
+          <div id="sqlMessagesPanel" class="sql-output-panel" data-sql-out-panel="messages" hidden>
+            <div class="sql-messages-bar">
+              <button id="sqlMessagesClear" class="mini-button" type="button">{{.T `html.sql.clearLog`}}</button>
+            </div>
+            <div id="sqlMessagesList" class="sql-messages-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="sql-statusbar">
+      <div class="sql-status-left">
+        <span id="sqlStatusDot" class="sql-status-dot" data-tone="idle" aria-hidden="true"></span>
+        <span id="sqlStatus" role="status" aria-live="polite"></span>
+      </div>
+      <div class="sql-status-right">
+        <span id="sqlSelectionInfo" hidden></span>
+        <span id="sqlCursorInfo"></span>
+        <span class="sql-shortcut-hint">Ctrl+Enter</span>
+      </div>
+    </footer>
+  </section>
   <dialog id="databaseDialog" class="float-dialog database-dialog" aria-labelledby="databaseTitle">
     <div class="dialog-head">
       <h2 id="databaseTitle" class="dialog-title">{{.T `html.main.onlineDatabase`}}</h2>

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -32,6 +33,51 @@ var (
 	fastRTag                = []byte("<r")
 	fastColonRTag           = []byte(":r")
 )
+
+var fastSmallIntStrings = func() [4096]string {
+	var t [4096]string
+	for i := range t {
+		t[i] = strconv.Itoa(i)
+	}
+	return t
+}()
+
+func internFastNumBytes(intern map[string]string, raw []byte) string {
+	n := len(raw)
+	if n == 0 {
+		return ""
+	}
+	if n == 1 {
+		c := raw[0]
+		if c >= '0' && c <= '9' {
+			return fastSmallIntStrings[c-'0']
+		}
+	} else if n <= 4 && raw[0] >= '1' && raw[0] <= '9' {
+		v := int(raw[0] - '0')
+		allDigits := true
+		for i := 1; i < n; i++ {
+			c := raw[i]
+			if c < '0' || c > '9' {
+				allDigits = false
+				break
+			}
+			v = v*10 + int(c-'0')
+		}
+		if allDigits && v < len(fastSmallIntStrings) {
+			return fastSmallIntStrings[v]
+		}
+	}
+	return internFastBytes(intern, raw)
+}
+
+func hasRowStyleAttr(header []byte) bool {
+	for i := 4; i+2 < len(header); i++ {
+		if header[i] == 's' && isXMLSpace(header[i-1]) && (header[i+1] == '=' || isXMLSpace(header[i+1])) {
+			return true
+		}
+	}
+	return false
+}
 
 func internCellType(b []byte) string {
 	switch len(b) {
@@ -484,15 +530,17 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 		return fallback()
 	}
 	header := row[headerAt : headerEnd+1]
-	rAttr, sAttr := parseRowHeaderAttrs(header)
 	rowNum := entry.Number
-	if n := parsePositiveIntBytes(rAttr); n > 0 {
-		rowNum = n
-	}
 	style := 0
-	if len(sAttr) > 0 {
-		if n, ok := parseNonNegativeIntBytes(sAttr); ok && n < len(w.Styles) {
-			style = n
+	if options.FormatValue || !options.OmitRef || rowNum <= 0 || (len(w.Styles) > 0 && hasRowStyleAttr(header)) {
+		rAttr, sAttr := parseRowHeaderAttrs(header)
+		if n := parsePositiveIntBytes(rAttr); n > 0 {
+			rowNum = n
+		}
+		if len(sAttr) > 0 {
+			if n, ok := parseNonNegativeIntBytes(sAttr); ok && n < len(w.Styles) {
+				style = n
+			}
 		}
 	}
 	colFilter := options.colFilter
@@ -822,7 +870,12 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 func (w *Workbook) resolveFastValueCell(ref string, col int, typ string, style int, rawBytes []byte, options RowReadOptions) CellData {
 	switch typ {
 	case "", "n":
-		raw := xmlUnescape(rawBytes)
+		var raw string
+		if bytes.IndexByte(rawBytes, '&') < 0 && bytes.IndexByte(rawBytes, '\r') < 0 {
+			raw = internFastNumBytes(options.stringIntern, rawBytes)
+		} else {
+			raw = xmlUnescape(rawBytes)
+		}
 		display := raw
 		color := ""
 		if options.FormatValue {

@@ -26,13 +26,32 @@ interface GridSizingDeps {
 
 export class GridSizing {
   private readonly d: GridSizingDeps;
-  private readonly autoFitCtx: CanvasRenderingContext2D | null;
+  private autoFitCanvas: HTMLCanvasElement | null = null;
+  private autoFitCtx: CanvasRenderingContext2D | null = null;
 
   private saveQueue: Promise<unknown> = Promise.resolve();
 
   constructor(deps: GridSizingDeps) {
     this.d = deps;
-    this.autoFitCtx = document.createElement('canvas').getContext('2d');
+  }
+
+  private getAutoFitCtx(): CanvasRenderingContext2D | null {
+    if (this.autoFitCtx) return this.autoFitCtx;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    this.autoFitCanvas = canvas;
+    this.autoFitCtx = canvas.getContext('2d');
+    return this.autoFitCtx;
+  }
+
+  clearCache(): void {
+    if (this.autoFitCanvas) {
+      this.autoFitCanvas.width = 0;
+      this.autoFitCanvas.height = 0;
+      this.autoFitCanvas = null;
+    }
+    this.autoFitCtx = null;
   }
 
   commitResize(kind: 'row' | 'col', index: number, size: number): Promise<boolean> {
@@ -197,13 +216,14 @@ export class GridSizing {
     const size = S.showStyles && visual?.fontSize && visual.fontSize > 0
       ? Math.min(80, (visual.fontSize * 4) / 3)
       : 11;
-    if (this.autoFitCtx) {
+    const ctx = this.getAutoFitCtx();
+    if (ctx) {
       const name = S.fontOverride || (S.showStyles ? visual?.fontName : '') || 'Segoe UI';
-      this.autoFitCtx.font = `${visual?.italic ? 'italic ' : ''}${visual?.bold ? 'bold ' : ''}${size}px ${fontStack(name)}`;
+      ctx.font = `${visual?.italic ? 'italic ' : ''}${visual?.bold ? 'bold ' : ''}${size}px ${fontStack(name)}`;
     }
     const lines = text.slice(0, 2048).split(/\r?\n/);
     const widths = lines.map((line) =>
-      this.autoFitCtx ? this.autoFitCtx.measureText(line).width : line.length * size * 0.8,
+      ctx ? ctx.measureText(line).width : line.length * size * 0.8,
     );
     return { size, width: Math.max(0, ...widths), lines };
   }
@@ -246,6 +266,7 @@ export class GridSizing {
             const measured = this.measureAutoFit(text, visual);
             let lines = measured.lines.length;
             if (visual?.wrap) {
+              const ctx = this.getAutoFitCtx();
               const width = Math.max(24, geometry.cols.measure(cell.col) - 16);
               lines = measured.lines.reduce(
                 (n, line) =>
@@ -253,9 +274,7 @@ export class GridSizing {
                   Math.max(
                     1,
                     Math.ceil(
-                      (this.autoFitCtx
-                        ? this.autoFitCtx.measureText(line).width
-                        : line.length * measured.size * 0.8) / width,
+                      (ctx ? ctx.measureText(line).width : line.length * measured.size * 0.8) / width,
                     ),
                   ),
                 0,

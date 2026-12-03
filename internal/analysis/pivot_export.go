@@ -2,11 +2,12 @@ package analysis
 
 import (
 	"archive/zip"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"excellens/internal/formats"
@@ -15,6 +16,8 @@ import (
 // PivotTable describes user-facing report output. NumericValues identifies
 // exact aggregate cells, avoiding CSV formula injection and XLSX precision loss.
 type PivotTable struct {
+	SQLKinds []string // optional strict cell types for a SQL worksheet
+
 	Headers       []string
 	Rows          [][]string
 	NumericValues [][]bool
@@ -211,6 +214,55 @@ var excelNumericMin, _ = Decimal("2.2250738585072014e-308")
 var excelNumericMax, _ = Decimal("9.99999999999999e307")
 
 func numericSafe(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return false
+	}
+	if n <= 300 {
+		i := 0
+		if s[0] == '-' || s[0] == '+' {
+			i = 1
+		}
+		if i == n {
+			return false
+		}
+		hasDigit := false
+		dot := false
+		started := false
+		significant := 0
+		for ; i < n; i++ {
+			c := s[i]
+			if c >= '0' && c <= '9' {
+				hasDigit = true
+				if c != '0' {
+					started = true
+				}
+				if started {
+					significant++
+					if significant > 15 {
+						return false
+					}
+				}
+				continue
+			}
+			if c == '.' {
+				if dot {
+					return false
+				}
+				dot = true
+				continue
+			}
+			if c == 'e' || c == 'E' {
+				return numericSafeSlow(s)
+			}
+			return false
+		}
+		return hasDigit
+	}
+	return numericSafeSlow(s)
+}
+
+func numericSafeSlow(s string) bool {
 	if !decimalString.MatchString(s) {
 		return false
 	}
@@ -240,17 +292,82 @@ func numericSafe(s string) bool {
 	// Excel. Keep it as exact text rather than writing a numeric zero/infinity.
 	return value.Sign() == 0 || value.Cmp(excelNumericMin) >= 0 && value.Cmp(excelNumericMax) <= 0
 }
-func xmlValue(s string) string {
-	// XML 1.0 disallows most control characters, but allows tabs/newlines.
-	var b strings.Builder
-	for _, r := range s {
-		if r == 9 || r == 10 || r == 13 || r >= 32 && r <= 0xD7FF || r >= 0xE000 && r <= 0xFFFD || r >= 0x10000 && r <= 0x10FFFF {
-			b.WriteRune(r)
-		}
+
+var excelISODatePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)?$`)
+
+// excelISODateSafe accepts only timezone-free ISO-8601 calendar dates and
+// timestamps from 1900 onward that Excel opens cleanly in OOXML <c t="d"> cells.
+func excelISODateSafe(s string) bool {
+	if len(s) < 10 || !excelISODatePattern.MatchString(s) {
+		return false
 	}
-	var escaped strings.Builder
-	_ = xml.EscapeText(&escaped, []byte(b.String()))
-	return escaped.String()
+	layout := "2006-01-02"
+	if len(s) > 10 {
+		layout = "2006-01-02T15:04:05.999999999"
+	}
+	t, err := time.Parse(layout, s)
+	return err == nil && t.Year() >= 1900 && t.Year() <= 9999
+}
+
+func appendXMLValue(dst []byte, s string) []byte {
+	// XML 1.0 disallows most control characters, but allows tabs/newlines.
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < 0x80 {
+			if b >= 0x20 && b != '&' && b != '<' && b != '>' && b != '"' && b != '\'' {
+				i++
+				continue
+			}
+			if i > start {
+				dst = append(dst, s[start:i]...)
+			}
+			switch b {
+			case '"':
+				dst = append(dst, "&#34;"...)
+			case '\'':
+				dst = append(dst, "&#39;"...)
+			case '&':
+				dst = append(dst, "&amp;"...)
+			case '<':
+				dst = append(dst, "&lt;"...)
+			case '>':
+				dst = append(dst, "&gt;"...)
+			case '\t':
+				dst = append(dst, "&#x9;"...)
+			case '\n':
+				dst = append(dst, "&#xA;"...)
+			case '\r':
+				dst = append(dst, "&#xD;"...)
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if i > start {
+				dst = append(dst, s[start:i]...)
+			}
+			dst = utf8.AppendRune(dst, utf8.RuneError)
+			i++
+			start = i
+			continue
+		}
+		if (r >= 0x80 && r <= 0xD7FF) || (r >= 0xE000 && r <= 0xFFFD) || (r >= 0x10000 && r <= 0x10FFFF) {
+			i += size
+			continue
+		}
+		if i > start {
+			dst = append(dst, s[start:i]...)
+		}
+		i += size
+		start = i
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return dst
 }
 func xlsxCol(col int) string {
 	var out string
@@ -273,6 +390,23 @@ func ExportPivotXLSX(w io.Writer, grid PivotTable) error {
 	if len(grid.Headers) == 0 || len(grid.Headers) > formats.ExcelColumns || len(grid.Rows) > formats.ExcelRows-1 {
 		return fmt.Errorf("报表尺寸超过Excel限制")
 	}
+	precision := grid.Precision
+	if precision < 0 || precision > 10 {
+		return fmt.Errorf("导出显示精度无效")
+	}
+	if grid.SQLKinds != nil {
+		if len(grid.SQLKinds) != len(grid.Rows) {
+			return fmt.Errorf("invalid SQL result types")
+		}
+		if len(grid.NumericValues) != 0 && len(grid.NumericValues) != len(grid.Rows) {
+			return fmt.Errorf("导出数值类型或百分比行数不匹配")
+		}
+	} else if len(grid.NumericValues) != len(grid.Rows) {
+		return fmt.Errorf("导出数值类型或百分比行数不匹配")
+	}
+	if len(grid.PercentValues) != 0 && len(grid.PercentValues) != len(grid.Rows) {
+		return fmt.Errorf("导出数值类型或百分比行数不匹配")
+	}
 	zw := zip.NewWriter(w)
 	const contentType = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`
 	if err := zipWrite(zw, "[Content_Types].xml", contentType); err != nil {
@@ -284,12 +418,12 @@ func ExportPivotXLSX(w io.Writer, grid PivotTable) error {
 	if err := zipWrite(zw, "xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`); err != nil {
 		return err
 	}
-	if err := zipWrite(zw, "xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="透视结果" sheetId="1" r:id="rId1"/></sheets><calcPr calcMode="manual"/></workbook>`); err != nil {
-		return err
+	sheetName := "透视结果"
+	if grid.SQLKinds != nil {
+		sheetName = "SQL"
 	}
-	precision := grid.Precision
-	if precision < 0 || precision > 10 {
-		return fmt.Errorf("导出显示精度无效")
+	if err := zipWrite(zw, "xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="`+sheetName+`" sheetId="1" r:id="rId1"/></sheets><calcPr calcMode="manual"/></workbook>`); err != nil {
+		return err
 	}
 	percentFormat := "0"
 	if precision > 0 {
@@ -303,67 +437,120 @@ func ExportPivotXLSX(w io.Writer, grid PivotTable) error {
 	if err != nil {
 		return err
 	}
-	var b strings.Builder
-	b.Grow(256 << 10)
+	colLetters := make([]string, len(grid.Headers))
+	for i := range colLetters {
+		colLetters[i] = xlsxCol(i + 1)
+	}
+	buf := make([]byte, 0, 256<<10)
+	var rowStrBuf [20]byte
 	flush := func() error {
-		if b.Len() == 0 {
+		if len(buf) == 0 {
 			return nil
 		}
-		_, e := io.WriteString(sheet, b.String())
-		b.Reset()
+		_, e := sheet.Write(buf)
+		buf = buf[:0]
 		return e
 	}
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData>`)
+	buf = append(buf, `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/><sheetData>`...)
 	writeRow := func(rowNo int, values []string, numeric, percentages []bool, header bool) {
-		fmt.Fprintf(&b, `<row r="%d">`, rowNo)
+		rowStr := strconv.AppendInt(rowStrBuf[:0], int64(rowNo), 10)
+		buf = append(buf, `<row r="`...)
+		buf = append(buf, rowStr...)
+		buf = append(buf, `">`...)
 		for i, v := range values {
-			if v == "" {
+			kind := byte(0)
+			if !header && grid.SQLKinds != nil {
+				kind = grid.SQLKinds[rowNo-2][i]
+			}
+			if kind == '0' || v == "" && kind != 't' {
 				continue
 			}
-			ref := xlsxCol(i+1) + fmt.Sprint(rowNo)
-			if !header && i < len(numeric) && numeric[i] && numericSafe(v) {
-				style := ""
+			col := colLetters[i]
+			if kind == 'b' {
+				buf = append(buf, `<c r="`...)
+				buf = append(buf, col...)
+				buf = append(buf, rowStr...)
+				if v == "1" || strings.EqualFold(v, "true") {
+					buf = append(buf, `" t="b"><v>1</v></c>`...)
+				} else {
+					buf = append(buf, `" t="b"><v>0</v></c>`...)
+				}
+			} else if kind == 'd' && excelISODateSafe(v) {
+				buf = append(buf, `<c r="`...)
+				buf = append(buf, col...)
+				buf = append(buf, rowStr...)
+				buf = append(buf, `" t="d"><v>`...)
+				buf = appendXMLValue(buf, v)
+				buf = append(buf, `</v></c>`...)
+			} else if kind == 'e' {
+				buf = append(buf, `<c r="`...)
+				buf = append(buf, col...)
+				buf = append(buf, rowStr...)
+				buf = append(buf, `" t="e"><v>`...)
+				buf = appendXMLValue(buf, v)
+				buf = append(buf, `</v></c>`...)
+			} else if !header && ((grid.SQLKinds != nil && len(numeric) == 0 && kind == 'n') || (i < len(numeric) && numeric[i])) && numericSafe(v) {
+				buf = append(buf, `<c r="`...)
+				buf = append(buf, col...)
+				buf = append(buf, rowStr...)
 				if i < len(percentages) && percentages[i] {
-					style = ` s="2"`
+					buf = append(buf, `" s="2"><v>`...)
+				} else {
+					buf = append(buf, `"><v>`...)
 				}
-				fmt.Fprintf(&b, `<c r="%s"%s><v>%s</v></c>`, ref, style, v)
+				buf = append(buf, v...)
+				buf = append(buf, `</v></c>`...)
 			} else {
-				style := ""
+				buf = append(buf, `<c r="`...)
+				buf = append(buf, col...)
+				buf = append(buf, rowStr...)
 				if header {
-					style = ` s="1"`
+					buf = append(buf, `" s="1" t="inlineStr"><is><t xml:space="preserve">`...)
+				} else {
+					buf = append(buf, `" t="inlineStr"><is><t xml:space="preserve">`...)
 				}
-				fmt.Fprintf(&b, `<c r="%s"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>`, ref, style, xmlValue(v))
+				buf = appendXMLValue(buf, v)
+				buf = append(buf, `</t></is></c>`...)
 			}
 		}
-		b.WriteString(`</row>`)
+		buf = append(buf, `</row>`...)
 	}
 	writeRow(1, grid.Headers, nil, nil, true)
-	if len(grid.NumericValues) != len(grid.Rows) || len(grid.PercentValues) != 0 && len(grid.PercentValues) != len(grid.Rows) {
-		return fmt.Errorf("导出数值类型或百分比行数不匹配")
-	}
 	for i, row := range grid.Rows {
+		if grid.SQLKinds != nil && len(grid.SQLKinds[i]) != len(row) {
+			return fmt.Errorf("invalid SQL result row types")
+		}
 		if len(row) != len(grid.Headers) {
 			return fmt.Errorf("导出第%d行的列数不匹配", i+2)
 		}
-		if !utf8.ValidString(strings.Join(row, "")) {
-			return fmt.Errorf("导出含有无效UTF-8")
+		for _, v := range row {
+			if !utf8.ValidString(v) {
+				return fmt.Errorf("导出含有无效UTF-8")
+			}
+		}
+		var numeric []bool
+		if len(grid.NumericValues) > 0 {
+			numeric = grid.NumericValues[i]
 		}
 		var percentages []bool
 		if len(grid.PercentValues) > 0 {
 			percentages = grid.PercentValues[i]
 		}
-		writeRow(i+2, row, grid.NumericValues[i], percentages, false)
-		if b.Len() > 256<<10 {
+		writeRow(i+2, row, numeric, percentages, false)
+		if len(buf) > 256<<10 {
 			if err := flush(); err != nil {
 				return err
 			}
 		}
 	}
-	b.WriteString(`</sheetData>`)
+	buf = append(buf, `</sheetData>`...)
 	if len(grid.Headers) <= formats.ExcelColumns && len(grid.Rows) > 0 {
-		fmt.Fprintf(&b, `<autoFilter ref="A1:%s%d"/>`, xlsxCol(len(grid.Headers)), len(grid.Rows)+1)
+		buf = append(buf, `<autoFilter ref="A1:`...)
+		buf = append(buf, colLetters[len(grid.Headers)-1]...)
+		buf = strconv.AppendInt(buf, int64(len(grid.Rows)+1), 10)
+		buf = append(buf, `"/>`...)
 	}
-	b.WriteString(`</worksheet>`)
+	buf = append(buf, `</worksheet>`...)
 	if err := flush(); err != nil {
 		return err
 	}

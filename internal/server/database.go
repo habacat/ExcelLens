@@ -286,41 +286,56 @@ func (a *App) runDatabaseImport(ctx context.Context, job *databaseImportJob, req
 	}
 	job.progress.Status = "opening"
 	job.mu.Unlock()
-	root := a.rootApp()
-	// Full cache reset and restore can cancel or gate imports. Do not wait
-	// for this lock while the reset is joining the import from another page.
-	if !root.cacheResetMu.TryRLock() {
-		return i18n.Error("service.database.localDataManagementProgressDatabase")
-	}
-	defer root.cacheResetMu.RUnlock()
-	if root.restoreState.pending() {
-		return i18n.Error("service.database.completeRestorationProcessFirst")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	wb, err := snapshot.Commit(ctx)
+	wb, err := a.publishDatabaseSnapshot(ctx, snapshot, expected, expectedArchive)
 	if err != nil {
 		return err
 	}
-	a.archiveMu.Lock()
-	ok, waitOld := false, (func())(nil)
-	if a.archiveView == expectedArchive {
-		ok, waitOld = a.detachAndInstallWorkbook(wb, expected, true)
-	}
-	if !ok {
-		a.archiveMu.Unlock()
-		return i18n.Error("service.database.snapshotSavedDatabaseSnapshotCurrent")
-	}
-	view, archiveJob := a.detachArchiveLocked()
-	a.archiveMu.Unlock()
-	if waitOld != nil {
-		waitOld()
-	}
-	finishClosedArchive(view, archiveJob)
-	a.recordRecent(wb)
 	job.mu.Lock()
 	job.progress.WorkbookKey = wb.Fingerprint
 	job.mu.Unlock()
 	return nil
+}
+
+// Publish a complete snapshot under the maintenance guard. Old workers must be
+// joined after both the archive and maintenance locks are released.
+func (a *App) publishDatabaseSnapshot(ctx context.Context, snapshot *workbook.DatabaseSnapshot, expected *workbook.Workbook, expectedArchive *archiveView) (*workbook.Workbook, error) {
+	root := a.rootApp()
+	// Full cache reset and restore can cancel or gate imports. Do not wait
+	// for this lock while the reset is joining the import from another page.
+	if !root.cacheResetMu.TryRLock() {
+		return nil, i18n.Error("service.database.localDataManagementProgressDatabase")
+	}
+	var waitOld func()
+	var view *archiveView
+	var archiveJob *archiveTask
+	defer func() {
+		root.cacheResetMu.RUnlock()
+		if waitOld != nil {
+			waitOld()
+		}
+		finishClosedArchive(view, archiveJob)
+	}()
+	if root.restoreState.pending() {
+		return nil, i18n.Error("service.database.completeRestorationProcessFirst")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	wb, err := snapshot.Commit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.archiveMu.Lock()
+	ok := false
+	if a.archiveView == expectedArchive && ctx.Err() == nil {
+		ok, waitOld = a.detachAndInstallWorkbook(wb, expected, true)
+	}
+	if !ok {
+		a.archiveMu.Unlock()
+		return nil, i18n.Error("service.database.snapshotSavedDatabaseSnapshotCurrent")
+	}
+	view, archiveJob = a.detachArchiveLocked()
+	a.archiveMu.Unlock()
+	a.recordRecent(wb)
+	return wb, nil
 }

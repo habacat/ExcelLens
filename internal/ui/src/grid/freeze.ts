@@ -141,6 +141,12 @@ export class FrozenPanes {
     return { rows, cols };
   }
 
+  clearCache(): void {
+    this.cache.clear();
+    this.cacheSizes.clear();
+    this.cacheBytes = 0;
+  }
+
   reset(options: { readonly preserveDOM?: boolean } = {}): void {
     ++this.serial;
     if (this.timer !== undefined) {
@@ -155,9 +161,7 @@ export class FrozenPanes {
     this.coverage = null;
     this.leftRows = null;
     this.key = '';
-    this.cache.clear();
-    this.cacheSizes.clear();
-    this.cacheBytes = 0;
+    this.clearCache();
     if (options.preserveDOM) return;
     this.cells.clear();
     this.o.state.frozenCellMap.clear();

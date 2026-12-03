@@ -19,15 +19,20 @@ import { eachRichPart, inspectRichText, overlayRichFont, paintRichText } from '.
 import type { GridCellElement, WorkbookState } from './state.ts';
 
 export function cellDisplayValue(
-  cell: ConditionalCellLike | null | undefined,
+  cell: (ConditionalCellLike & { readonly sourceType?: string }) | null | undefined,
   formulas = false,
   styles = true,
 ): string {
+  if (isNullSourceCell(cell) && !(formulas && cell?.hasFormula && cell.formula)) return 'NULL';
   return conditionalValue(cell, formulas, styles);
 }
 
 export function isCellOccupied(cell: CellData | null | undefined): boolean {
   return Boolean(cell && (cell.hasFormula || cell.raw !== '' || cell.display !== ''));
+}
+
+export function isNullSourceCell(cell: { readonly sourceType?: string } | null | undefined): boolean {
+  return cell?.sourceType === 'null';
 }
 
 const TEXT_TYPES = new Set(['s', 'str', 'inlineStr', 'text', 'string']);
@@ -176,11 +181,12 @@ interface TemplateEntry {
 
 export class CellPresenter {
   public readonly o: PresenterOptions;
+  private measureCanvas: HTMLCanvasElement | null = null;
   private measure: CanvasRenderingContext2D | null = null;
   private currentFont = '';
   private readonly widths = new Map<string, number>();
-  private readonly richWidths = new WeakMap<RichText, RichWidthCache>();
-  private readonly numberWidths = new WeakMap<CellData, NumberMeasureCache>();
+  private richWidths = new WeakMap<RichText, RichWidthCache>();
+  private numberWidths = new WeakMap<CellData, NumberMeasureCache>();
   private readonly numberMeasures = new Map<string, NumberMeasureCache>();
   private readonly hashWidths = new Map<string, number>();
   private readonly templates = new Map<string, TemplateEntry>();
@@ -191,6 +197,23 @@ export class CellPresenter {
 
   constructor(options: PresenterOptions) {
     this.o = options;
+  }
+
+  clearCaches(): void {
+    this.widths.clear();
+    this.richWidths = new WeakMap();
+    this.numberWidths = new WeakMap();
+    this.numberMeasures.clear();
+    this.templates.clear();
+    this.hashWidths.clear();
+    this.templatePalette = null;
+    this.currentFont = '';
+    if (this.measureCanvas) {
+      this.measureCanvas.width = 0;
+      this.measureCanvas.height = 0;
+      this.measureCanvas = null;
+    }
+    this.measure = null;
   }
 
   prepare(rows?: readonly RowData[] | null): void {
@@ -264,11 +287,13 @@ export class CellPresenter {
       node._xlPaintKey !== this.paintKey() ||
       node._xlRichAllowed !== this.allowed(cell) ||
       node._xlRowPresentationNotice !== (row?.presentationNotice ?? '') ||
-      Boolean(node._xlHyperlinkVisited) !== this.hyperlinkVisited(node, cell)
+      Boolean(node._xlHyperlinkVisited) !== this.hyperlinkVisited(node, cell) ||
+      node.classList.contains('null-cell') !== isNullSourceCell(cell)
     );
   }
 
   value(cell: CellData | null | undefined): string {
+    if (isNullSourceCell(cell)) return 'NULL';
     const s = this.o.state;
     const text = cellDisplayValue(cell, s.showFormulas, s.showStyles);
     if (!cell || (s.showFormulas && cell.hasFormula) || cell.conditional?.display != null) {
@@ -323,7 +348,7 @@ export class CellPresenter {
       cell?.type === 'n' ||
       (!cell?.type && Boolean(cell?.raw) && Number.isFinite(Number(cell?.raw)));
     const key = ordinary
-      ? `${this.paintKey()}|${cell?.style ?? row?.style ?? 0}|${cell ? 1 : 0}|${cell?.hasFormula ? 1 : 0}|${isNumericLike ? 1 : 0}|${cell?.valueColor ?? ''}`
+      ? `${this.paintKey()}|${cell?.style ?? row?.style ?? 0}|${cell ? 1 : 0}|${cell?.hasFormula ? 1 : 0}|${isNumericLike ? 1 : 0}|${isNullSourceCell(cell) ? 1 : 0}|${cell?.valueColor ?? ''}`
       : null;
 
     if (this.templatePalette !== s.styles) {
@@ -389,6 +414,7 @@ export class CellPresenter {
     if (!fresh) {
       node.classList.remove(
         'formula-cell',
+        'null-cell',
         'hyperlink-cell',
         'hyperlink-visited',
         'formula-view-cell',
@@ -401,6 +427,7 @@ export class CellPresenter {
     if (cell) {
       const styled = cell.style == null && row?.style ? { ...cell, style: row.style } : cell;
       this.o.applyStyle(node, styled);
+      if (isNullSourceCell(cell)) node.classList.add('null-cell');
       if (cell.hasFormula) node.classList.add('formula-cell');
       if (cell.hyperlink) {
         node.classList.add('hyperlink-cell');
@@ -451,7 +478,17 @@ export class CellPresenter {
 
   private ensureMeasure(): CanvasRenderingContext2D | null {
     if (!this.measure && typeof document !== 'undefined') {
-      this.measure = document.createElement('canvas').getContext('2d');
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        this.measureCanvas = canvas;
+        this.measure = ctx;
+      } else {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
     return this.measure;
   }
@@ -472,7 +509,7 @@ export class CellPresenter {
     row = 0,
   ): number {
     const s = this.o.state;
-    if (!cell || !isTextCell(cell) || s.showFormulas) return 0;
+    if (!cell || isNullSourceCell(cell) || !isTextCell(cell) || s.showFormulas) return 0;
     const text = cellDisplayValue(cell, false, s.showStyles);
     if (!text || /[\r\n]/.test(text)) return 0;
     const style = this.style(cell, rowStyle);
@@ -734,6 +771,8 @@ const ODS_TYPE_LABELS = new Map<string, string>([
 export function cellSourceTypeLabel(cell: CellData): string {
   if (cell.cacheMissing) return localize('ui.cellView.formulasHaveNoSavedResults');
   if (cell.presentationOnly) return localize('ui.cellView.sourceAsBlank');
+  if (cell.sourceType === 'null') return 'NULL';
+  if (cell.sourceType === 'binary') return localize('ui.cellView.binary');
   if (cell.sourceType) {
     const label = ODS_TYPE_LABELS.get(cell.sourceType) ?? cell.sourceType;
     return `ODS · ${label}${cell.currency ? ` ${cell.currency}` : ''}`;

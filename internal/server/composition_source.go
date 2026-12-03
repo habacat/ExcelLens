@@ -317,7 +317,10 @@ func (a *App) compositionScratch(ctx context.Context, wb *workbook.Workbook, ref
 					return i18n.Error("service.compositionSource.fieldsMultiTableAnalysisInvalid")
 				}
 				if column <= len(row) {
-					cells = append(cells, workbook.CellData{Ref: workbook.ColumnName(column) + strconv.Itoa(position+1), Col: column, Raw: row[column-1], Display: row[column-1], Type: "s"})
+					_, typ, exists := sheet.SourceValue(position, column-1)
+					if exists {
+						cells = append(cells, workbook.CellData{Ref: workbook.ColumnName(column) + strconv.Itoa(position+1), Col: column, Raw: row[column-1], Display: row[column-1], Type: typ})
+					}
 				}
 			}
 			if err := visit(composition.SourceRow{Position: position, Number: position + 1, Cells: cells}); err != nil {

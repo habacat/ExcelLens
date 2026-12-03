@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { SheetViewportResponse } from '../contracts/workbook.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import {
+  makeCellData,
   makeDefaultViewportPipelineDeps,
   makeTestFrozenPanes,
 } from '../test-helpers/grid-fixture.ts';
@@ -232,4 +234,98 @@ test('native anchoring is disabled and overscan cannot extend the authoritative 
   const css = fs.readFileSync(path.resolve(HERE, '../../web/style.css'), 'utf8');
   assert.match(css, /\.grid-scroll\s*\{[^}]*overflow-anchor:\s*none/);
   assert.match(css, /\.rows-layer\s*\{[^}]*bottom:\s*0[^}]*overflow:\s*clip/);
+});
+
+test('sliced viewport commit reconciles live-mounted new rows when scrollTop advances before scroll event', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const grid = document.getElementById('grid');
+    const rawGrid = dom.document.getElementById('grid');
+    assert.ok(grid && rawGrid);
+    rawGrid.clientWidth = 900;
+    rawGrid.clientHeight = 660;
+
+    const s = new VirtualScroll();
+    const deps = makeDefaultViewportPipelineDeps({
+      virtualScroll: s,
+      api: async <T = unknown>(url: string) => {
+        const parsed = new URL(url, 'http://localhost');
+        const startRow = Number(parsed.searchParams.get('row') ?? '1');
+        const limit = Number(parsed.searchParams.get('limit') ?? '32');
+        const startCol = Number(parsed.searchParams.get('col') ?? '1');
+        const cols = Number(parsed.searchParams.get('cols') ?? '16');
+        const rows = Array.from({ length: limit }, (_, idx) => {
+          const number = startRow + idx;
+          return {
+            number,
+            cells: [makeCellData(1, `K${number - 2}`, { ref: `A${number}` })],
+          };
+        });
+        const response: SheetViewportResponse = {
+          sheet: 'Sheet1',
+          offset: startRow - 1,
+          limit,
+          totalRows: 1_000_001,
+          filtered: false,
+          maxRow: 1_000_001,
+          maxCol: 12,
+          startCol,
+          colCount: cols,
+          rows,
+        };
+        return response as T;
+      },
+    });
+    deps.S.opened = true;
+    deps.S.sheet = 'Sheet1';
+    deps.S.sheetEpoch = 1;
+    deps.S.indexReady = true;
+    deps.S.maxRow = 1_000_001;
+    deps.S.maxCol = 12;
+    deps.geometry.rows.setBase(20);
+
+    const pipeline = new ViewportPipeline(deps);
+    pipeline.updateCanvasSize();
+    assert.ok(s.scale > 1.3, `expected virtual scroll scale > 1.3, got ${s.scale}`);
+
+    // First render at physical scroll 4200.
+    grid.scrollTop = 4200;
+    deps.S.renderedScrollTop = 4200;
+    await pipeline.loadViewport(true, 1, false);
+    assert.ok(deps.S.renderedRows.size > 0);
+    assert.equal(deps.S.renderedScrollTop, 4200);
+
+    // Advance scrollTop to 4620 WITHOUT running followGridScroll() yet
+    // (reproduces rAF loadViewport firing in the same frame after scrollTo before the async scroll event).
+    grid.scrollTop = 4620;
+    await pipeline.loadViewport(false, 1, false);
+
+    assert.equal(deps.S.renderedScrollTop, 4620);
+    assert.ok(deps.S.renderMetrics.reusedRows > 0, 'expected reused rows in overlapping viewport');
+    assert.ok(deps.S.renderMetrics.createdRows > 0, 'expected newly created rows in advanced viewport');
+
+    const sortedVisuals = [...deps.S.renderedRows.keys()].sort((a, b) => a - b);
+    let prevTop: number | undefined;
+    let prevVisual: number | undefined;
+    for (const visual of sortedVisuals) {
+      const row = deps.S.renderedRows.get(visual);
+      assert.ok(row);
+      const actual = parseFloat(row.style.top);
+      const expected = s.rowPosition(pipeline.rowTop(visual), 4620);
+      assert.ok(
+        Math.abs(actual - expected) < 1e-6,
+        `row ${visual} top=${actual} expected=${expected} (delta=${actual - expected})`,
+      );
+      if (prevTop !== undefined && prevVisual !== undefined && visual === prevVisual + 1) {
+        assert.ok(
+          Math.abs(actual - prevTop - pipeline.rowHeight(prevVisual)) < 1e-6,
+          `gap/overlap between row ${prevVisual} (${prevTop}) and row ${visual} (${actual})`,
+        );
+      }
+      prevTop = actual;
+      prevVisual = visual;
+    }
+  } finally {
+    dom.restore();
+  }
 });

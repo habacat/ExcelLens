@@ -63,17 +63,33 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 			return analysisSource{}, i18n.Error("service.analysisSource.tableDoesNotExist")
 		}
 		fields := make([]analysis.Field, len(s.Columns))
+		usedNames := make(map[string]bool, len(s.Columns))
 		for i, name := range s.Columns {
 			numeric, nonempty := 0, 0
 			for j := 0; j < min(len(s.Rows), 48); j++ {
 				if i < len(s.Rows[j]) && strings.TrimSpace(s.Rows[j][i]) != "" {
 					nonempty++
-					if analysis.IsNumericLiteral(s.Rows[j][i]) {
+					if v, _, _ := s.SourceValue(j, i); v.Numeric {
 						numeric++
 					}
 				}
 			}
-			fields[i] = analysis.Field{ID: fmt.Sprintf("C%d", i+1), Column: i + 1, Name: name, Numeric: nonempty > 0 && numeric*10 >= nonempty*7}
+			displayName := name
+			if s.SQLResult {
+				displayName = strings.TrimSpace(displayName)
+				if displayName == "" {
+					displayName = fmt.Sprintf("C%d", i+1)
+				}
+				if usedNames[displayName] {
+					base := fmt.Sprintf("%s (C%d)", displayName, i+1)
+					displayName = base
+					for n := 2; usedNames[displayName]; n++ {
+						displayName = fmt.Sprintf("%s (%d)", base, n)
+					}
+				}
+				usedNames[displayName] = true
+			}
+			fields[i] = analysis.Field{ID: fmt.Sprintf("C%d", i+1), Column: i + 1, Name: displayName, Numeric: nonempty > 0 && numeric*10 >= nonempty*7}
 		}
 		scan := func(ctx context.Context, need []string, visit func(analysis.Record) error) error {
 			for i, row := range s.Rows {
@@ -86,16 +102,15 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 					if col < 1 || col > len(row) {
 						continue
 					}
-					val := row[col-1]
-					ex, numeric := analysis.ParseExactLiteral(val)
+					v, typ, exists := s.SourceValue(i, col-1)
 					if observer != nil {
-						if err := observer(i+1, workbook.CellData{Col: col, Raw: val, Display: val, Type: "s"}, numeric); err != nil {
+						cell := workbook.CellData{Col: col, Raw: v.Text, Display: v.Display, Type: typ}
+						if !exists {
+							cell.SourceType = "null"
+						}
+						if err := observer(i+1, cell, v.Numeric); err != nil {
 							return err
 						}
-					}
-					v := analysis.Value{Text: val, Display: val, Numeric: numeric, Textual: !numeric}
-					if numeric {
-						v.SetExact(ex)
 					}
 					vals[id] = v
 				}
@@ -124,12 +139,7 @@ func (a *App) sourceObserved(wb *workbook.Workbook, source string, header int, o
 							if col < 1 || col > len(row) {
 								continue
 							}
-							val := row[col-1]
-							ex, numeric := analysis.ParseExactLiteral(val)
-							v := analysis.Value{Text: val, Display: val, Numeric: numeric, Textual: !numeric}
-							if numeric {
-								v.SetExact(ex)
-							}
+							v, _, _ := s.SourceValue(i, col-1)
 							slotValues[slot] = v
 						}
 						if err := visit(analysis.SlotRecord{Number: i + 1, Values: slotValues}); err != nil {

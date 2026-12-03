@@ -60,8 +60,16 @@ func ValidateWorkspace(w Workspace) error {
 }
 
 func validateWorkspaceScopes(w Workspace) error {
-	if w.Version < 1 || w.Version > 8 {
+	if w.Version < 1 || w.Version > maxWorkspaceVersion {
 		return fmt.Errorf("分析工作区格式版本不支持")
+	}
+	for _, sheet := range w.Sheets {
+		if sheet.SQLResult && w.Version < 9 {
+			return fmt.Errorf("typed SQL results require workspace version 9")
+		}
+		if err := sheet.validateKinds(); err != nil {
+			return err
+		}
 	}
 	if w.DashboardConfig != nil {
 		if w.Version < 7 {

@@ -615,7 +615,9 @@ export class GridInteractions {
     if (panels.editCopy?.grid.active && !document.querySelector('dialog:modal')) return;
     if (
       byId('analysisRoot')?.hidden === false ||
-      document.body.classList.contains('analysis-mode')
+      document.body.classList.contains('analysis-mode') ||
+      byId('sqlWorkbench')?.hidden === false ||
+      document.body.classList.contains('sql-workbench-mode')
     ) {
       return;
     }

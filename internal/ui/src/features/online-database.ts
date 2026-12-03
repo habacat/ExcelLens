@@ -20,7 +20,7 @@ import {
 
 export interface DatabasePanelOptions {
   readonly api: ApiClient;
-  readonly onLive: (config: DBConfig, table: {schema: string; name: string}) => void;
+  readonly onLive: (config: DBConfig, table: {schema: string; name: string}, tables: readonly {schema: string; name: string}[]) => void;
   readonly onOpened: (status: DBImportProgress) => Promise<void>;
 }
 
@@ -126,8 +126,12 @@ export class DatabasePanel {
     });
     requireButton('databaseLive').addEventListener('click', () => {
       const [table] = this.selected;
-      if (table && this.selected.size === 1 && this.credentials && !this.busy) {
-        options.onLive(this.credentials, {schema: table.schema, name: table.name});
+      if (table && this.credentials && !this.busy) {
+        const credentials = this.credentials;
+        const primary = { schema: table.schema, name: table.name };
+        const tables = Array.from(this.selected, ({ schema, name }) => ({ schema, name }));
+        this.dialog.close();
+        options.onLive(credentials, primary, tables);
       }
     });
     requireButton('databaseBack').addEventListener('click', () => this.back());
@@ -375,7 +379,7 @@ export class DatabasePanel {
     const importBtn = requireButton('databaseImport');
     const liveBtn = requireButton('databaseLive');
     liveBtn.hidden = !tables;
-    liveBtn.disabled = this.busy || this.selected.size !== 1;
+    liveBtn.disabled = this.busy || this.selected.size === 0;
     importBtn.hidden = !tables;
     importBtn.disabled = this.busy || this.selected.size === 0;
 

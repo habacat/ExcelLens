@@ -188,7 +188,7 @@ function bootstrap(): void {
   const interfaceSettings = ribbon ? initToolbarSettings({
     ribbon, session, menus,
     canReloadLanguage: () => !S.opening && document.body.classList.contains('home-view') &&
-      !document.querySelector('dialog[open], #tabActivity:not([hidden])'),
+      !document.querySelector('dialog[open], #tabActivity:not([hidden]), #sqlWorkbench:not([hidden])'),
   }) : null;
   const geometry = new Geometry(fileFormats.maxRows, fileFormats.maxColumns);
   const mergedCells = new MergedCells(fileFormats.maxRows, fileFormats.maxColumns);
@@ -256,6 +256,8 @@ function bootstrap(): void {
   let commandPaletteRef: CommandPalette | null = null;
   let databasePanelRef: DatabasePanel | null = null;
   let databaseSnapshotsRef: DatabaseSnapshots | null = null;
+  let sqlPanelRef: SQLPanel | null = null;
+  let pipelineRef: ViewportPipeline | null = null;
   let workbookReady: Promise<void> = Promise.resolve();
 
   const getSheetController = (): SheetController =>
@@ -334,6 +336,8 @@ function bootstrap(): void {
     }
     selectionInspectorRef?.close();
     columnControllerRef?.hideMenu();
+    sqlPanelRef?.reset();
+    pipelineRef?.releaseForWelcome();
   };
 
   const parseFormulaReferences = (formula: string, currentSheet: string): TraceRefEntry[] => {
@@ -560,6 +564,9 @@ function bootstrap(): void {
     get selectionStats() {
       return selectionStatsRef;
     },
+    get sqlPanel() {
+      return sqlPanelRef;
+    },
   };
 
   const interactionPanels: GridInteractionPanels = {
@@ -684,6 +691,7 @@ function bootstrap(): void {
       visibleReferenceAreas(refs, filtered, pinnedRows, rowNumberByVisual, mergeAt),
     panels: pipelinePanels,
   });
+  pipelineRef = pipeline;
 
   const nav = new GridNavigation({
     S,
@@ -1657,6 +1665,10 @@ function bootstrap(): void {
         autoFilterUI.hide();
         readingMode.close();
         highlightMode.close();
+        pipeline.releaseOverlayBackground();
+      },
+      onClose: () => {
+        if (!sqlPanelRef?.isOpen()) pipeline.restoreFromOverlay();
       },
       workbookReady: new Promise<void>((resolve) => {
         queueMicrotask(() => {
@@ -1888,7 +1900,7 @@ function bootstrap(): void {
     ),
     buttonCommand(localize('ui.main.databaseSnapshots'), 'databaseSnapshotsBtn', localize('ui.main.solidificationSavingVerificationDatabase')),
     buttonCommand(localize('ui.common.search'), 'searchOpenBtn', localize('ui.main.searchFormulaOrValueSearch'), 'Ctrl+F'),
-    buttonCommand(localize('ui.sql.title'), 'sheetSqlBtn', 'SQL'),
+    buttonCommand(localize('ui.sql.title'), 'sheetSqlBtn', localize('ui.sql.commandTags')),
     buttonCommand(localize('ui.main.filter'), 'filterOpenBtn', localize('ui.main.automaticFilteringHeaderDropdown'), 'Ctrl+Shift+L'),
     buttonCommand(localize('ui.common.clearFilters'), 'clearFilterBtn', localize('ui.main.clearFilterRestoreOriginalOrder')),
     buttonCommand(localize('ui.main.sort'), 'multiSortBtn', localize('ui.main.multiLevelCustomSortingMulti')),
@@ -2048,10 +2060,27 @@ function bootstrap(): void {
 
   const sqlPanel = new SQLPanel({
     api,
+    analyze: async (source, chart, book, newBook) => {
+      try {
+        if (newBook) {
+          const status = await api('/api/status', undefined, decodeWorkbookStatus);
+          if (!status.opened || status.book !== book) {
+            toast(localize('ui.common.workbookSwitched'), 'warning');
+            return;
+          }
+          await workbookIO.acceptOpenedWorkbook(status);
+        }
+        await getAnalytics().openSQLResult(source, chart, book);
+      } finally {
+        if (!analyticsRef?.diagnostics().opened && !sqlPanel.isOpen()) {
+          pipeline.restoreFromOverlay();
+        }
+      }
+    },
     source: () => {
       if (!S.opened || !S.sheet) return null;
       const doc = editCopy?.grid.active ? editCopy.data?.document : null;
-      return { book: S.book, sheet: S.sheet, columns: S.maxCol,
+      return { book: S.book, sheet: S.sheet, columns: S.maxCol, sheets: S.sheets.map(s => s.name),
         document: doc ? { id: doc.id, binding: doc.binding } : undefined, revision: doc?.revision };
     },
     apply: async (plan) => {
@@ -2063,9 +2092,21 @@ function bootstrap(): void {
       return true;
     },
     locate: (sheet, row) => { void nav.navigateToCell(sheet, `A${row}`); },
+    onOpenChange: (open, keepBackgroundReleased) => {
+      if (open) {
+        getGridControls().hideCellMenu();
+        autoFilterUI.hide();
+        readingMode.close();
+        highlightMode.close();
+        pipeline.releaseOverlayBackground();
+      } else if (!keepBackgroundReleased && !analyticsRef?.diagnostics().opened) {
+        pipeline.restoreFromOverlay();
+      }
+    },
   });
+  sqlPanelRef = sqlPanel;
   const databasePanel = new DatabasePanel({
-    onLive: (config, table) => sqlPanel.openLive(config, table),
+    onLive: (config, table, tables) => sqlPanel.openLive(config, table, tables),
     api,
     onOpened: async (result) => {
       const current = await api('/api/status', undefined, decodeWorkbookStatus);
@@ -2193,6 +2234,32 @@ function bootstrap(): void {
     scheduleViewport: (force) => pipeline.scheduleViewport(force),
   });
   gridInteractionsRef = gridInteractions;
+
+  AnalyticsCharts.setExternalVisibilityControl(true);
+  let idleTabTimer: ReturnType<typeof setTimeout> | undefined;
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(idleTabTimer);
+    if (document.hidden) {
+      idleTabTimer = setTimeout(() => {
+        if (document.hidden) {
+          pipeline.releaseInactiveCaches();
+          analyticsRef?.releaseHiddenResources();
+          sqlPanel.releaseHiddenResources();
+        }
+      }, 10_000);
+    } else {
+      analyticsRef?.restoreVisibleResources();
+      sqlPanel.restoreVisibleResources();
+      if (
+        S.opened &&
+        S.indexReady &&
+        !analyticsRef?.diagnostics().opened &&
+        !sqlPanel.isOpen()
+      ) {
+        pipeline.scheduleViewport(false);
+      }
+    }
+  });
 
   // Performance telemetry bridge (counters only; no spreadsheet content)
   exposePerformanceBridge(() => ({

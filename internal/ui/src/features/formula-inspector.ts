@@ -9,6 +9,7 @@ import { beginActivity } from '../core/activity.ts';
 import { columnName, columnNumber } from '../core/cell-address.ts';
 import { errorMessage } from '../core/display-format.ts';
 import { byId } from '../core/dom.ts';
+import { isNullSourceCell } from '../grid/cell-view.ts';
 import type { WorkbookState } from '../grid/state.ts';
 import {
   decodeIndexStartResponse,
@@ -365,7 +366,7 @@ export class FormulaInspector {
     this.el.textContent = '';
     this.el.scrollLeft = 0;
     this.el.scrollTop = 0;
-    this.el.classList.remove('formula-focused');
+    this.el.classList.remove('formula-focused', 'is-null-value');
     this.pop.hidden = true;
     this.decorateAll();
   }
@@ -382,7 +383,9 @@ export class FormulaInspector {
     this.pinIndex = -1;
     this.pop.hidden = true;
     this.sheet = sheet ?? '';
-    const text = cell?.hasFormula ? (cell.formula ?? '') : (cell?.raw ?? '');
+    const isNull = !cell?.hasFormula && isNullSourceCell(cell);
+    const text = cell?.hasFormula ? (cell.formula ?? '') : (isNull ? 'NULL' : (cell?.raw ?? ''));
+    this.el.classList.toggle('is-null-value', isNull);
     this.tokens = cell?.hasFormula ? parseFormula(text, this.sheet) : [];
     // Resolve case-insensitive Excel sheet names back to their canonical
     // spelling before making requests or navigating between sheet tabs.
@@ -769,7 +772,12 @@ ${localize('ui.formulaInspector.onlyPreviewStartsNoCalculation')}`;
   }
 
   describe(cell: CellData | null | undefined, ref: string): string {
-    const value = cell?.cacheMissing ? localize('ui.formulaInspector.noCacheNotRecalculated') : (cell?.display ?? '');
+    const isNull = !cell?.hasFormula && isNullSourceCell(cell);
+    const value = cell?.cacheMissing
+      ? localize('ui.formulaInspector.noCacheNotRecalculated')
+      : isNull
+        ? 'NULL'
+        : (cell?.display ?? '');
     const raw = cell?.raw ?? '';
     return (
       localize('ui.formulaInspector.savedValues', { ref, detail: value === '' ? localize('ui.common.empty') : value }) +

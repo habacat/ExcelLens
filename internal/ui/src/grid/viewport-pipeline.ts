@@ -82,6 +82,7 @@ export function sameRenderedCell(
     a.display === b.display &&
     a.raw === b.raw &&
     a.type === b.type &&
+    a.sourceType === b.sourceType &&
     a.style === b.style &&
     a.displayNumFmt === b.displayNumFmt &&
     a.shortDate === b.shortDate &&
@@ -484,6 +485,7 @@ export class ViewportPipeline {
     canvas.style.width = `${Math.max(width, grid.clientWidth)}px`;
     canvas.style.height = `${this.physicalCanvasHeight(height, grid)}px`;
     this.setVirtualScrollTop(oldLogicalScroll);
+    this.followGridScroll(true);
     canvas.style.setProperty('--canvas-width', `${Math.max(width, grid.clientWidth)}px`);
     canvas.style.setProperty('--row-height', `${this.rowHeight()}px`);
     canvas.style.setProperty('--col-width', `${this.colWidth()}px`);
@@ -906,6 +908,15 @@ export class ViewportPipeline {
   // ---- Fallback Style Tiles ----
 
   paintViewportFallback(req: ViewportRequest | null): void {
+    if (!req) {
+      const host = byId('viewportFallback');
+      if (host) {
+        for (const canvas of host.querySelectorAll('canvas')) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+    }
     this.fallback.paint(req);
   }
 
@@ -923,6 +934,73 @@ export class ViewportPipeline {
         S.fallbackFrame = 0;
         this.updateViewportLoading();
       });
+    }
+  }
+
+  releaseInactiveCaches(): void {
+    const { S, tiles, getFrozenPanes } = this.d;
+    this.rowPool.clear();
+    this.poolCells = 0;
+    this.finishedCells.clear();
+    this.finishedCellContext = '';
+    this.appearance.clearCache();
+    this.sizing.clearCache();
+    this.cellPresenter.clearCaches();
+    this.frozenPresenter.clearCaches();
+    getFrozenPanes().clearCache();
+    tiles.clear();
+    S.sheetViews.clear();
+    S.sheetViewsBytes = 0;
+    this.paintViewportFallback(null);
+  }
+
+  releaseOverlayBackground(): void {
+    const { S } = this.d;
+    if (S.viewportFrame) {
+      cancelAnimationFrame(S.viewportFrame);
+      S.viewportFrame = 0;
+    }
+    this.cancelGridWork();
+    this.scheduler.reset();
+    this.releaseInactiveCaches();
+  }
+
+  restoreFromOverlay(): void {
+    const { S, getFrozenPanes } = this.d;
+    if (!S.opened || !S.sheet) return;
+    if (S.indexReady || S.previewOnly) {
+      this.scheduleViewport(false);
+      if (S.indexReady && (S.freeze.rows || S.freeze.cols)) {
+        getFrozenPanes().schedule(false);
+      }
+    }
+  }
+
+  releaseForWelcome(): void {
+    const { S, getFrozenPanes } = this.d;
+    this.invalidateViewport({ preserveDOM: false });
+    this.finishedCellContext = '';
+    this.columnVisibility = null;
+    this.sizing.clearCache();
+    this.cellPresenter.clearCaches();
+    this.frozenPresenter.clearCaches();
+    getFrozenPanes().reset();
+    S.sheetViews.clear();
+    S.sheetViewsBytes = 0;
+    S.cellMap.clear();
+    S.rowNumberByVisual.clear();
+    S.reusableSheetRows = null;
+    S.reusableSheetData = null;
+    if (S.rangeFrameRaf) {
+      cancelAnimationFrame(S.rangeFrameRaf);
+      S.rangeFrameRaf = 0;
+    }
+    byId('rangeFrames')?.replaceChildren();
+    byId('formulaEntryFrames')?.replaceChildren();
+    const tails = byId('crosshairTails');
+    if (tails) {
+      tails.hidden = true;
+      tails.replaceChildren();
     }
   }
 
@@ -944,6 +1022,7 @@ export class ViewportPipeline {
     this.poolCells = 0;
     this.appearance.clearCache();
     this.finishedCells.clear();
+    this.finishedCellContext = '';
     this.scheduler.reset();
     motion.reset();
     this.columnVisibilityKey = '';
@@ -1389,11 +1468,15 @@ export class ViewportPipeline {
     requireEl('columnHeaders').replaceChildren();
   }
 
-  followGridScroll(): void {
+  followGridScroll(force = false): void {
     const { S, virtualScroll, getFrozenPanes } = this.d;
-    if (virtualScroll.scale === 1 || !S.renderedRows.size) return;
+    if (virtualScroll.scale === 1) return;
     const physical = requireEl('grid').scrollTop;
-    if (physical === S.renderedScrollTop) return;
+    if (!S.renderedRows.size) {
+      S.renderedScrollTop = physical;
+      return;
+    }
+    if (!force && physical === S.renderedScrollTop) return;
     const frozenHeight = S.filtered ? this.sourceRowTop(getFrozenPanes().effective().rows + 1) : 0;
     for (const [visual, row] of S.renderedRows) {
       row.style.top = `${virtualScroll.rowPosition(this.rowTop(visual) + frozenHeight, physical)}px`;
@@ -1851,6 +1934,7 @@ export class ViewportPipeline {
     S.reusableSheetData = null;
     const rowsLayer = requireEl('rowsLayer');
     const physicalScroll = measured?.physical ?? grid.scrollTop;
+    if (sliced && virtualScroll.scale !== 1) this.followGridScroll();
     const visuals: number[] = [...(data.anchors?.keys() ?? [])].filter((r) => r < firstVisual);
     for (
       let r = firstVisual;
@@ -1942,7 +2026,8 @@ export class ViewportPipeline {
         if (row.style.width !== rowPaintWidth) row.style.width = rowPaintWidth;
       }
       const logicalTop = this.rowTop(visual) + pinnedHeight;
-      const topPx = `${virtualScroll.rowPosition(logicalTop, physicalScroll)}px`;
+      const topScroll = sliced && virtualScroll.scale !== 1 ? S.renderedScrollTop : physicalScroll;
+      const topPx = `${virtualScroll.rowPosition(logicalTop, topScroll)}px`;
       const heightPx = `${this.rowHeight(visual)}px`;
       if (row.style.top !== topPx) row.style.top = topPx;
       if (row.style.height !== heightPx) {
@@ -2288,7 +2373,7 @@ export class ViewportPipeline {
     }
     S.renderedRows = next;
     S.renderedScrollTop = physicalScroll;
-    if (sliced) this.followGridScroll();
+    if (sliced) this.followGridScroll(true);
     if (!sliced) syncTableColumnHeaders();
     if (sliced && S.decorVersion !== initialDecor) {
       const current = selectionHighlight();

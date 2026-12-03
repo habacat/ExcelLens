@@ -118,7 +118,7 @@ func Open(ctx context.Context, cfg Config) (*Connection, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	if err = conn.db.PingContext(conn.readContext(ctx)); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, databaseError(err, "登录失败，请核对连接参数和账户权限")
 	}
 	return conn, nil

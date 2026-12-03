@@ -45,7 +45,14 @@ import { RecoveryJournal, showRecoveryDialog } from '../core/recovery.ts';
 import { SourceTasks } from '../core/source-tasks.ts';
 import { PasteSpecialController } from '../grid/clipboard-panels.ts';
 import { getChartExportController, revalidateChartExport } from './chart-export.ts';
-import { resizeCharts } from './charts.ts';
+import {
+  releaseActiveCanvases,
+  releaseCanvas,
+  repaintCanvas,
+  resizeCharts,
+  resumeObservers,
+  suspendObservers,
+} from './charts.ts';
 import { AnalysisClusters } from './clusters.ts';
 import { CompositionPanel } from './composition.ts';
 import {
@@ -133,6 +140,7 @@ export interface AnalysisWorkspaceOptions {
   readonly exportClusters?: (jobId: string, protectCSV: boolean) => void;
   readonly onNavigate?: (sheet: string, ref: string) => void | Promise<void>;
   readonly onOpen?: () => void;
+  readonly onClose?: () => void;
   readonly workbookReady?: Promise<void>;
   readonly openButtonBound?: boolean;
   readonly askText?: (title: string, initial?: string, hint?: string) => Promise<string | null>;
@@ -276,6 +284,7 @@ export class AnalysisWorkspace {
   private readonly formats: FileFormatsRegistry;
   private readonly onNavigate?: (sheet: string, ref: string) => void | Promise<void>;
   private readonly onOpen?: () => void;
+  private readonly onClose?: () => void;
   private readonly askTextOverride?: (
     title: string,
     initial?: string,
@@ -306,6 +315,7 @@ export class AnalysisWorkspace {
   private readonly queryControls: WorkspaceQueryControls;
 
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  private pivotChartTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(root: HTMLElement, options: AnalysisWorkspaceOptions) {
     this.root = root;
@@ -319,6 +329,7 @@ export class AnalysisWorkspace {
     this.formats = options.formats ?? requireFileFormats();
     this.onNavigate = options.onNavigate;
     this.onOpen = options.onOpen;
+    this.onClose = options.onClose;
     this.askTextOverride = options.askText;
     this.downloadBlobFn = options.downloadBlob ?? downloadBlob;
     this.onToastOverride = options.onToast;
@@ -632,7 +643,7 @@ export class AnalysisWorkspace {
         if (!this.root.isConnected) return;
         this.drafts.restore(records);
         this.sheetsController.updateSaveStatus();
-        if (this.state.opened && this.state.loadedSheet) {
+        if (this.state.opened && this.state.tab === 'sheets' && this.state.loadedSheet) {
           void this.sheetsController
             .loadSheet(this.state.loadedSheet, this.state.sheetPage)
             .catch((error: unknown) => this.toast(errorMessage(error), 'error'));
@@ -685,7 +696,7 @@ export class AnalysisWorkspace {
       askText: askTextFn,
       refreshWorkspace: () => this.refreshWorkspace(),
       openReport: (report) => this.openReport(report),
-      executeQuery: (q) => this.executeQuery(q),
+      executeQuery: (q, opts) => this.executeQuery(q, opts),
       effectiveMetrics,
       activateResult: (snapshot) => this.activateResult(snapshot),
       renderResult: (result, q) => this.pivotView.renderResult(result, q),
@@ -920,6 +931,23 @@ export class AnalysisWorkspace {
   }
 
   private setTab(tab: AnalysisTab): Promise<void> | undefined {
+    const prevTab = this.state.tab;
+    if (this.pivotChartTimer !== undefined) {
+      clearTimeout(this.pivotChartTimer);
+      this.pivotChartTimer = undefined;
+    }
+    if (prevTab === 'dashboard' && tab !== 'dashboard') {
+      this.dashboardController.releaseCards();
+    }
+    if (prevTab === 'pivot' && tab !== 'pivot') {
+      const chartCanvas = byId('analysisChart');
+      if (chartCanvas instanceof HTMLCanvasElement) {
+        releaseCanvas(chartCanvas);
+      }
+    }
+    if (prevTab === 'sheets' && tab !== 'sheets') {
+      this.sheetsController.releaseViewDom();
+    }
     if (tab !== 'pivot') ++this.state.reportOpenSerial;
     this.state.tab = tab;
     revalidateChartExport();
@@ -936,7 +964,21 @@ export class AnalysisWorkspace {
     });
     requireEl('analysisBuilder').hidden = tab !== 'pivot';
     if (tab === 'pivot') {
-      setTimeout(() => this.pivotView.renderChart(), 40);
+      if (this.state.activeResult && this.state.activeResultQuery) {
+        if (!byId('analysisMetrics')?.childElementCount) {
+          this.pivotView.renderMetrics(this.state.activeResult, this.state.activeResultQuery);
+        }
+        if (!byId('analysisPivotTable')?.childElementCount) {
+          this.pivotView.bindTreeResult();
+          this.pivotView.renderPivot();
+        }
+      }
+      this.pivotChartTimer = setTimeout(() => {
+        this.pivotChartTimer = undefined;
+        if (this.state.opened && this.state.tab === 'pivot') {
+          this.pivotView.renderChart();
+        }
+      }, 40);
     }
     if (tab === 'templates') this.dashboardController.renderTemplates();
     if (tab === 'sheets') return this.sheetsController.renderSheets();
@@ -952,7 +994,7 @@ export class AnalysisWorkspace {
     return undefined;
   }
 
-  async open(): Promise<void> {
+  async open(preferredSource?: string, expectedBook?: string): Promise<void> {
     const ticket = ++this.state.openSerial;
     this.state.openActivity?.end();
     const activity = this.currentActivity()?.begin(localize('ui.workspace.openingAnalysisWorkspace')) ?? null;
@@ -965,10 +1007,11 @@ export class AnalysisWorkspace {
         this.toast(localize('ui.workspace.openOriginalExcelWorkbook'), 'warning');
         return;
       }
-      if (ticket !== this.state.openSerial) return;
+      if (ticket !== this.state.openSerial || (expectedBook && status.book !== expectedBook)) return;
       this.onOpen?.();
       this.state.opened = true;
       this.root.hidden = false;
+      resumeObservers();
       document.body.classList.add('analysis-mode');
       void this.displaySettings.load();
       const workspace = await this.api('/api/analysis/workspace', undefined, decodeAnalysisWorkspaceResponse);
@@ -998,23 +1041,17 @@ export class AnalysisWorkspace {
       this.state.fingerprint = this.state.workspace.fingerprint || '';
       this.state.book = status.book || '';
       this.state.sourceFormat = status.source?.format || '';
-      const original = this.state.workspace.sourceSheets;
-      const select = requireSelect('analysisSourceSelect');
-      select.replaceChildren();
-      const originalGroup = document.createElement('optgroup');
-      originalGroup.label = localize('ui.workspace.originalExcelFileReadOnly');
-      for (const s of original) originalGroup.append(new Option(s.name, `wb:${s.name}`));
-      select.append(originalGroup);
-      if (this.state.workspace.sheets.length) {
-        const editable = document.createElement('optgroup');
-        editable.label = localize('ui.workspace.analysisWorksheetEditable');
-        for (const s of this.state.workspace.sheets) {
-          editable.append(new Option(s.name, `scratch:${s.id}`));
-        }
-        select.append(editable);
+      const select = this.populateSourceSelect();
+      const oldSource = preferredSource ?? this.state.source;
+      if (preferredSource) {
+        this.analysisJobs.cancelMain();
+        this.state.activeResult = null;
+        this.state.activeResultQuery = null;
+        this.state.activeReportID = '';
+        this.state.tab = 'pivot';
+        this.state.headerRow = 1;
+        this.pivotView.clearResultDisplay();
       }
-      this.appendCompositionSources(select);
-      const oldSource = this.state.source;
       const fallbackIdx = Math.min(status.activeTab ?? 0, Math.max(0, select.options.length - 1));
       this.state.source =
         oldSource && Array.from(select.options).some((x) => x.value === oldSource)
@@ -1029,11 +1066,6 @@ export class AnalysisWorkspace {
       this.setText('analysisSourceCaption', this.state.workspace.workbook || status.fileName || '');
       void this.setTab(this.state.tab);
       await this.loadFields();
-      if (this.state.activeResult && this.isOpened()) {
-        this.pivotView.bindTreeResult();
-        this.pivotView.renderPivot();
-      }
-      if (this.state.tab === 'sheets') void this.sheetsController.renderSheets();
     } catch (err: unknown) {
       if (ticket === this.state.openSerial) this.toast(errorMessage(err), 'error');
     } finally {
@@ -1041,6 +1073,21 @@ export class AnalysisWorkspace {
     }
   }
 
+  async openSQLResult(source: string, chart: boolean, book: string): Promise<void> {
+    await this.open(source, book);
+    const state = this.state;
+    if (!chart || !state.opened || !state.fieldsReady || state.book !== book || state.source !== source) return;
+    const query = this.queryBase(source);
+    const measure = state.fields.find(f => f.numeric);
+    const category = state.fields.find(f => !f.numeric) ?? state.fields.find(f => f !== measure);
+    query.rows = category ? [category.id] : [];
+    query.metrics = [measure ? { aggregate: 'sum', field: measure.id } : { aggregate: 'count', field: '' }];
+    query.chart = 'bar';
+    requireSelect('analysisChartSelect').value = query.chart;
+    state.query = query;
+    this.queryEditor.renderBuilder();
+    await this.run();
+  }
   private invalidateSourceRequests(): void {
     ++this.state.abortIndex;
     this.state.fieldsController?.abort();
@@ -1056,11 +1103,20 @@ export class AnalysisWorkspace {
       clearTimeout(this.toastTimer);
       this.toastTimer = undefined;
     }
+    if (this.pivotChartTimer !== undefined) {
+      clearTimeout(this.pivotChartTimer);
+      this.pivotChartTimer = undefined;
+    }
     this.queryControls.cancelAutoRun();
     this.root.classList.remove('is-presenting');
     this.dashboardController.resetRuntimeState();
-    this.state.dashboardObserver?.disconnect();
-    this.state.dashboardObserver = null;
+    const chartCanvas = byId('analysisChart');
+    if (chartCanvas instanceof HTMLCanvasElement) {
+      releaseCanvas(chartCanvas, { forgetSnapshot: true });
+    }
+    releaseActiveCanvases(this.root);
+    suspendObservers();
+    this.state.chartCapture = null;
     this.state.openActivity?.end();
     ++this.state.openSerial;
     ++this.state.reportOpenSerial;
@@ -1072,14 +1128,70 @@ export class AnalysisWorkspace {
     this.issuePanel.close();
     if (this.pasteSpecial.dialog.open) this.pasteSpecial.dialog.close();
     this.analysisJobs.reset();
-    this.state.sheetLoadSeq++;
-    this.state.sheetAbortController?.abort();
-    this.state.sheetAbortController = null;
+    this.sheetsController.releaseViewDom({ releaseData: true });
+    for (const id of [
+      'analysisPivotTable',
+      'analysisDrillTable',
+      'analysisDrillPaging',
+      'analysisTemplateGrid',
+      'analysisTemplateCategories',
+      'analysisFields',
+      'analysisMetrics',
+      'analysisChartPicker',
+      'analysisChartDrillBar',
+    ] as const) {
+      byId(id)?.replaceChildren();
+    }
+    const profileEl = byId('analysisFieldProfile');
+    if (profileEl) {
+      profileEl.hidden = true;
+      profileEl.replaceChildren();
+    }
+    const popoverEl = byId('analysisFieldPopover');
+    if (popoverEl) {
+      popoverEl.hidden = true;
+      popoverEl.replaceChildren();
+    }
+    this.state.preview = [];
     this.root.hidden = true;
     document.body.classList.remove('analysis-mode');
     requireEl('analysisDrill').hidden = true;
     this.state.opened = false;
     revalidateChartExport();
+    this.onClose?.();
+  }
+
+  releaseHiddenResources(): void {
+    if (!this.state.opened) return;
+    if (this.pivotChartTimer !== undefined) {
+      clearTimeout(this.pivotChartTimer);
+      this.pivotChartTimer = undefined;
+    }
+    const chartCanvas = byId('analysisChart');
+    if (chartCanvas instanceof HTMLCanvasElement) {
+      releaseCanvas(chartCanvas);
+    }
+    this.dashboardController.releaseHiddenCanvases();
+    releaseActiveCanvases(this.root);
+    suspendObservers();
+  }
+
+  restoreVisibleResources(): void {
+    if (!this.state.opened) return;
+    resumeObservers();
+    if (this.state.tab === 'pivot') {
+      const chartCanvas = byId('analysisChart');
+      if (
+        chartCanvas instanceof HTMLCanvasElement &&
+        (chartCanvas.width === 0 || chartCanvas.height === 0)
+      ) {
+        if (!repaintCanvas(chartCanvas) && this.state.activeResult && this.state.activeResultQuery) {
+          this.pivotView.renderChart();
+        }
+      }
+    } else if (this.state.tab === 'dashboard') {
+      this.dashboardController.restoreVisibleCanvases();
+    }
   }
 
   bookChanged(key: string, book = ''): void {
@@ -1109,6 +1221,31 @@ export class AnalysisWorkspace {
     return this.refreshWorkspace();
   }
 
+  private populateSourceSelect(): HTMLSelectElement {
+    const select = requireSelect('analysisSourceSelect');
+    const workspace = this.state.workspace;
+    select.replaceChildren();
+    if (!workspace) return select;
+    const originalGroup = document.createElement('optgroup');
+    originalGroup.label = localize('ui.workspace.originalExcelFileReadOnly');
+    for (const s of workspace.sourceSheets) {
+      originalGroup.append(new Option(s.name, `wb:${s.name}`));
+    }
+    select.append(originalGroup);
+    const editable = document.createElement('optgroup');
+    editable.label = localize('ui.workspace.analysisWorksheetEditable');
+    const results = document.createElement('optgroup');
+    results.label = localize('ui.sql.resultName');
+    for (const sheet of workspace.sheets) {
+      const group = sheet.sqlResult ? results : editable;
+      group.append(new Option(sheet.name, `scratch:${sheet.id}`));
+    }
+    if (editable.children.length) select.append(editable);
+    if (results.children.length) select.append(results);
+    this.appendCompositionSources(select);
+    return select;
+  }
+
   public async refreshWorkspace(): Promise<boolean | undefined> {
     if (!this.state.opened) return undefined;
     const serial = ++this.state.workspaceRefreshSerial;
@@ -1131,22 +1268,7 @@ export class AnalysisWorkspace {
     this.state.workspace = { ...workspace };
     this.state.fingerprint = this.state.workspace.fingerprint || '';
     const old = this.state.source;
-    const select = requireSelect('analysisSourceSelect');
-    const original = this.state.workspace.sourceSheets;
-    select.replaceChildren();
-    const originalGroup = document.createElement('optgroup');
-    originalGroup.label = localize('ui.workspace.originalExcelFileReadOnly');
-    for (const s of original) originalGroup.append(new Option(s.name, `wb:${s.name}`));
-    select.append(originalGroup);
-    if (this.state.workspace.sheets.length) {
-      const grp = document.createElement('optgroup');
-      grp.label = localize('ui.workspace.analysisWorksheetEditable');
-      for (const s of this.state.workspace.sheets) {
-        grp.append(new Option(s.name, `scratch:${s.id}`));
-      }
-      select.append(grp);
-    }
-    this.appendCompositionSources(select);
+    const select = this.populateSourceSelect();
     if (Array.from(select.options).some((x) => x.value === old)) {
       select.value = old;
     } else {
@@ -1519,17 +1641,58 @@ export class AnalysisWorkspace {
 
   private async executeQuery(
     q: WorkspaceAnalysisQuery,
-    options: { readonly main?: boolean } = {},
+    options: { readonly main?: boolean; readonly signal?: AbortSignal } = {},
   ): Promise<ExecutedAnalysisQuery> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw makeAbortError(localize('ui.common.analysis'));
+    }
     const request = options.main ? this.sourceRows.query(q) : q;
-    const completed = await this.analysisJobs.execute(request, options);
-    return {
-      result: completed.result,
-      job: completed.job,
-      sourceFields: completed.status.sourceFields,
-      query: completed.status.query ? { ...completed.status.query, rows: completed.status.query.rows ?? [] } : undefined,
-      current: completed.current,
-    };
+    const before = new Set(this.analysisJobs.tasks);
+    const pending = this.analysisJobs.execute(request, options);
+    let startedTask: typeof this.analysisJobs.main = null;
+    for (const task of this.analysisJobs.tasks) {
+      if (!before.has(task)) {
+        startedTask = task;
+        break;
+      }
+    }
+    if (!signal) {
+      const completed = await pending;
+      return {
+        result: completed.result,
+        job: completed.job,
+        sourceFields: completed.status.sourceFields,
+        query: completed.status.query
+          ? { ...completed.status.query, rows: completed.status.query.rows ?? [] }
+          : undefined,
+        current: completed.current,
+      };
+    }
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = (): void => {
+        if (startedTask) this.analysisJobs.cancelTask(startedTask);
+        reject(makeAbortError(localize('ui.common.analysis')));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    void pending.catch(() => undefined);
+    try {
+      const completed = await Promise.race([pending, aborted]);
+      if (signal.aborted) throw makeAbortError(localize('ui.common.analysis'));
+      return {
+        result: completed.result,
+        job: completed.job,
+        sourceFields: completed.status.sourceFields,
+        query: completed.status.query
+          ? { ...completed.status.query, rows: completed.status.query.rows ?? [] }
+          : undefined,
+        current: () => !signal.aborted && completed.current(),
+      };
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private async run(): Promise<void> {
@@ -2093,6 +2256,8 @@ export class AnalysisWorkspace {
     requireButton('analysisDrillClose').addEventListener('click', () => {
       this.state.drillAbort?.abort();
       requireEl('analysisDrill').hidden = true;
+      byId('analysisDrillTable')?.replaceChildren();
+      byId('analysisDrillPaging')?.replaceChildren();
     });
     requireButton('analysisDashboardRefresh').addEventListener('click', () => {
       this.state.reportCache.clear();
@@ -2138,6 +2303,8 @@ export class AnalysisWorkspace {
         if (!drillEl.hidden) {
           this.state.drillAbort?.abort();
           drillEl.hidden = true;
+          byId('analysisDrillTable')?.replaceChildren();
+          byId('analysisDrillPaging')?.replaceChildren();
           e.stopPropagation();
           return;
         }

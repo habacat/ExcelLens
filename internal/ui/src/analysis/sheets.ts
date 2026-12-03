@@ -11,7 +11,7 @@ import type {
 import type { ApiClient, HttpError, PostClient, ToastFn } from '../contracts/common.ts';
 import { columnName } from '../core/cell-address.ts';
 import { errorMessage, icon } from '../core/display-format.ts';
-import { requireButton, requireEl } from '../core/dom.ts';
+import { byId, requireButton, requireEl } from '../core/dom.ts';
 import {
   clipboardBatches,
   pasteChangesFromTSV,
@@ -37,6 +37,7 @@ export type AnalysisSheetPageWire = Omit<AnalysisSheetPage, 'rows'> & {
         };
 
 export interface MutableAnalysisSheetPage {
+  readonly sqlResult?: boolean;
   readonly id: string;
   readonly name: string;
   columns: string[];
@@ -175,6 +176,20 @@ export class AnalysisSheetsController {
 
   setPasteSpecial(pasteSpecial: PasteSpecialController | null): void {
     this.pasteSpecial = pasteSpecial;
+  }
+
+  releaseViewDom(options: { readonly releaseData?: boolean } = {}): void {
+    const { state } = this.d;
+    state.sheetLoadSeq++;
+    state.sheetAbortController?.abort();
+    state.sheetAbortController = null;
+    byId('analysisEditableGrid')?.replaceChildren();
+    byId('analysisSheetPagination')?.replaceChildren();
+    if (options.releaseData) {
+      byId('analysisSheetList')?.replaceChildren();
+      state.gridData = null;
+      state.sheetCell = null;
+    }
   }
 
   flush(): Promise<void> {
@@ -415,7 +430,7 @@ export class AnalysisSheetsController {
         this.paintDraft(input, row, col, this.editGridCellValue(row, col));
       }
     }
-    if (refresh && state.loadedSheet === id) {
+    if (refresh && state.opened && state.tab === 'sheets' && state.loadedSheet === id) {
       await this.loadSheet(id, state.sheetPage);
     }
     return result;
@@ -519,11 +534,18 @@ export class AnalysisSheetsController {
         { signal: controller.signal },
         decodeAnalysisSheetPageWire,
       );
-      if (seq !== state.sheetLoadSeq || state.loadedSheet !== id || state.sheetPage !== page) {
+      if (
+        !state.opened ||
+        state.tab !== 'sheets' ||
+        seq !== state.sheetLoadSeq ||
+        state.loadedSheet !== id ||
+        state.sheetPage !== page
+      ) {
         return;
       }
       const data: MutableAnalysisSheetPage = {
         id: raw.id,
+        sqlResult: raw.sqlResult,
         name: raw.name,
         columns: [...raw.columns],
         rows: (raw.rows ?? []).map((r) => [...r]),
@@ -533,10 +555,10 @@ export class AnalysisSheetsController {
       };
       state.sheetRevisions.set(id, data.revision || 0);
       state.gridData = data;
-      requireButton('analysisPasteSpecial').disabled = false;
+      requireButton('analysisPasteSpecial').disabled = !!data.sqlResult;
       setText('analysisSheetTitle', data.name);
-      requireButton('analysisAddColumn').disabled = false;
-      requireButton('analysisAddRows').disabled = false;
+      requireButton('analysisAddColumn').disabled = !!data.sqlResult;
+      requireButton('analysisAddRows').disabled = !!data.sqlResult;
       requireButton('analysisDeleteSheet').disabled = false;
       this.updateSheetHistoryButtons();
 
@@ -550,6 +572,11 @@ export class AnalysisSheetsController {
       tr.append(zero);
       data.columns.forEach((name, j) => {
         const th = document.createElement('th');
+        if (data.sqlResult) {
+          th.textContent = name;
+          tr.append(th);
+          return;
+        }
         const input = document.createElement('input');
         input.value = name;
         input.title = localize('ui.sheets.clickEditColumnNamesWill');
@@ -591,7 +618,7 @@ export class AnalysisSheetsController {
 
       const body = document.createElement('tbody');
       const rows = Math.min(
-        Math.max(data.rows.length, Math.min(25, pageSize)),
+        data.sqlResult ? data.rows.length : Math.max(data.rows.length, Math.min(25, pageSize)),
         Math.min(pageSize, 10000 - data.offset),
       );
       const fragment = document.createDocumentFragment();
@@ -602,9 +629,19 @@ export class AnalysisSheetsController {
         row.append(n);
         for (let j = 0; j < data.columns.length; j++) {
           const td = document.createElement('td');
+          const saved = data.rows[i]?.[j] ?? '';
+          if (data.sqlResult) {
+            const isNull = raw.kinds?.[i]?.[j] === '0';
+            td.textContent = isNull ? 'NULL' : saved;
+            if (isNull) td.classList.add('sql-null');
+            td.dataset.row = String(data.offset + i);
+            td.dataset.col = String(j);
+            td.tabIndex = -1;
+            row.append(td);
+            continue;
+          }
           const input = document.createElement('textarea');
           input.rows = 1;
-          const saved = data.rows[i]?.[j] ?? '';
           input.value = saved;
           input.dataset.row = String(data.offset + i);
           input.dataset.col = String(j);
@@ -642,7 +679,9 @@ export class AnalysisSheetsController {
       next.type = 'button';
       next.textContent = localize('ui.sheets.nextPage');
       const lastAllowed = Math.min(9999, Math.max(data.total, 1) + pageSize - 1);
-      next.disabled = (page + 1) * pageSize > lastAllowed;
+      next.disabled = data.sqlResult
+        ? (page + 1) * pageSize >= data.total
+        : (page + 1) * pageSize > lastAllowed;
       next.onclick = (): void => {
         void (async () => {
           await this.flush();
@@ -963,8 +1002,8 @@ export class AnalysisSheetsController {
     state.gridData = null;
     await setTab('sheets');
     if (this.currentGridData()?.id !== id) throw new Error(localize('ui.sheets.editingTableReadFailedTry'));
-    const target = requireEl('analysisEditableGrid').querySelector<HTMLTextAreaElement>(
-      `textarea[data-row="${row - 1}"][data-col="${column - 1}"]`,
+    const target = requireEl('analysisEditableGrid').querySelector<HTMLElement>(
+      `[data-row="${row - 1}"][data-col="${column - 1}"]`,
     );
     if (!target) throw new Error(localize('ui.sheets.unableReadSelectedSourceLocation'));
     target.focus();

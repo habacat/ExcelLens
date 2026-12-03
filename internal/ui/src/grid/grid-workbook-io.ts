@@ -93,6 +93,9 @@ export interface WorkbookIOPanels {
   readonly namedViews?: Partial<ResettablePanel> | null;
   readonly rowViews?: Partial<ResettablePanel> | null;
   readonly selectionStats?: Partial<ResettablePanel> | null;
+  readonly sqlPanel?: {
+    reset(): void;
+  } | null;
 }
 
 export interface AcceptWorkbookOptions {
@@ -311,7 +314,7 @@ export class WorkbookIO {
     });
     tabs.replaceChildren(fragment);
     const active = tabs.querySelector('.sheet-tab.active');
-    if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (active) active.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
     requestAnimationFrame(() => this.updateSheetPager());
   }
 
@@ -444,6 +447,7 @@ export class WorkbookIO {
         panels.selectionQuick?.resetBook?.();
         panels.transposeCenter?.resetBook?.();
         panels.cellExplanation?.resetBook?.();
+        panels.sqlPanel?.reset();
         showWelcome();
         void panels.recentManager?.load();
         if (data.error) {
@@ -671,6 +675,7 @@ export class WorkbookIO {
     panels.transposeCenter?.resetBook?.();
     panels.cellExplanation?.resetBook?.();
     panels.rowViews?.resetBook?.();
+    panels.sqlPanel?.reset();
     if (S.filterJob) void cancelFilter(S.filterJob);
     S.history = [];
     S.historyIndex = -1;

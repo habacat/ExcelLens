@@ -4,21 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"excellens/internal/analysis"
 	"excellens/internal/checkpoint"
 	"excellens/internal/editdoc"
 	"excellens/internal/editfile"
+	"excellens/internal/formats"
 	"excellens/internal/sheetsql"
 	"excellens/internal/workbook"
 )
 
 type sheetSQLRequest struct {
+	Output   string       `json:"output,omitempty"`
+	Name     string       `json:"name,omitempty"`
 	SQL      string       `json:"sql"`
 	Book     string       `json:"book"`
 	Sheet    string       `json:"sheet"`
@@ -28,6 +34,10 @@ type sheetSQLRequest struct {
 	Revision uint64       `json:"revision,string,omitempty"`
 }
 type sheetSQLResult struct {
+	ResultBook  string            `json:"resultBook,omitempty"`
+	ResultSheet string            `json:"resultSheet,omitempty"`
+	Plan        *sqlExecutionPlan `json:"plan,omitempty"`
+	SourceID    string            `json:"sourceId,omitempty"`
 	sqlPage
 	Changes   []editdoc.Change   `json:"changes,omitempty"`
 	Structure *editdoc.Structure `json:"structure,omitempty"`
@@ -36,11 +46,24 @@ type sheetSQLResult struct {
 	Command   string             `json:"command"`
 }
 type sqlSheet struct {
+	affected                 bool
+	generated                []editfile.GeneratedArea
+	alias                    string
+	aliasQuoted              bool
+	plan                     *sqlExecutionPlan
+	joinMeta                 *sqlJoinMeta
+	bindColumn               func(sheetsql.Identifier) (int, error)
+	stream                   sqlStream
+	joinStream               func(context.Context, *sqlSheet, []int, []sqlTest, func(sqlInput) error) error
+	orderInsensitive         bool
+	sink                     func(sqlResultRow) error
+	hideCoordinates          bool
+	limitRows, limitBytes    int
 	wb                       *workbook.Workbook
 	idx                      *workbook.SheetIndex
 	sheet                    string
 	header, lastRow, lastCol int
-	overlay                  map[int]map[int]workbook.CellData
+	overlay                  map[int]map[int]sqlCell
 	overlayRows              []int
 	columns                  []int
 	names                    map[string]int
@@ -76,40 +99,33 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 	}
 	release := a.pinWorkbooks(wb)
 	defer release()
-	meta, ok := wb.FindSheet(req.Sheet)
-	if !ok || !stmt.RefersTo(meta.Name) {
-		writeFailure(w, 400, errors.New("FROM must name the current worksheet or sheet"))
+	if req.Revision != 0 && req.Document == nil {
+		writeFailure(w, 409, checkpoint.ErrConflict)
 		return
 	}
-	idx := wb.GetCachedIndex(meta.Path)
-	if idx == nil {
-		writeFailure(w, 409, errors.New("wait for the worksheet index"))
+	if !stmt.ReadOnly() && (req.Output != "" || req.Document == nil || wb.SourceInfo.Incomplete) {
+		writeFailure(w, 409, errors.New("a complete editing copy is required"))
 		return
 	}
-	src := sqlSheet{wb: wb, idx: idx, sheet: meta.Name, header: req.Header, lastRow: idx.MaxRow, lastCol: idx.MaxCol, textAmounts: workbookTextAmounts(wb)}
-	if wb.SourceInfo.Incomplete && stmt.Command != "SELECT" && stmt.Command != "DESCRIBE" {
-		writeFailure(w, 409, errors.New("the source is incomplete"))
+	if req.Output != "" && (stmt.Command != "SELECT" || req.Page != 0 || (req.Output != "analysis" && req.Output != "xlsx")) {
+		writeFailure(w, 400, errors.New("invalid SQL result action"))
 		return
 	}
-	if src.header == 0 {
-		src.header = 1
-	}
-	if src.header < 1 || src.header > max(1, idx.MaxRow) {
-		writeFailure(w, 400, errors.New("invalid header row"))
-		return
-	}
-	if req.Document != nil {
-		if err := a.sqlRevision(ctx, &src, req); err != nil {
-			editError(w, err)
-			return
+	started := time.Now()
+	plan := &sqlExecutionPlan{Reads: []*sqlReadStep{}, Operators: []string{}}
+	binder := sqlBinder{app: a, wb: wb, req: req, plan: plan}
+	src, stmt, err := binder.bind(ctx, stmt)
+	if err != nil {
+		if errors.Is(err, checkpoint.ErrConflict) {
+			writeFailure(w, 409, err)
+		} else {
+			writeFailure(w, 400, err)
 		}
-	} else if stmt.Command != "SELECT" && stmt.Command != "DESCRIBE" {
-		writeFailure(w, 409, errors.New("open an editing copy before changing rows"))
 		return
 	}
-	if err = src.bindHeaders(ctx); err != nil {
-		writeFailure(w, 400, err)
-		return
+	if req.Output != "" {
+		src.limitRows = analysis.MaxSheetRows
+		src.limitBytes = analysis.MaxWorkspaceBytes
 	}
 	out, err := src.execute(ctx, stmt, req.Page)
 	if err != nil {
@@ -118,6 +134,13 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.currentWorkbook() != wb {
 		writeFailure(w, 409, checkpoint.ErrConflict)
+		return
+	}
+	plan.Returned = len(out.Rows)
+	plan.ElapsedMs = math.Round(float64(time.Since(started).Microseconds())/10.0) / 100.0
+	out.Plan = plan
+	if req.Output != "" {
+		a.useSQLResult(w, r, wb, req, out)
 		return
 	}
 	if wb.SourceInfo.Incomplete || wb.Format == "sqlite" {
@@ -132,48 +155,93 @@ func (a *App) handleSheetSQL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-func (a *App) sqlRevision(ctx context.Context, s *sqlSheet, req sheetSQLRequest) error {
+func (a *App) loadSQLRevisionProjection(ctx context.Context, book string, document editdoc.Key, revision uint64) (*editGridProjection, error) {
 	store, err := openEditDocuments()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer store.Close()
-	doc, err := retryCheckpointBusy(ctx, func() (*editdoc.Document, error) { return editdoc.Load(ctx, store, *req.Document) })
+	defer func() { _ = store.Close() }()
+	doc, err := retryCheckpointBusy(ctx, func() (*editdoc.Document, error) { return editdoc.Load(ctx, store, document) })
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer doc.Close()
+	defer func() { _ = doc.Close() }()
 	layout, err := editfile.ParseLayout(doc.Base.Layout, doc.Base.Source.Format)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	layout, err = a.edits.documentEditLayout(ctx, doc, layout, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	proj, err := a.readEditGrid(ctx, doc, a.edits.withSourceCells(layout, doc), editRequest{Revision: req.Revision, Book: req.Book}, func(addr editdoc.Address) bool { return addr.Sheet == s.sheet })
-	if err != nil {
-		return err
+	return a.readEditGrid(ctx, doc, a.edits.withSourceCells(layout, doc), editRequest{Revision: revision, Book: book, Mode: "projection"}, nil)
+}
+
+func applySQLProjection(s *sqlSheet, proj *editGridProjection) error {
+	s.overlay = map[int]map[int]sqlCell{}
+	s.affected = proj.Affected[s.sheet]
+	for _, area := range proj.Generated {
+		if area.Start.Sheet == s.sheet {
+			s.generated = append(s.generated, area)
+		}
 	}
-	s.overlay = map[int]map[int]workbook.CellData{}
-	for ref, c := range proj.Cells[s.sheet] {
+	isSeparatedText := !formats.EditOOXML(s.wb.Format)
+	add := func(ref string, c *workbook.CellData, calculated bool) error {
 		if c == nil {
-			continue
+			return nil
 		}
 		col, row, err := workbook.ParseCellRef(ref)
 		if err != nil {
 			return err
 		}
 		if s.overlay[row] == nil {
-			s.overlay[row] = map[int]workbook.CellData{}
+			s.overlay[row] = map[int]sqlCell{}
 			s.overlayRows = append(s.overlayRows, row)
 		}
-		s.overlay[row][col] = *c
+		value := sqlCellFromWorkbook(*c)
+		if !calculated {
+			value = s.projectSQLCell(row, col, value, c.HasFormula)
+		}
+		// Separated text files (CSV/TSV/TXT) cannot distinguish an empty field
+		// from NULL once written back to disk; normalize empty inlineStr edits
+		// so edit-session queries match unmodified and saved/reopened behavior.
+		if isSeparatedText && !value.cacheMissing && value.raw == "" && value.typ == "inlineStr" {
+			value.typ = ""
+		}
+		s.overlay[row][col] = value
 		s.lastCol = max(s.lastCol, col)
 		s.lastRow = max(s.lastRow, row)
+		return nil
+	}
+	for ref, c := range proj.Cells[s.sheet] {
+		if err := add(ref, c, false); err != nil {
+			return err
+		}
+	}
+	for ref, c := range proj.Calculated[s.sheet] {
+		if err := add(ref, c, true); err != nil {
+			return err
+		}
 	}
 	sort.Ints(s.overlayRows)
 	return nil
+}
+
+func (s *sqlSheet) projectSQLCell(row, col int, c sqlCell, hasFormula bool) sqlCell {
+	pending := s.affected && hasFormula
+	if !pending && len(s.generated) > 0 {
+		for _, g := range s.generated {
+			if row >= g.Start.Row && row <= g.EndRow && col >= g.Start.Col && col <= g.EndCol && (g.Pivot || row != g.Start.Row || col != g.Start.Col) {
+				pending = true
+				break
+			}
+		}
+	}
+	if pending {
+		c.raw = ""
+		c.cacheMissing = true
+	}
+	return c
 }
 func (s *sqlSheet) bindHeaders(ctx context.Context) error {
 	s.headers = map[int]string{}
@@ -186,12 +254,12 @@ func (s *sqlSheet) bindHeaders(ctx context.Context) error {
 		}
 		for _, r := range rows {
 			for _, c := range r.Cells {
-				s.headers[c.Col] = c.Raw
+				s.headers[c.Col] = s.projectSQLCell(s.header, c.Col, sqlCellFromWorkbook(c), c.HasFormula).raw
 			}
 		}
 	}
 	for n, c := range s.overlay[s.header] {
-		s.headers[n] = c.Raw
+		s.headers[n] = c.raw
 	}
 	for c := 1; c <= s.lastCol; c++ {
 		name := s.headers[c]
@@ -207,7 +275,23 @@ func (s *sqlSheet) bindHeaders(ctx context.Context) error {
 	}
 	return nil
 }
+func isPositionalColName(name string) bool {
+	if len(name) <= 1 || (name[0] != 'C' && name[0] != 'c') {
+		return false
+	}
+	n, err := strconv.Atoi(name[1:])
+	return err == nil && n > 0 && strconv.Itoa(n) == name[1:]
+}
 func (s *sqlSheet) resolve(id sheetsql.Identifier) (int, error) {
+	if id.Position > 0 && id.Position <= s.lastCol {
+		return id.Position, nil
+	}
+	if s.bindColumn != nil {
+		return s.bindColumn(id)
+	}
+	if id.Qualifier != "" && !(sheetsql.Identifier{Text: id.Qualifier, Quoted: id.QualifierQuoted}).Matches(s.alias) {
+		return 0, fmt.Errorf("unknown table qualifier %q", id.Qualifier)
+	}
 	name := id.Text
 	if id.Quoted {
 		found := 0
@@ -240,146 +324,635 @@ func (s *sqlSheet) resolve(id sheetsql.Identifier) (int, error) {
 	return n, nil
 }
 
-type sqlTest struct {
-	col int
-	op  string
-	v   sheetsql.Literal
-	n   analysis.ExactNum
-}
-type sqlInput struct {
-	cells map[int]workbook.CellData
-	row   int
+const sqlDenseColLimit = 4096
+
+type sqlCell struct {
+	raw          string
+	typ          string
+	sourceType   string
+	cacheMissing bool
 }
 
-func (v sqlInput) cell(col int) (workbook.CellData, bool) {
-	if col == 0 {
-		x := strconv.Itoa(v.row)
-		return workbook.CellData{Type: "n", Raw: x, Display: x}, true
-	}
-	c, ok := v.cells[col]
-	return c, ok && !c.CacheMissing && c.SourceType != "null" && (c.Raw != "" || c.Type != "")
+func sqlCellFromWorkbook(c workbook.CellData) sqlCell {
+	return sqlCell{raw: c.Raw, typ: c.Type, sourceType: c.SourceType, cacheMissing: c.CacheMissing}
 }
-func (s *sqlSheet) matches(row sqlInput, tests []sqlTest) bool {
-	for _, t := range tests {
-		c, ok := row.cell(t.col)
-		if t.op == "IS NULL" || t.op == "IS NOT NULL" {
-			if (t.op == "IS NULL") == ok {
-				return false
-			}
-			continue
+
+var emptySQLCell sqlCell
+
+func parseFastExactFixed(s string, rejectLeadingZero bool) (analysis.ExactNum, bool) {
+	n := len(s)
+	if n == 0 || n > 20 {
+		return analysis.ExactNum{}, false
+	}
+	i := 0
+	neg := false
+	switch s[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= n {
+		return analysis.ExactNum{}, false
+	}
+	if rejectLeadingZero && n-i > 1 && s[i] == '0' && s[i+1] >= '0' && s[i+1] <= '9' {
+		return analysis.ExactNum{}, false
+	}
+	var val uint64
+	intStart := i
+	for i < n {
+		d := s[i] - '0'
+		if d > 9 {
+			break
 		}
+		val = val*10 + uint64(d)
+		i++
+	}
+	intDigits := i - intStart
+	if intDigits > 18 {
+		return analysis.ExactNum{}, false
+	}
+	if i == n {
+		if intDigits == 0 {
+			return analysis.ExactNum{}, false
+		}
+		if val == 0 {
+			return analysis.ExactNum{}, true
+		}
+		if neg {
+			return analysis.ExactNumFromFixed(uint64(-int64(val)), ^uint64(0), 0), true
+		}
+		return analysis.ExactNumFromFixed(val, 0, 0), true
+	}
+	if s[i] != '.' {
+		return analysis.ExactNum{}, false
+	}
+	i++
+	if intDigits == 0 && i == n {
+		return analysis.ExactNum{}, false
+	}
+	end := n
+	for end > i && s[end-1] == '0' {
+		end--
+	}
+	fracDigits := end - i
+	if intDigits+fracDigits > 18 {
+		return analysis.ExactNum{}, false
+	}
+	for ; i < end; i++ {
+		d := s[i] - '0'
+		if d > 9 {
+			return analysis.ExactNum{}, false
+		}
+		val = val*10 + uint64(d)
+	}
+	if val == 0 {
+		return analysis.ExactNum{}, true
+	}
+	if neg {
+		return analysis.ExactNumFromFixed(uint64(-int64(val)), ^uint64(0), uint8(fracDigits)), true
+	}
+	return analysis.ExactNumFromFixed(val, 0, uint8(fracDigits)), true
+}
+
+func sqlCellExactPtr(textAmounts bool, c *sqlCell) (analysis.ExactNum, bool) {
+	if c.cacheMissing || c.raw == "" {
+		return analysis.ExactNum{}, false
+	}
+	if c.sourceType == "sql-number" {
+		return analysis.ParseResultNumber(c.raw)
+	}
+	if c.typ == "n" || c.typ == "" {
+		if ex, ok := parseFastExactFixed(c.raw, false); ok {
+			return ex, true
+		}
+		return analysis.ParseExactNum(c.raw, false)
+	}
+	if textAmounts && (c.typ == "s" || c.typ == "str" || c.typ == "inlineStr") {
+		if ex, ok := parseFastExactFixed(c.raw, true); ok {
+			return ex, true
+		}
+		return analysis.ParseExactNum(c.raw, true)
+	}
+	return analysis.ExactNum{}, false
+}
+
+type sqlRowBuf struct {
+	dense    []sqlCell
+	gen      []uint32
+	curGen   uint32
+	overflow map[int]sqlCell
+}
+
+func newSQLRowBuf(maxCol int) *sqlRowBuf {
+	denseCap := min(max(0, maxCol), sqlDenseColLimit)
+	return &sqlRowBuf{
+		dense:  make([]sqlCell, denseCap+1),
+		gen:    make([]uint32, denseCap+1),
+		curGen: 2,
+	}
+}
+
+func (b *sqlRowBuf) reset() {
+	b.curGen += 2
+	if b.curGen == 0 {
+		clear(b.gen)
+		b.curGen = 2
+	}
+	if len(b.overflow) > 0 {
+		clear(b.overflow)
+	}
+}
+
+func (b *sqlRowBuf) set(col int, c sqlCell) {
+	if col > 0 && col < len(b.dense) {
+		b.dense[col] = c
+		g := b.curGen
+		if !c.cacheMissing && c.sourceType != "null" && (c.raw != "" || (c.typ != "" && c.typ != "n")) {
+			g |= 1
+		}
+		b.gen[col] = g
+		return
+	}
+	if b.overflow == nil {
+		b.overflow = make(map[int]sqlCell)
+	}
+	b.overflow[col] = c
+}
+
+func (b *sqlRowBuf) get(col int) (sqlCell, bool) {
+	if col > 0 && col < len(b.dense) {
+		if b.gen[col]&^1 == b.curGen {
+			return b.dense[col], true
+		}
+		return sqlCell{}, false
+	}
+	if b.overflow == nil {
+		return sqlCell{}, false
+	}
+	c, ok := b.overflow[col]
+	return c, ok
+}
+
+func (b *sqlRowBuf) cellPtr(col int) (*sqlCell, bool) {
+	if uint(col-1) < uint(len(b.dense)-1) {
+		if g := b.gen[col]; g&^1 == b.curGen {
+			return &b.dense[col], g&1 != 0
+		}
+		return &emptySQLCell, false
+	}
+	return nil, false
+}
+
+func (b *sqlRowBuf) getPtr(col int, scratch *sqlCell) (*sqlCell, bool) {
+	if uint(col-1) < uint(len(b.dense)-1) {
+		if b.gen[col]&^1 == b.curGen {
+			return &b.dense[col], true
+		}
+		return &emptySQLCell, false
+	}
+	if b.overflow == nil {
+		return &emptySQLCell, false
+	}
+	c, ok := b.overflow[col]
+	if !ok {
+		return &emptySQLCell, false
+	}
+	*scratch = c
+	return scratch, true
+}
+
+type sqlCompiledLiteral struct {
+	kind    string
+	text    string
+	num     analysis.ExactNum
+	boolVal bool
+}
+
+type sqlTest struct {
+	col         int
+	op          string
+	v           sqlCompiledLiteral
+	list        []sqlCompiledLiteral
+	likePattern []rune
+}
+
+func compileSQLLiteral(lit sheetsql.Literal) (sqlCompiledLiteral, error) {
+	out := sqlCompiledLiteral{kind: lit.Kind, text: lit.Text}
+	switch lit.Kind {
+	case "number":
+		v, ok := analysis.ParseExactNum(lit.Text, false)
 		if !ok {
+			return sqlCompiledLiteral{}, errors.New("invalid numeric literal")
+		}
+		out.num = v
+	case "boolean":
+		out.boolVal = strings.EqualFold(lit.Text, "true")
+	}
+	return out, nil
+}
+
+func compileSQLTest(col int, w sheetsql.Condition) (sqlTest, error) {
+	t := sqlTest{col: col, op: w.Op}
+	switch w.Op {
+	case "IS NULL", "IS NOT NULL":
+		return t, nil
+	case "IN", "NOT IN":
+		t.list = make([]sqlCompiledLiteral, len(w.Values))
+		for i, lit := range w.Values {
+			compiled, err := compileSQLLiteral(lit)
+			if err != nil {
+				return sqlTest{}, err
+			}
+			t.list[i] = compiled
+		}
+		return t, nil
+	case "BETWEEN", "NOT BETWEEN":
+		if len(w.Values) != 2 {
+			return sqlTest{}, errors.New("invalid BETWEEN bounds")
+		}
+		lo, err := compileSQLLiteral(w.Values[0])
+		if err != nil {
+			return sqlTest{}, err
+		}
+		hi, err := compileSQLLiteral(w.Values[1])
+		if err != nil {
+			return sqlTest{}, err
+		}
+		t.list = []sqlCompiledLiteral{lo, hi}
+		return t, nil
+	case "LIKE", "NOT LIKE":
+		compiled, err := compileSQLLiteral(w.Value)
+		if err != nil {
+			return sqlTest{}, err
+		}
+		t.v = compiled
+		t.likePattern = []rune(compiled.text)
+		return t, nil
+	default:
+		compiled, err := compileSQLLiteral(w.Value)
+		if err != nil {
+			return sqlTest{}, err
+		}
+		t.v = compiled
+		return t, nil
+	}
+}
+
+type sqlInput struct {
+	buf      *sqlRowBuf
+	cells    map[int]workbook.CellData // legacy fallback for direct test/bench callers
+	row      int
+	leftRow  int
+	rightRow int
+}
+
+func (v sqlInput) cell(col int) (sqlCell, bool) {
+	var scratch sqlCell
+	c, ok := v.cellPtr(col, &scratch)
+	return *c, ok
+}
+
+func (v sqlInput) cellPtr(col int, scratch *sqlCell) (*sqlCell, bool) {
+	if v.buf != nil {
+		if c, ok := v.buf.cellPtr(col); c != nil {
+			return c, ok
+		}
+	}
+	return v.cellPtrSlow(col, scratch)
+}
+
+func (v sqlInput) cellPtrSlow(col int, scratch *sqlCell) (*sqlCell, bool) {
+	c, ok := v.cellSlow(col)
+	*scratch = c
+	return scratch, ok
+}
+
+func (v sqlInput) cellSlow(col int) (sqlCell, bool) {
+	if col == 0 {
+		return sqlCell{typ: "n", raw: strconv.Itoa(v.row)}, true
+	}
+	var c sqlCell
+	var ok bool
+	if v.buf != nil {
+		c, ok = v.buf.get(col)
+	} else if v.cells != nil {
+		wc, found := v.cells[col]
+		if found {
+			c, ok = sqlCellFromWorkbook(wc), true
+		}
+	}
+	return c, ok && !c.cacheMissing && c.sourceType != "null" && (c.raw != "" || (c.typ != "" && c.typ != "n"))
+}
+
+func matchSQLLike(text string, pattern []rune) bool {
+	si, pi := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(text) {
+		r, size := utf8.DecodeRuneInString(text[si:])
+		if pi < len(pattern) && (pattern[pi] == '_' || pattern[pi] == r) {
+			si += size
+			pi++
+		} else if pi < len(pattern) && pattern[pi] == '%' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx >= 0 {
+			pi = starIdx + 1
+			_, msize := utf8.DecodeRuneInString(text[matchIdx:])
+			matchIdx += msize
+			si = matchIdx
+		} else {
 			return false
 		}
-		var cmp int
-		switch t.v.Kind {
-		case "number":
-			n, yes := sourceCellExact(s.textAmounts, c)
-			if !yes {
-				return false
-			}
-			cmp = n.Cmp(t.n)
-		case "boolean":
-			if c.Type != "b" {
-				return false
-			}
-			v := c.Raw == "1" || strings.EqualFold(c.Raw, "true")
-			cmp = strings.Compare(strconv.FormatBool(v), t.v.Text)
-		default:
-			if c.Type == "n" || c.Type == "b" {
-				return false
-			}
-			cmp = strings.Compare(c.Raw, t.v.Text)
+	}
+	for pi < len(pattern) && pattern[pi] == '%' {
+		pi++
+	}
+	return pi == len(pattern)
+}
+
+func compareSQLCellLiteralPtr(c *sqlCell, textAmounts bool, lit sqlCompiledLiteral) (int, bool) {
+	switch lit.kind {
+	case "null":
+		return 0, false
+	case "number":
+		n, yes := sqlCellExactPtr(textAmounts, c)
+		if !yes {
+			return 0, false
 		}
-		switch t.op {
-		case "=":
-			if cmp != 0 {
-				return false
+		return n.Cmp(lit.num), true
+	case "boolean":
+		if c.typ != "b" {
+			return 0, false
+		}
+		v := c.raw == "1" || strings.EqualFold(c.raw, "true")
+		if v == lit.boolVal {
+			return 0, true
+		}
+		if v {
+			return 1, true
+		}
+		return -1, true
+	default:
+		if c.typ == "n" || c.typ == "" || c.typ == "b" {
+			return 0, false
+		}
+		return strings.Compare(c.raw, lit.text), true
+	}
+}
+
+func evalSQLCompareOp(op string, cmp int) bool {
+	switch op {
+	case "=":
+		return cmp == 0
+	case "!=", "<>":
+		return cmp != 0
+	case "<":
+		return cmp < 0
+	case "<=":
+		return cmp <= 0
+	case ">":
+		return cmp > 0
+	case ">=":
+		return cmp >= 0
+	default:
+		return false
+	}
+}
+
+func evalSQLTestOnCell(c sqlCell, ok, textAmounts bool, t sqlTest) bool {
+	return evalSQLTestOnCellPtr(&c, ok, textAmounts, &t)
+}
+
+func evalSQLTestOnCellPtr(c *sqlCell, ok, textAmounts bool, t *sqlTest) bool {
+	if t.op == "IS NULL" {
+		return !ok
+	}
+	if t.op == "IS NOT NULL" {
+		return ok
+	}
+	if !ok {
+		return false
+	}
+	switch t.op {
+	case "LIKE", "NOT LIKE":
+		if c.typ == "n" || c.typ == "" || c.typ == "b" {
+			return false
+		}
+		matched := matchSQLLike(c.raw, t.likePattern)
+		if t.op == "LIKE" {
+			return matched
+		}
+		return !matched
+	case "IN", "NOT IN":
+		unknown := false
+		for _, lit := range t.list {
+			if lit.kind == "null" {
+				unknown = true
+				continue
 			}
-		case "!=", "<>":
+			cmp, valid := compareSQLCellLiteralPtr(c, textAmounts, lit)
+			if !valid {
+				unknown = true
+				continue
+			}
 			if cmp == 0 {
-				return false
+				return t.op == "IN"
 			}
-		case "<":
-			if cmp >= 0 {
-				return false
+		}
+		if t.op == "IN" {
+			return false
+		}
+		return !unknown
+	case "BETWEEN", "NOT BETWEEN":
+		cmpLo, okLo := compareSQLCellLiteralPtr(c, textAmounts, t.list[0])
+		if !okLo {
+			return false
+		}
+		cmpHi, okHi := compareSQLCellLiteralPtr(c, textAmounts, t.list[1])
+		if !okHi {
+			return false
+		}
+		inRange := cmpLo >= 0 && cmpHi <= 0
+		if t.op == "BETWEEN" {
+			return inRange
+		}
+		return !inRange
+	default:
+		cmp, valid := compareSQLCellLiteralPtr(c, textAmounts, t.v)
+		if !valid {
+			return false
+		}
+		return evalSQLCompareOp(t.op, cmp)
+	}
+}
+
+func evalSQLTestOnExactNum(n analysis.ExactNum, ok bool, t sqlTest) bool {
+	if t.op == "IS NULL" {
+		return !ok
+	}
+	if t.op == "IS NOT NULL" {
+		return ok
+	}
+	if !ok {
+		return false
+	}
+	switch t.op {
+	case "LIKE", "NOT LIKE":
+		return false
+	case "IN", "NOT IN":
+		unknown := false
+		for _, lit := range t.list {
+			if lit.kind != "number" {
+				unknown = true
+				continue
 			}
-		case "<=":
-			if cmp > 0 {
-				return false
+			if n.Cmp(lit.num) == 0 {
+				return t.op == "IN"
 			}
-		case ">":
-			if cmp <= 0 {
-				return false
-			}
-		case ">=":
-			if cmp < 0 {
-				return false
-			}
+		}
+		if t.op == "IN" {
+			return false
+		}
+		return !unknown
+	case "BETWEEN", "NOT BETWEEN":
+		if t.list[0].kind != "number" || t.list[1].kind != "number" {
+			return false
+		}
+		inRange := n.Cmp(t.list[0].num) >= 0 && n.Cmp(t.list[1].num) <= 0
+		if t.op == "BETWEEN" {
+			return inRange
+		}
+		return !inRange
+	default:
+		if t.v.kind != "number" {
+			return false
+		}
+		return evalSQLCompareOp(t.op, n.Cmp(t.v.num))
+	}
+}
+
+func normalizePhysicalScanColumns(base []int, tests []sqlTest) []int {
+	cols := make([]int, 0, len(base)+len(tests))
+	cols = append(cols, base...)
+	for _, t := range tests {
+		if t.col > 0 {
+			cols = append(cols, t.col)
 		}
 	}
-	return true
+	sort.Ints(cols)
+	cols = slices.Compact(cols)
+	if len(cols) > 0 && cols[0] == 0 {
+		cols = cols[1:]
+	}
+	if len(cols) == 0 {
+		cols = []int{1}
+	}
+	return cols
 }
+
 func (s *sqlSheet) scan(ctx context.Context, tests []sqlTest, skip int, visit func(sqlInput) error) error {
-	cells := make(map[int]workbook.CellData, len(s.columns))
-	extra := sort.SearchInts(s.overlayRows, s.header+1)
-	emit := func(r workbook.RowData) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	if s.joinStream != nil {
+		return s.joinStream(ctx, s, s.columns, tests, visit)
+	}
+	if s.stream != nil {
+		if len(tests) == 0 {
+			return s.stream(ctx, s.columns, nil, visit)
 		}
-		clear(cells)
-		for _, c := range r.Cells {
-			cells[c.Col] = c
+		return s.stream(ctx, s.columns, tests, func(row sqlInput) error { return s.checkInput(row, tests, visit) })
+	}
+	scanCols := normalizePhysicalScanColumns(s.columns, tests)
+	method := "scan"
+	if skip > 0 {
+		method = "index-page"
+	}
+	step := s.readStep(method, scanCols)
+	rowBuf := newSQLRowBuf(s.lastCol)
+	first, last, scoped := sqlRowBounds(s.header, s.lastRow, tests)
+	if scoped {
+		step.Access = "index-range"
+		if first == last {
+			step.Access = "index-row"
 		}
-		for col, c := range s.overlay[r.Number] {
-			cells[col] = c
-		}
-		for _, t := range tests {
-			if s.wb.Format == "sqlite" && ambiguousSQLitePlaceholder(cells[t.col].Raw) {
-				return errors.New("SQLite retained an ambiguous NULL/BLOB marker in the filter column")
-			}
-			if cells[t.col].CacheMissing {
-				return fmt.Errorf("formula at %s%d has no saved value for WHERE", workbook.ColumnName(t.col), r.Number)
-			}
-		}
-		input := sqlInput{cells, r.Number}
-		if s.matches(input, tests) {
-			return visit(input)
-		}
+	}
+	if first > last {
 		return nil
 	}
-	// The caller can seek by index position before decoding an unfiltered source page.
-	start, end := min(s.idx.FindRowOffset(s.header+1)+skip, s.idx.RowCount()), s.idx.RowCount()
-	opts := workbook.RowReadOptions{OmitRef: true, Columns: s.columns}
-	// Source row numbers are indexed even for sparse sheets.
+	// Exact integer row bounds are already enforced by [first, last] via the row index.
+	var evalTests []sqlTest
 	for _, t := range tests {
-		if t.col == 0 && t.op == "=" && t.v.Kind == "number" {
-			n, e := strconv.Atoi(t.v.Text)
-			if e == nil {
-				if n <= s.header || n > s.lastRow {
-					return nil
-				}
-				start = s.idx.FindRowOffset(n)
-				end = start
-				if start < s.idx.RowCount() && s.idx.RowAt(start).Number == n {
-					end++
-				}
-				if end == start && s.overlay[n] != nil {
-					return emit(workbook.RowData{Number: n})
-				}
-				return s.wb.VisitRowRangeWithOptionsContext(ctx, s.idx, start, end, opts, emit)
+		if t.col == 0 && isRowBoundOp(t) {
+			continue
+		}
+		evalTests = append(evalTests, t)
+	}
+	extra := sort.SearchInts(s.overlayRows, first)
+	overlayRows := s.overlayRows[:sort.SearchInts(s.overlayRows, last+1)]
+	hasProject := s.affected || len(s.generated) > 0
+	emit := func(r workbook.RowData) error {
+		if step.Scanned&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 		}
+		rowBuf.reset()
+		denseLen := len(rowBuf.dense)
+		curGen := rowBuf.curGen
+		if !hasProject {
+			for i := range r.Cells {
+				c := &r.Cells[i]
+				col := c.Col
+				if col > 0 && col < denseLen {
+					dst := &rowBuf.dense[col]
+					dst.raw = c.Raw
+					dst.typ = c.Type
+					dst.sourceType = c.SourceType
+					dst.cacheMissing = c.CacheMissing
+					g := curGen
+					if !c.CacheMissing && c.SourceType != "null" && (c.Raw != "" || (c.Type != "" && c.Type != "n")) {
+						g |= 1
+					}
+					rowBuf.gen[col] = g
+				} else {
+					rowBuf.set(col, sqlCell{raw: c.Raw, typ: c.Type, sourceType: c.SourceType, cacheMissing: c.CacheMissing})
+				}
+			}
+		} else {
+			for i := range r.Cells {
+				c := &r.Cells[i]
+				sc := s.projectSQLCell(r.Number, c.Col, sqlCell{raw: c.Raw, typ: c.Type, sourceType: c.SourceType, cacheMissing: c.CacheMissing}, c.HasFormula)
+				rowBuf.set(c.Col, sc)
+			}
+		}
+		if s.overlay != nil {
+			for col, c := range s.overlay[r.Number] {
+				rowBuf.set(col, c)
+			}
+		}
+		step.Scanned++
+		if len(evalTests) == 0 {
+			return visit(sqlInput{buf: rowBuf, row: r.Number})
+		}
+		return s.checkInput(sqlInput{buf: rowBuf, row: r.Number}, evalTests, visit)
 	}
+	// The caller can seek by index position before decoding an unfiltered source page.
+	start := min(s.idx.FindRowOffset(first)+skip, s.idx.RowCount())
+	end := s.idx.RowCount()
+	if last < s.lastRow {
+		end = s.idx.FindRowOffset(last + 1)
+	}
+	opts := workbook.RowReadOptions{OmitRef: true, Columns: scanCols}
 	err := s.wb.VisitRowRangeWithOptionsContext(ctx, s.idx, start, end, opts, func(r workbook.RowData) error {
-		for extra < len(s.overlayRows) && s.overlayRows[extra] < r.Number {
-			n := s.overlayRows[extra]
+		for extra < len(overlayRows) && overlayRows[extra] < r.Number {
+			n := overlayRows[extra]
 			extra++
 			if err := emit(workbook.RowData{Number: n}); err != nil {
 				return err
 			}
 		}
-		if extra < len(s.overlayRows) && s.overlayRows[extra] == r.Number {
+		if extra < len(overlayRows) && overlayRows[extra] == r.Number {
 			extra++
 		}
 		return emit(r)
@@ -387,7 +960,7 @@ func (s *sqlSheet) scan(ctx context.Context, tests []sqlTest, skip int, visit fu
 	if err != nil {
 		return err
 	}
-	for _, n := range s.overlayRows[extra:] {
+	for _, n := range overlayRows[extra:] {
 		if err := emit(workbook.RowData{Number: n}); err != nil {
 			return err
 		}
@@ -397,6 +970,19 @@ func (s *sqlSheet) scan(ctx context.Context, tests []sqlTest, skip int, visit fu
 func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int) (sheetSQLResult, error) {
 	out := sheetSQLResult{sqlPage: sqlPage{Columns: []string{}, Rows: []sqlResultRow{}}, Command: st.Command}
 	off, n, err := st.Window(page)
+	if s.limitRows > 0 || s.sink != nil {
+		if page != 0 {
+			return out, errors.New("result materialization starts from page zero")
+		}
+		off = st.Offset
+		n = s.rowLimit() + 1
+		if s.sink != nil {
+			n = int(^uint(0)>>1) - off
+		}
+		if st.Limit >= 0 {
+			n = min(n, st.Limit)
+		}
+	}
 	if err != nil {
 		return out, err
 	}
@@ -416,14 +1002,9 @@ func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int)
 		if e != nil {
 			return out, e
 		}
-		s.columns = append(s.columns, c)
-		t := sqlTest{col: c, op: w.Op, v: w.Value}
-		if w.Value.Kind == "number" {
-			v, ok := analysis.ParseExactNum(w.Value.Text, false)
-			if !ok {
-				return out, errors.New("invalid numeric literal")
-			}
-			t.n = v
+		t, e := compileSQLTest(c, w)
+		if e != nil {
+			return out, e
 		}
 		tests = append(tests, t)
 	}
@@ -442,11 +1023,11 @@ func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int)
 			if label == "" {
 				label = id
 			}
-			st.Fields = append(st.Fields, sheetsql.Field{Identifier: sheetsql.Identifier{Text: id}, Alias: label})
+			st.Fields = append(st.Fields, sheetsql.Field{Identifier: sheetsql.Identifier{Text: id, Position: col}, Alias: label, ImplicitAlias: true})
 		}
 	}
 	cols := make([]int, len(st.Fields))
-	agg := len(st.Groups) > 0
+	hasAgg := false
 	for i, f := range st.Fields {
 		cols[i] = -1
 		if !f.Wildcard() {
@@ -457,8 +1038,12 @@ func (s *sqlSheet) execute(ctx context.Context, st sheetsql.Statement, page int)
 			cols[i] = col
 			s.columns = append(s.columns, col)
 		}
-		agg = agg || f.Function != ""
+		hasAgg = hasAgg || f.Function != ""
 		out.Columns = append(out.Columns, f.Label())
+	}
+	agg := len(st.Groups) > 0 || hasAgg
+	if len(st.Having) > 0 && !agg {
+		return out, errors.New("HAVING requires GROUP BY or an aggregate")
 	}
 	if agg {
 		err = s.aggregateSQL(ctx, st, cols, tests, off, n, &out)
@@ -472,8 +1057,5 @@ func (s *sqlSheet) scanColumns() {
 	s.columns = slices.Compact(s.columns)
 	if len(s.columns) > 0 && s.columns[0] == 0 {
 		s.columns = s.columns[1:]
-	}
-	if len(s.columns) == 0 {
-		s.columns = []int{1}
 	}
 }

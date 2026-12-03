@@ -27,6 +27,7 @@ import {
   CHART_MODES,
   drawChart,
   isChartMode,
+  releaseCanvas,
   resizeCharts,
   type ChartMode,
   type ChartRenderOptions,
@@ -94,7 +95,10 @@ export interface AnalysisDashboardDeps {
   readonly askText: (title: string, initial?: string, hint?: string) => Promise<string | null>;
   readonly refreshWorkspace: () => Promise<boolean | undefined>;
   readonly openReport: (report: AnalysisReport) => Promise<void>;
-  readonly executeQuery: (query: WorkspaceAnalysisQuery) => Promise<ExecutedAnalysisQuery>;
+  readonly executeQuery: (
+    query: WorkspaceAnalysisQuery,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<ExecutedAnalysisQuery>;
   readonly effectiveMetrics: (
     query: Pick<WorkspaceAnalysisQuery, 'metrics' | 'value' | 'aggregate'> | null | undefined,
   ) => readonly AnalysisMetric[];
@@ -139,9 +143,8 @@ interface LinkageFilterState {
 }
 
 interface RenderedCardHandle {
-  readonly report: AnalysisReport;
   readonly card: HTMLElement;
-  readonly snapshot: AnalysisResultSnapshot;
+  readonly plot: HTMLElement;
   readonly renderBody: () => void;
 }
 
@@ -151,6 +154,10 @@ type DashboardSlicerMode = 'search' | 'in' | 'range';
 const MAX_DASHBOARD_SLICERS = 12;
 const MAX_CARD_TABLE_ROWS = 30;
 const ICON_ID_PATTERN = /^[a-z0-9-]+$/i;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -223,6 +230,8 @@ export class AnalysisDashboardController {
   private readonly d: AnalysisDashboardDeps;
   private readonly slicerValues = new Map<string, string>();
   private readonly renderedCards = new Map<string, RenderedCardHandle>();
+  private readonly visibleCards = new Map<string, () => void>();
+  private readonly cardAborts = new Set<AbortController>();
   private linkageFilter: LinkageFilterState | null = null;
   private configSave?: {
     book: string;
@@ -289,20 +298,76 @@ export class AnalysisDashboardController {
     }, 50);
   }
 
+  releaseCards(): void {
+    this.d.state.dashboardObserver?.disconnect();
+    this.d.state.dashboardObserver = null;
+    for (const controller of this.cardAborts) {
+      controller.abort();
+    }
+    this.cardAborts.clear();
+    this.visibleCards.clear();
+    const host = byId('analysisDashboardCards');
+    if (host) {
+      for (const canvas of host.querySelectorAll('canvas')) {
+        releaseCanvas(canvas, { forgetSnapshot: true });
+      }
+      host.replaceChildren();
+    }
+    this.renderedCards.clear();
+  }
+
+  releaseHiddenCanvases(): void {
+    for (const controller of this.cardAborts) {
+      controller.abort();
+    }
+    this.cardAborts.clear();
+    const host = byId('analysisDashboardCards');
+    if (!host) return;
+    for (const canvas of host.querySelectorAll('canvas')) {
+      releaseCanvas(canvas);
+    }
+  }
+
+  restoreVisibleCanvases(): void {
+    if (!this.d.state.opened || this.d.state.tab !== 'dashboard') return;
+    for (const handle of this.renderedCards.values()) {
+      if (!handle.card.isConnected) continue;
+      const canvas = handle.plot.querySelector('canvas');
+      if (canvas && (canvas.width === 0 || canvas.height === 0)) {
+        handle.renderBody();
+      }
+    }
+    for (const [id, ensureLoaded] of this.visibleCards) {
+      if (!this.renderedCards.has(id)) {
+        ensureLoaded();
+      }
+    }
+  }
+
   resetRuntimeState(): void {
     if (this.slicerTimer !== undefined) {
       clearTimeout(this.slicerTimer);
       this.slicerTimer = undefined;
     }
+    this.slicerValues.clear();
+    this.releaseCards();
+    const slicers = byId('analysisDashboardSlicers');
+    if (slicers) {
+      slicers.hidden = true;
+      slicers.replaceChildren();
+    }
+    const banner = byId('analysisDashboardLinkageBanner');
+    if (banner) {
+      banner.hidden = true;
+      banner.replaceChildren();
+    }
+    this.linkageFilter = null;
+    this.boundBookKey = '';
+    if (this.isPresenting()) this.togglePresent(false);
     if (this.resizeTimer !== undefined) {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = undefined;
     }
-    this.slicerValues.clear();
-    this.renderedCards.clear();
-    this.linkageFilter = null;
-    this.boundBookKey = '';
-    if (this.isPresenting()) this.togglePresent(false);
   }
 
   refreshDisplayedCards(): void {
@@ -881,8 +946,7 @@ export class AnalysisDashboardController {
     const pathBook = state.book;
     const opened = state.openSerial;
     const host = requireEl('analysisDashboardCards');
-    host.replaceChildren();
-    this.renderedCards.clear();
+    this.releaseCards();
     revalidateChartExport();
 
     const reports = [...(state.workspace?.reports ?? [])].reverse();
@@ -897,8 +961,6 @@ export class AnalysisDashboardController {
 
     // Render all report shells, but only query charts as they approach the
     // viewport. A large dashboard must not sequentially rescan 80 workbooks.
-    state.dashboardObserver?.disconnect();
-    state.dashboardObserver = null;
     if (!reports.length) {
       const el = document.createElement('div');
       el.className = 'analysis-empty';
@@ -907,18 +969,14 @@ export class AnalysisDashboardController {
       return;
     }
 
-    const cardLoaders = new WeakMap<Element, () => Promise<void>>();
+    const visibility = new WeakMap<Element, (near: boolean) => void>();
     const contentScroll = root.querySelector('.analysis-main');
     let lazyObserver: IntersectionObserver | null = null;
     if (typeof IntersectionObserver !== 'undefined') {
       const observer = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
-            if (entry.isIntersecting) {
-              observer.unobserve(entry.target);
-              const loader = cardLoaders.get(entry.target);
-              if (loader) void loader();
-            }
+            visibility.get(entry.target)?.(entry.isIntersecting);
           }
         },
         { root: contentScroll, rootMargin: '200px' },
@@ -1036,7 +1094,6 @@ export class AnalysisDashboardController {
 
       const plot = document.createElement('div');
       plot.className = 'analysis-dashboard-plot';
-      plot.innerHTML = '<canvas></canvas><div class="analysis-chart-tooltip" hidden></div>';
       const info = document.createElement('span');
       info.className = 'analysis-card-loading';
       info.textContent = localize('ui.dashboard.loadWhenScrollingVisibleArea');
@@ -1103,13 +1160,25 @@ export class AnalysisDashboardController {
       let chartLoad = 0;
       let chartImageToken: DashboardChartToken | null = null;
       let activeSnapshot: AnalysisResultSnapshot | null = null;
+      let cardAbort: AbortController | null = null;
 
       const isCardConnected = (): boolean => card.isConnected;
       const isDashboardTab = (): boolean => state.tab === 'dashboard';
 
+      let near = !lazyObserver;
+      const isNear = (): boolean => near;
+      let loading = false;
+      const abortCardLoad = (): void => {
+        if (!cardAbort) return;
+        const controller = cardAbort;
+        cardAbort = null;
+        this.cardAborts.delete(controller);
+        controller.abort();
+      };
+
       const renderLoadedBody = (): void => {
         const snap = activeSnapshot;
-        if (!snap || !isCardConnected() || !isDashboardTab()) return;
+        if (!near || !snap || !isCardConnected() || !isDashboardTab()) return;
         const measures = effectiveMetrics(snap.query);
         const metric = Math.min(
           Math.max(0, measures.length - 1),
@@ -1118,6 +1187,9 @@ export class AnalysisDashboardController {
         chartSel.hidden = activeViewMode !== 'chart';
 
         if (activeViewMode === 'kpi') {
+          for (const oldCanvas of plot.querySelectorAll('canvas')) {
+            releaseCanvas(oldCanvas, { forgetSnapshot: true });
+          }
           chartImageToken = null;
           imageButton.disabled = true;
           this.renderCardKpi(plot, report, snap, metric);
@@ -1125,6 +1197,9 @@ export class AnalysisDashboardController {
           return;
         }
         if (activeViewMode === 'table') {
+          for (const oldCanvas of plot.querySelectorAll('canvas')) {
+            releaseCanvas(oldCanvas, { forgetSnapshot: true });
+          }
           chartImageToken = null;
           imageButton.disabled = true;
           this.renderCardTable(plot, report, snap, metric);
@@ -1132,11 +1207,11 @@ export class AnalysisDashboardController {
           return;
         }
 
-        const canvas = document.createElement('canvas');
-        const tooltip = document.createElement('div');
+        const canvas = plot.querySelector('canvas') ?? document.createElement('canvas');
+        const tooltip = plot.querySelector<HTMLElement>('.analysis-chart-tooltip') ?? document.createElement('div');
         tooltip.className = 'analysis-chart-tooltip';
         tooltip.hidden = true;
-        plot.replaceChildren(canvas, tooltip);
+        if (canvas.parentElement !== plot) plot.replaceChildren(canvas, tooltip);
 
         const mode: ChartMode = isChartMode(activeChartType) ? activeChartType : 'bar';
         const metricNames = measures.map((m, idx) => metricDisplayName(m, idx, snap.sourceFields));
@@ -1199,21 +1274,31 @@ export class AnalysisDashboardController {
       });
 
       const loadCard = async (): Promise<void> => {
-        if (!isCardConnected() || !isDashboardTab()) return;
+        if (!isCardConnected() || !isDashboardTab() || !near) {
+          loading = false;
+          return;
+        }
         const load = ++chartLoad;
+        abortCardLoad();
+        const controller = new AbortController();
+        cardAbort = controller;
+        this.cardAborts.add(controller);
         const viewQuery = this.buildCardQuery(report);
         chartImageToken = null;
         imageButton.disabled = true;
         revalidateChartExport();
+        info.classList.remove('analysis-card-error');
         info.textContent = localize('ui.dashboard.calculating');
         try {
           let snapshot = state.reportCache.get(book, viewQuery);
           if (!snapshot) {
-            const fetched = await executeQuery(viewQuery);
-            if (!fetched.current() || !isCardConnected()) return;
+            const fetched = await executeQuery(viewQuery, { signal: controller.signal });
+            if (controller.signal.aborted || !fetched.current() || !isCardConnected()) return;
             snapshot = state.reportCache.set(book, viewQuery, fetched);
           }
           if (
+            !controller.signal.aborted &&
+            isNear() &&
             isCardConnected() &&
             isDashboardTab() &&
             book === state.fingerprint &&
@@ -1223,25 +1308,80 @@ export class AnalysisDashboardController {
           ) {
             activeSnapshot = snapshot;
             this.renderedCards.set(report.id, {
-              report,
               card,
-              snapshot,
+              plot,
               renderBody: renderLoadedBody,
             });
             info.remove();
             renderLoadedBody();
           }
         } catch (e: unknown) {
-          if (isCardConnected()) {
+          if (
+            !controller.signal.aborted &&
+            !isAbortError(e) &&
+            isNear() &&
+            isCardConnected() &&
+            load === chartLoad
+          ) {
             info.textContent = localize('ui.dashboard.unableUpdate', { errorMessage: errorMessage(e) });
             info.classList.add('analysis-card-error');
+          }
+        } finally {
+          if (cardAbort === controller) {
+            cardAbort = null;
+          }
+          this.cardAborts.delete(controller);
+          if (load === chartLoad) {
+            loading = false;
           }
         }
       };
 
-      cardLoaders.set(card, loadCard);
-      if (lazyObserver) lazyObserver.observe(card);
-      else void loadCard();
+      const ensureLoaded = (): void => {
+        if (!near || !isCardConnected() || !isDashboardTab()) return;
+        if (activeSnapshot) {
+          renderLoadedBody();
+        } else if (!loading) {
+          loading = true;
+          void loadCard();
+        }
+      };
+
+      const teardownCard = (): void => {
+        ++chartLoad;
+        abortCardLoad();
+        loading = false;
+        this.renderedCards.delete(report.id);
+        this.visibleCards.delete(report.id);
+        activeSnapshot = null;
+        info.classList.remove('analysis-card-error');
+        info.textContent = localize('ui.dashboard.loadWhenScrollingVisibleArea');
+        for (const canvas of plot.querySelectorAll('canvas')) {
+          releaseCanvas(canvas, { forgetSnapshot: true });
+        }
+        plot.replaceChildren(info);
+        imageButton.onclick = null;
+        chartImageToken = null;
+        imageButton.disabled = true;
+        revalidateChartExport();
+      };
+
+      visibility.set(card, (visible) => {
+        if (near === visible) return;
+        near = visible;
+        if (!near) {
+          teardownCard();
+        } else {
+          this.visibleCards.set(report.id, ensureLoaded);
+          ensureLoaded();
+        }
+      });
+      if (lazyObserver) {
+        lazyObserver.observe(card);
+      } else {
+        this.visibleCards.set(report.id, ensureLoaded);
+        ensureLoaded();
+      }
     }
   }
 

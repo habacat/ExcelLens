@@ -32,10 +32,17 @@ func (s *sqlSheet) planEdit(ctx context.Context, st sheetsql.Statement, tests []
 		}
 		seen[col] = true
 		v := editdoc.Value{Kind: set.Value.Kind, Raw: set.Value.Text}
-		if v.Kind == "null" || v.Kind == "text" && v.Raw == "" {
+		if v.Kind == "null" {
+			if isText {
+				return errors.New("CSV/TSV cannot store SQL NULL; use an empty string instead")
+			}
 			v = editdoc.Value{Kind: "blank"}
 		} else if isText {
-			v.Kind = "text"
+			if v.Raw == "" {
+				v = editdoc.Value{Kind: "blank"}
+			} else {
+				v.Kind = "text"
+			}
 		} else if v.Kind == "boolean" {
 			v.Raw = strings.ToUpper(v.Raw)
 		}
@@ -68,7 +75,11 @@ func (s *sqlSheet) planEdit(ctx context.Context, st sheetsql.Statement, tests []
 			}
 			out.Changes = append(out.Changes, change)
 			if len(display) > 0 {
-				display = append(display, &change.Value.Raw)
+				if change.Value.Kind == "blank" {
+					display = append(display, nil)
+				} else {
+					display = append(display, &change.Value.Raw)
+				}
 			}
 		}
 		if len(display) > 0 {

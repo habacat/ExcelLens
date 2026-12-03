@@ -371,7 +371,8 @@ func (a *App) reconcileScratchSource(wb *workbook.Workbook, ref reconcileSourceR
 					return reconcile.Source{}, i18n.Error("service.reconcileSource.analysisEditTableSnapshotExceeds")
 				}
 				text = strings.Clone(text)
-				values[slot] = reconcile.Value{Raw: text, Display: text, Type: "s", Exists: true}
+				_, typ, exists := sheet.SourceValue(pos, col-1)
+				values[slot] = reconcile.Value{Raw: text, Display: text, Type: typ, Exists: exists}
 			}
 		}
 		projection[pos] = values

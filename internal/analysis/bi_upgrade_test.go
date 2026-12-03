@@ -364,7 +364,7 @@ func TestWorkspaceVersionSevenPersistenceAndDowngradeRejection(t *testing.T) {
 	if err := ValidateWorkspace(loaded); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []int{1, 2, 3, 4, 5, 6, 9} {
+	for _, version := range []int{1, 2, 3, 4, 5, 6, maxWorkspaceVersion + 1} {
 		bad := loaded
 		bad.Version = version
 		data, _ := json.Marshal(bad)
@@ -611,7 +611,7 @@ func TestWithinParentRankingAndWorkspaceVersionEight(t *testing.T) {
 	if err != nil || loaded.Version != 8 {
 		t.Fatalf("expected v8 workspace, got %+v err=%v", loaded, err)
 	}
-	for _, badVer := range []int{1, 2, 3, 4, 5, 6, 7, 9} {
+	for _, badVer := range []int{1, 2, 3, 4, 5, 6, 7, maxWorkspaceVersion + 1} {
 		bad := loaded
 		bad.Version = badVer
 		if err := ValidateWorkspace(bad); err == nil {

@@ -80,7 +80,7 @@ func (a *App) handleAnalysisWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	sheets := make([]map[string]any, 0, len(data.Sheets))
 	for _, s := range data.Sheets {
-		sheets = append(sheets, map[string]any{"id": s.ID, "name": s.Name, "columns": s.Columns, "rows": len(s.Rows), "updated": s.Updated, "revision": s.Revision})
+		sheets = append(sheets, map[string]any{"id": s.ID, "name": s.Name, "columns": s.Columns, "rows": len(s.Rows), "sqlResult": s.SQLResult, "updated": s.Updated, "revision": s.Revision})
 	}
 	resp := map[string]any{"sheets": sheets, "reports": data.Reports, "dashboardOrder": data.DashboardOrder, "sourceSheets": wb.Sheets, "workbook": wb.DisplayName, "fingerprint": wb.Fingerprint}
 	if data.DashboardConfig != nil {
@@ -118,7 +118,12 @@ func (a *App) handleAnalysisSheet(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = [][]string{}
 	}
-	writeJSON(w, map[string]any{"id": s.ID, "name": s.Name, "columns": s.Columns, "rows": rows, "offset": from, "total": len(s.Rows), "revision": s.Revision})
+	page := map[string]any{"id": s.ID, "name": s.Name, "columns": s.Columns, "rows": rows, "sqlResult": s.SQLResult, "offset": from, "total": len(s.Rows), "revision": s.Revision}
+	if s.SQLResult {
+		start := min(from, len(s.Rows))
+		page["kinds"] = append([]string{}, s.Kinds[start:start+len(rows)]...)
+	}
+	writeJSON(w, page)
 }
 func (a *App) handleAnalysisCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -275,6 +280,9 @@ func (a *App) handleAnalysisColumns(w http.ResponseWriter, r *http.Request) {
 		s := v.Sheet(req.ID)
 		if s == nil {
 			return i18n.Error("service.analysisWorkspace.worksheetDoesNotExist")
+		}
+		if s.SQLResult {
+			return errors.New("SQL result snapshots are read-only")
 		}
 		if req.ExpectedRevision != nil && s.Revision != *req.ExpectedRevision {
 			return errAnalysisRevision

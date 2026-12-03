@@ -36,7 +36,7 @@ func TestFastViewportDecoderParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	for _, cols := range [][2]int{{1, 15}, {1, 1}, {2, 4}, {6, 10}} {
 		var buffer []byte
 		for i := range cases {
@@ -82,7 +82,7 @@ func TestRealViewportDecoderParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sample := []int{0, 1, 9, 30, 100, 235, 500, 1000, idx.RowCount() - 1}
 	// Exercise numerous independent physical rows without depending on the
 	// workbook's ordering, including distant cached-formula and style areas.
@@ -150,7 +150,7 @@ func TestFastSparseColumnsParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	wb := &Workbook{Styles: make([]StyleInfo, 3), Shared: []string{"原始字符串"}, NumFmts: map[int]string{}}
 	selected := map[int]struct{}{1: {}, 8: {}, 14: {}}
 	for _, includeFormula := range []bool{false, true} {
@@ -200,7 +200,7 @@ func TestRealFastSparseColumnParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	selected := map[int]struct{}{2: {}, 19: {}, 132: {}, 500: {}, 884: {}}
 	var reused []byte
 	for i := 0; i < idx.RowCount(); i += max(1, idx.RowCount()/72) {
@@ -214,6 +214,54 @@ func TestRealFastSparseColumnParity(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("real row%d mismatch got=%+v want=%+v", i, got, want)
+		}
+	}
+}
+
+func TestFastXMLNumericInternAndHeaderSkipParity(t *testing.T) {
+	rowsXML := []string{
+		`<row r="2" spans="1:10"><c r="A2"><v>0</v></c><c r="B2"><v>42</v></c><c r="C2"><v>4095</v></c><c r="D2"><v>4096</v></c><c r="E2"><v>00</v></c><c r="F2"><v>01</v></c><c r="G2"><v>12.50</v></c><c r="H2"><v>1&#48;</v></c></row>`,
+		`<row r="5" s="1"><c r="A5"><v>7</v></c><c r="B5" s="2"><v>99</v></c></row>`,
+	}
+	path := filepath.Join(t.TempDir(), "num_intern.xml")
+	var content strings.Builder
+	offsets := make([]RowOffset, 0, len(rowsXML))
+	rowNums := []int{2, 5}
+	for i, line := range rowsXML {
+		start := int64(content.Len())
+		content.WriteString(line)
+		offsets = append(offsets, RowOffset{Number: rowNums[i], Start: start, End: int64(content.Len())})
+	}
+	if err := os.WriteFile(path, []byte(content.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	idx := &SheetIndex{XMLPath: path, XMLSize: int64(content.Len()), MaxRow: 5, MaxCol: 8, RowIndex: NewRowIndex(offsets)}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	for _, styles := range [][]StyleInfo{nil, make([]StyleInfo, 3)} {
+		wb := &Workbook{Styles: styles, NumFmts: map[int]string{}}
+		intern := map[string]string{}
+		for _, omitRef := range []bool{false, true} {
+			for _, fmtVal := range []bool{false, true} {
+				opts := RowReadOptions{OmitRef: omitRef, FormatValue: fmtVal, stringIntern: intern}
+				for i, line := range rowsXML {
+					want, err := wb.readRowFromFileWithOptions(f, idx, i, 1, 8, nil, opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := wb.fastDecodeXMLRowWithOptions(f, idx, i, 1, 8, nil, opts, []byte(line))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("styles=%d omitRef=%v fmt=%v row=%d:\ngot:  %+v\nwant: %+v", len(styles), omitRef, fmtVal, i, got, want)
+					}
+				}
+			}
 		}
 	}
 }

@@ -16,7 +16,6 @@ const CLASSIC_TOP: readonly (readonly [string, number])[] = [
   ['historyForwardBtn', 4],
   ['searchOpenBtn', 0],
   ['filterOpenBtn', 0],
-  ['sheetSqlBtn', 1],
   ['textHeaderBtn', 1],
   ['multiSortBtn', 0],
   ['freezeBtn', 2],

@@ -873,6 +873,9 @@ body.editing-copy :is(#selectionStatus, .auto-filter-button, #cellTooltip) { dis
 .grid-cell:hover { background-image: linear-gradient(var(--cell-hover), var(--cell-hover)); }
 .grid-cell.formula-cell { color: var(--xl-color, var(--cell-formula-ink)); }
 .grid-cell.selected { z-index: 3; outline: 2px solid var(--selection-color); outline-offset: -2px; background-image: linear-gradient(var(--selection-active-fill), var(--selection-active-fill)) !important; color: var(--xl-color, var(--ink)); }
+.grid-cell.null-cell { color: var(--faint); font-style: italic; }
+.grid-cell.null-cell:is(.selected, .range-cell) { color: var(--muted); font-style: italic; }
+.formula-text.is-null-value { color: var(--faint); font-style: italic; }
 .grid-cell.precedent { background-image: linear-gradient(var(--mark-soft), var(--mark-soft)) !important; outline: 1px solid var(--mark); outline-offset: -1px; }
 .grid-cell.precedent.selected { outline: 2px solid var(--selection-color); }
 .grid-cell.auto-filter-header { padding-right: 25px; }

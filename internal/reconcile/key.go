@@ -125,10 +125,217 @@ func normalize(v Value, pair Pair, rules int) (string, string, *big.Rat, string)
 	return kind, text, nil, ""
 }
 
+func appendKeyPart(out *strings.Builder, kind, text string) bool {
+	if len(kind)+len(text)+out.Len()+20 > MaxKeyBytes {
+		return false
+	}
+	out.WriteString(kind)
+	out.WriteByte(0)
+	var raw [10]byte
+	n := binary.PutUvarint(raw[:], uint64(len(text)))
+	out.Write(raw[:n])
+	out.WriteString(text)
+	return true
+}
+
+// JoinKeyPart is directly comparable for single-column joins. Composite keys
+// use the same length-delimited encoding as reconciliation.
+type JoinKeyPart struct {
+	Kind  string
+	Text  string
+	numLo uint64
+	numHi uint64
+	scale uint8
+	fixed bool
+}
+
+func (p JoinKeyPart) Fixed128() (lo, hi uint64, scale uint8, ok bool) {
+	return p.numLo, p.numHi, p.scale, p.fixed
+}
+
+var fastPow10 = [19]uint64{
+	1,
+	10,
+	100,
+	1000,
+	10000,
+	100000,
+	1000000,
+	10000000,
+	100000000,
+	1000000000,
+	10000000000,
+	100000000000,
+	1000000000000,
+	10000000000000,
+	100000000000000,
+	1000000000000000,
+	10000000000000000,
+	100000000000000000,
+	1000000000000000000,
+}
+
+// parseFastCanonicalFixed parses plain ASCII signed/unsigned integers and
+// decimals up to 18 digits directly into canonical signed fixed128 (minimal
+// scale with no trailing fractional zeroes, zero always having scale 0). Any
+// scientific notation, whitespace, fraction, or >18-digit input returns false
+// so callers fall back to analysis.ParseExactNum + CanonicalFixed.
+func parseFastCanonicalFixed(s string) (lo, hi uint64, scale uint8, ok bool) {
+	n := len(s)
+	if n == 0 || n > 20 {
+		return 0, 0, 0, false
+	}
+	i := 0
+	neg := false
+	switch s[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= n {
+		return 0, 0, 0, false
+	}
+	var val uint64
+	var sc int
+	digits := 0
+	dot := false
+	zeroRun := 0
+	for ; i < n; i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if digits > 18 {
+				return 0, 0, 0, false
+			}
+			d := uint64(c - '0')
+			if !dot {
+				val = val*10 + d
+			} else if d == 0 {
+				zeroRun++
+			} else {
+				val = val*fastPow10[zeroRun+1] + d
+				sc += zeroRun + 1
+				zeroRun = 0
+			}
+			continue
+		}
+		if c == '.' && !dot {
+			dot = true
+			continue
+		}
+		return 0, 0, 0, false
+	}
+	if digits == 0 {
+		return 0, 0, 0, false
+	}
+	if val == 0 {
+		return 0, 0, 0, true
+	}
+	if neg {
+		return uint64(-int64(val)), ^uint64(0), uint8(sc), true
+	}
+	return val, 0, uint8(sc), true
+}
+
+func NativeJoinKey(c workbook.CellData) (JoinKeyPart, error) {
+	return NativeJoinKeyRaw(c.Type, c.Raw, c.SourceType)
+}
+
+func NativeJoinKeyRaw(typ, raw, sourceType string) (JoinKeyPart, error) {
+	if sourceType == "binary" {
+		if len("binary")+len(raw)+20 > MaxKeyBytes {
+			return JoinKeyPart{}, errors.New("join key exceeds 1 MiB")
+		}
+		return JoinKeyPart{Kind: "binary", Text: raw}, nil
+	}
+	switch typ {
+	case "s", "str", "inlineStr":
+		if len("text")+len(raw)+20 > MaxKeyBytes {
+			return JoinKeyPart{}, errors.New("join key exceeds 1 MiB")
+		}
+		return JoinKeyPart{Kind: "text", Text: raw}, nil
+	case "", "n":
+		if raw == "" {
+			return JoinKeyPart{Kind: "blank"}, nil
+		}
+		if lo, hi, scale, ok := parseFastCanonicalFixed(raw); ok {
+			return JoinKeyPart{Kind: "number", numLo: lo, numHi: hi, scale: scale, fixed: true}, nil
+		}
+		n, ok := analysis.ParseExactNum(raw, false)
+		if !ok {
+			return JoinKeyPart{}, errors.New("无法按精确数值核对")
+		}
+		if lo, hi, scale, ok := n.CanonicalFixed(); ok {
+			return JoinKeyPart{Kind: "number", numLo: lo, numHi: hi, scale: scale, fixed: true}, nil
+		}
+		text := n.Rat().RatString()
+		if len("number")+len(text)+20 > MaxKeyBytes {
+			return JoinKeyPart{}, errors.New("join key exceeds 1 MiB")
+		}
+		return JoinKeyPart{Kind: "number", Text: text}, nil
+	case "b":
+		switch {
+		case raw == "1" || strings.EqualFold(raw, "true"):
+			return JoinKeyPart{Kind: "boolean", Text: "1"}, nil
+		case raw == "0" || strings.EqualFold(raw, "false"):
+			return JoinKeyPart{Kind: "boolean", Text: "0"}, nil
+		default:
+			return JoinKeyPart{}, errors.New("布尔源值无效")
+		}
+	case "d":
+		if len("date")+len(raw)+20 > MaxKeyBytes {
+			return JoinKeyPart{}, errors.New("join key exceeds 1 MiB")
+		}
+		return JoinKeyPart{Kind: "date", Text: raw}, nil
+	default:
+		return JoinKeyPart{}, errors.New("源单元格为错误值或未支持的类型")
+	}
+}
+
+func (p JoinKeyPart) AppendBytes(dst []byte) ([]byte, bool) {
+	if p.fixed {
+		if len(dst)+20 > MaxKeyBytes {
+			return dst, false
+		}
+		dst = append(dst, '#', 0, 17)
+		dst = binary.LittleEndian.AppendUint64(dst, p.numLo)
+		dst = binary.LittleEndian.AppendUint64(dst, p.numHi)
+		dst = append(dst, p.scale)
+		return dst, true
+	}
+	if len(p.Kind)+len(p.Text)+len(dst)+20 > MaxKeyBytes {
+		return dst, false
+	}
+	dst = append(dst, p.Kind...)
+	dst = append(dst, 0)
+	dst = binary.AppendUvarint(dst, uint64(len(p.Text)))
+	dst = append(dst, p.Text...)
+	return dst, true
+}
+
+func (p JoinKeyPart) AppendTo(out *strings.Builder) bool {
+	if p.fixed {
+		if out.Len()+20 > MaxKeyBytes {
+			return false
+		}
+		var raw [20]byte
+		raw[0] = '#'
+		raw[1] = 0
+		raw[2] = 17
+		binary.LittleEndian.PutUint64(raw[3:11], p.numLo)
+		binary.LittleEndian.PutUint64(raw[11:19], p.numHi)
+		raw[19] = p.scale
+		out.Write(raw[:])
+		return true
+	}
+	return appendKeyPart(out, p.Kind, p.Text)
+}
+
 func recordKey(record Record, keys []Pair, right bool, rules int) (string, string) {
 	var out strings.Builder
 	out.WriteByte(1)
-	var raw [10]byte
 	for _, pair := range keys {
 		col := pair.Left
 		if right {
@@ -146,14 +353,9 @@ func recordKey(record Record, keys []Pair, right bool, rules int) (string, strin
 		if reason != "" {
 			return "", reason
 		}
-		if len(kind)+len(text)+out.Len()+20 > MaxKeyBytes {
+		if !appendKeyPart(&out, kind, text) {
 			return "", "主键超过1MiB核对限制"
 		}
-		out.WriteString(kind)
-		out.WriteByte(0)
-		n := binary.PutUvarint(raw[:], uint64(len(text)))
-		out.Write(raw[:n])
-		out.WriteString(text)
 	}
 	return out.String(), ""
 }

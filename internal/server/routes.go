@@ -28,6 +28,7 @@ func (a *App) registerWorkbookRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/open", a.handleOpen)
 	mux.HandleFunc("/api/database/options", a.handleDatabaseOptions)
 	mux.HandleFunc("/api/database/query", a.handleDatabaseQuery)
+	mux.HandleFunc("/api/sheet/sql/schema", a.handleSheetSQLSchema)
 	mux.HandleFunc("/api/sheet/sql/views", a.handleSQLViews)
 	mux.HandleFunc("/api/sheet/sql", a.handleSheetSQL)
 	mux.HandleFunc("/api/database/connect", a.handleDatabaseConnect)

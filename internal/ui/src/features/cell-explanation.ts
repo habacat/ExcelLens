@@ -138,7 +138,7 @@ function isValidCellObject(
   ) {
     return false;
   }
-  for (const key of ['formula', 'type'] as const) {
+  for (const key of ['formula', 'type', 'sourceType'] as const) {
     if (value[key] !== undefined && typeof value[key] !== 'string') return false;
   }
   for (const key of ['cacheMissing', 'sharedFormula', 'presentationOnly'] as const) {

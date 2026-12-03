@@ -105,30 +105,30 @@ def render(receipt, official=None):
         performance("F2", "50 万行 XLSX，查找末行标记", "excellens", ["searchTailMs"], "", compare=True),
         performance("H1", "10 万行 XLSX，修改并保存副本", "excellens", ["editAndSaveMs"], "", compare=True),
     ]
-    parts = ["## 性能对比矩阵",
-             "表中用**粗体**标出 ExcelLens 同时优于 Excel 和 WPS 的可比结果。斜线两侧的数值分别比较。",
-             table(["常用操作（ms）", *headers[1:]], common),
-             f"打开 100 万行 XLSX，从启动服务到首张表建好索引并读回前 50 行，ExcelLens 用了 {fmt(current['C3']['excellens_cold']['processToFullReadyMs'])} ms。空载启动时，服务与浏览器的工作集合计 {fmt(app['combinedWSetMB'])} MiB，其中浏览器占 {fmt(app['browserSumWSetMB'])} MiB。浏览器的共享页可能重复计入。",
-             f"测试于 {day} 在同一台机器上完成（{'，'.join(hardware)}），对照软件为 64 位 Microsoft Excel 和 32 位 WPS 表格。展开下列各表可查看全部 25 个场景。常规场景测 3 轮，重负载通常测 1–2 轮。百万行 CSV 查询每轮依次运行三款程序，共测 3 轮。多轮取中位数。时间以 ms 计，内存以 MiB 计。{fixture_count} 份输入的 SHA-256 在测试前后均一致。[逐项数据](validation/{version}/workflow-verification.json) · [测量方法](docs/development/office-wps-performance-matrix.md)"]
-    rows = [performance("A1","A1 后台服务启动","excellens_service",["launchMs"]),
-            performance("A1","A1 含浏览器的整套应用启动","excellens_fullstack_browser",["launchAndSessionReadyMs"],"",["launchMs"])]
+    parts = ["## 性能基准与对比矩阵",
+             "下表展示同机实测结果，**粗体**标出 ExcelLens 同时优于 Microsoft Excel 与 WPS 表格的可比项目，斜线两侧数值分别比较。",
+             table(["典型场景（耗时，ms）", *headers[1:]], common),
+             f"打开 100 万行 XLSX 文件时，ExcelLens 从进程启动至完成首张工作表索引并读回前 50 行共用时 {fmt(current['C3']['excellens_cold']['processToFullReadyMs'])} ms。空载启动时，后台服务与浏览器内存占用（工作集）合计 {fmt(app['combinedWSetMB'])} MiB，其中浏览器占 {fmt(app['browserSumWSetMB'])} MiB（含多进程共享内存页）。",
+             f"基准测试于 {day} 在同一台测试机上完成（{'，'.join(hardware)}），对照版本为 64 位 Microsoft Excel 与 32 位 WPS 表格。展开下方折叠表可查阅全部 25 项场景明细。常规场景测试 3 轮，重负载场景测试 1–2 轮，百万行 CSV 场景每轮依次交替运行三款软件共 3 轮，多轮结果取中位数。耗时单位为 ms，内存单位为 MiB。全部 {fixture_count} 份输入文件的 SHA-256 摘要在测试前后保持一致。[逐项验证数据](validation/{version}/workflow-verification.json) · [测试方法说明](docs/development/office-wps-performance-matrix.md)"]
+    rows = [performance("A1","后台服务冷启动","excellens_service",["launchMs"]),
+            performance("A1","含浏览器的完整应用启动","excellens_fullstack_browser",["launchAndSessionReadyMs"],"",["launchMs"])]
     memory = []
-    for key,label,group,native in (("A1","空载","excellens_fullstack_browser",""),
+    for key,label,group,native in (("A1","空载启动","excellens_fullstack_browser",""),
                                    ("E1","100 万行 CSV","excellens_browser","_visible"),
                                    ("E2","50 万行 XLSX","excellens_browser","_visible")):
         if key != "A1":
-            rows.append(performance(key,key+" "+label+"，首格 / 整屏",group,["firstCellPaintMs","visibleCoverageMs"],native,["openMs"]))
+            rows.append(performance(key,label+"（首次渲染 / 整屏绘制）",group,["firstCellPaintMs","visibleCoverageMs"],native,["openMs"]))
         g = current[key][group]
-        memory.append([key+" "+label, values(g,"servicePeakWSetMB"),values(g,"browserSumWSetMB"),values(g,"combinedWSetMB"),
+        memory.append([label, values(g,"servicePeakWSetMB"),values(g,"browserSumWSetMB"),values(g,"combinedWSetMB"),
                        values(current[key]["office"+native],"peakMainWSetMB"),values(current[key]["wps"+native],"peakMainWSetMB","peakTreeWSetMB")])
-    parts.append(detail("启动、首屏和浏览器内存（A1、E1、E2）",table(headers,rows),
-                        "ExcelLens 的首屏计时包含服务和浏览器冷启动。Excel 与 WPS 从已启动的可见窗口打开文件，计时至打开调用返回。",
-                        table(["场景","ExcelLens 服务","浏览器","服务与浏览器合计","Excel 主进程","WPS 主进程 / 进程树"],memory),
-                        "每轮把服务峰值与浏览器工作集采样值相加，再取中位数。各栏分别取中位数。"))
+    parts.append(detail("启动耗时、首屏渲染与浏览器内存占用",table(headers,rows),
+                        "ExcelLens 的首屏耗时包含本地服务与浏览器冷启动；Microsoft Excel 与 WPS 表格从已打开的主窗口载入文件，计时至打开调用返回。",
+                        table(["测试场景","ExcelLens 服务","浏览器","服务与浏览器合计","Excel 主进程","WPS 主进程 / 进程树"],memory),
+                        "每轮将服务峰值与浏览器工作集采样相加后取中位数，各列分别统计中位数。"))
     rows,extra,memory=[],[],[]
     for key,label in OPEN_CASES.items():
         covered.add(key)
-        name = key.split("_")[0]+" "+label
+        name = label
         item=current[key]
         def pair(data, engine, metric):
             return values(data[engine+"_cold"],metric)+" / "+values(data[engine+"_warm"],metric)
@@ -144,55 +144,64 @@ def render(receipt, official=None):
                       count,values(item["office_cold"],"loadedRows"),values(item["wps_cold"],"loadedRows")])
         memory.append([name,values(item["excellens_cold"],"peakWSetMB"),values(item["office_cold"],"peakMainWSetMB"),
                        values(item["wps_cold"],"peakMainWSetMB","peakTreeWSetMB")])
-    parts.append(detail("打开文件、重开和工作集（B1–B5、C1–C4、D1–D2、I1–I4）",
-                        "每格依次列出首次打开和重开的耗时。ExcelLens 计时至首张表完成索引并读回数据窗口，Excel 和 WPS 计时至整簿打开调用返回。打开耗时的粗体比较仅限单表且三款软件读取行数相同的文件。",
-                        table(["文件","MiB",*headers[1:]],rows),
-                        "下表列出首次打开时各自记录的行数。ExcelLens 按源坐标建立索引，原生应用报告所用区域，两者在实表上可能不同。B4、B5 的 Excel 和 WPS 都到达单表行数上限。",
-                        table(["文件","首读 / 建索引 / 从启动至可读","ExcelLens 行数","Excel 行数","WPS 行数"],extra),
-                        table(["文件","ExcelLens 服务","Excel 主进程","WPS 主进程 / 进程树"],memory)))
+    parts.append(detail("文件冷/热打开耗时、行数与内存占用",
+                        "每格依次列出首次打开（冷启动）与再次打开（索引复用）的耗时。ExcelLens 计时至首张工作表索引就绪并读回数据窗口，Microsoft Excel 与 WPS 表格计时至整簿打开调用返回。打开耗时的粗体仅用于单表且三款软件读取行数一致的场景。",
+                        table(["测试文件","大小（MiB）",*headers[1:]],rows),
+                        "下表列出首次打开时各软件载入的行数。ExcelLens 按源坐标索引全部记录，传统桌面软件按已用区域统计；200 万行与 500 万行 CSV 已超过 Microsoft Excel 与 WPS 表格的单表行数上限。",
+                        table(["测试文件","首次读取 / 建索引 / 启动至就绪（ms）","ExcelLens 行数","Excel 行数","WPS 行数"],extra),
+                        table(["测试文件","ExcelLens 峰值内存","Excel 主进程内存","WPS 主进程 / 进程树内存"],memory)))
     query_rows=[]
     for key,label in (("F1","10 万行 XLSX"),("F2","50 万行 XLSX"),("F3","100 万行 CSV")):
         for idx,(operation,metrics) in enumerate([
-            ("末行搜索",["searchTailMs"]),("全表搜索",["searchAllMs"]),("随机跳转，中位数 / P95",["randomJumpMedianMs","randomJumpP95Ms"]),
-            ("五指标透视",["pivotMs"]),("筛选和双列排序",["filterSortMs"])]):
-            if operation=="全表搜索" and key!="F1":continue
-            query_rows.append(performance(key,(key+" "+label+" · " if idx==0 else "")+operation,"excellens",metrics,"",compare=True))
-        query_rows.append([key+" 工作集",values(current[key]["excellens"],"peakWSetMB"),
+            ("末行精准搜索",["searchTailMs"]),("全表扫描搜索",["searchAllMs"]),("随机视口跳转（中位数 / P95）",["randomJumpMedianMs","randomJumpP95Ms"]),
+            ("五指标精确透视",["pivotMs"]),("筛选与双列排序",["filterSortMs"])]):
+            if operation=="全表扫描搜索" and key!="F1":continue
+            query_rows.append(performance(key,(label+" · " if idx==0 else "")+operation,"excellens",metrics,"",compare=True))
+        query_rows.append([label+" · 峰值内存（MiB）",values(current[key]["excellens"],"peakWSetMB"),
                            values(current[key]["office"],"peakMainWSetMB"),values(current[key]["wps"],"peakMainWSetMB","peakTreeWSetMB")])
-    parts.append(detail("搜索、跳转、透视和排序（F1–F3）",
-                        "三组查询都在已打开的工作簿中执行。随机跳转读取 16 个窗口，每个 25 行 × 3 列。透视计算金额的和、均值、计数、最小值和最大值。排序按金额降序、编号升序。P95 为第 95 百分位。",table(headers,query_rows)))
+    parts.append(detail("搜索、随机跳转、透视汇总与排序",
+                        "三组交互查询均在已打开的工作簿上执行。随机跳转连续读取 16 个视口窗口（每次 25 行 × 3 列）；透视汇总计算金额的和、均值、计数、最小值与最大值；排序按金额降序、编号升序。P95 表示第 95 百分位耗时。",table(headers,query_rows)))
     rows=[]
     quality=(
-        ("G1","10 万行精确求和","excellens","",[("打开并求和","elapsedMs","elapsedMs")]),
-        ("G2","20 万条公式","excellens_cached_plus_analysis","_full_recalc",[("打开","fullReadyMs","openMs"),("汇总 / 整簿重算","analysisSummaryMs","recalcMs"),("合计","totalMs","totalMs")]),
-        ("G3","20 万行条件格式","excellens","",[("打开","openAndIndexMs","openMs"),("统计及着色","condStatsAndEvalMs","displayFormatEvalMs"),("合计","totalMs","totalMs")]),
-        ("H1","10 万行双表 XLSX","excellens","",[("打开","openMs","openMs"),("编辑及磁盘保存","editAndSaveMs","editAndSaveMs"),("含打开至磁盘保存","totalMs","totalMs"),
+        ("G1","10 万行高精度求和","excellens","",[("打开并精确求和","elapsedMs","elapsedMs")]),
+        ("G2","20 万条公式汇总","excellens_cached_plus_analysis","_full_recalc",[("打开工作簿","fullReadyMs","openMs"),("汇总 / 整簿重算","analysisSummaryMs","recalcMs"),("合计耗时","totalMs","totalMs")]),
+        ("G3","20 万行条件格式","excellens","",[("打开并索引","openAndIndexMs","openMs"),("条件统计与着色","condStatsAndEvalMs","displayFormatEvalMs"),("合计耗时","totalMs","totalMs")]),
+        ("H1","10 万行双表 XLSX 编辑保存","excellens","",[("打开工作簿","openMs","openMs"),("编辑并保存副本","editAndSaveMs","editAndSaveMs"),("打开至保存合计","totalMs","totalMs"),
          ("HTTP 下载并写盘","httpDownloadMs",None),("其中 HTTP 接收","httpReceiveMs",None),("其中客户端写盘","clientWriteMs",None)]))
     for key,label,group,ng,metrics in quality:
         for i,(operation,metric,nm) in enumerate(metrics):
             comparable = key == "H1" and metric in ("editAndSaveMs", "totalMs")
-            rows.append(performance(key,(key+" "+label+" · " if i==0 else "")+operation,group,[metric],
+            rows.append(performance(key,(label+" · " if i==0 else "")+operation,group,[metric],
                                     ng if nm else None,[nm] if nm else None, compare=comparable))
-        rows.append([key+" 工作集",values(current[key][group],"peakWSetMB"),
+        rows.append([label+" · 峰值内存（MiB）",values(current[key][group],"peakWSetMB"),
                      values(current[key]["office"+ng],"peakMainWSetMB"),values(current[key]["wps"+ng],"peakMainWSetMB","peakTreeWSetMB")])
     g=current["G1"]
     engines = ("excellens", "office", "wps")
     sums = [f"`{g[engine]['sumText']}`" for engine in engines]
     if g["excellens"].get("exactMatch") is True and all(g[e].get("exactMatch") is False for e in engines[1:]):
         sums[0] = f"**{sums[0]}**"
-    parts.append(detail("金额精度、公式、条件格式和副本保存（G1–G3、H1）",table(headers,rows),
-                        "G1 的 CSV 含 10 万笔金额，每笔为 `9007199254740993.125`。按源值相加，合计应为 `900719925474099312500`。",
-                        table(["核对项", *headers[1:]], [
-                            ["首个编号", *(f"`{g[e]['idA2Text']}`" for e in engines)],
-                            ["金额合计", *sums]]),
-                        "G2 中 ExcelLens 按已保存的公式值重新汇总，Excel 和 WPS 重算整簿。H1 核对了另存副本和依赖公式。各时间项分别取中位数。"))
+    parts.append(detail("金融精度、公式汇总、条件格式与副本保存",table(headers,rows),
+                        "高精度测试 CSV 包含 10 万笔金额，每笔为 `9007199254740993.125`，理论精确合计应为 `900719925474099312500`。",
+                        table(["核对项目", *headers[1:]], [
+                            ["首个前导零编号", *(f"`{g[e]['idA2Text']}`" for e in engines)],
+                            ["精确金额合计", *sums]]),
+                        "20 万条公式场景中，ExcelLens 按已保存的公式缓存值重新汇总，Microsoft Excel 与 WPS 表格执行整簿重算；副本保存场景同时验证了另存工作簿与依赖公式完整性。各时间项分别取中位数。"))
     if "indexedQueries" in receipt.get("sql", {}):
         queries = receipt["sql"]["indexedQueries"]
         rows = [[label, fmt(queries[key]["rows"]), queries[key]["rounds"], fmt(queries[key]["medianMs"])]
-                for key, label in (("count", "统计数据行数"), ("deepPage", "读取最后五行"))]
-        parts.append(detail("工作表 SQL 查询", "文件已打开并建好索引，计时包括本机 HTTP 请求与响应。",
-                            table(["操作", "CSV 数据行数", "测量轮数", f"ExcelLens {version} 中位数（ms）"], rows)))
+                for key, label in (("count", "统计全表行数"), ("deepPage", "读取末尾五行"))]
+        parts.append(detail("工作表 SQL 索引查询", "在已建好索引的工作簿上执行，计时包含本机 HTTP 往返。",
+                            table(["查询操作", "CSV 数据行数", "测量轮数", f"ExcelLens {version} 中位数（ms）"], rows)))
     assert covered==set(current)
+    resources = receipt.get("browserResources")
+    if resources:
+        readings = [("大表滚动后", "scrolled"), ("切至后台 11 秒", "background"),
+                    ("浏览 18 张仪表板卡片后", "dashboard"), ("调整窗口后", "resized"),
+                    ("关闭工作区后", "closed")]
+        rows = [[label, fmt(resources[key]["tileBytes"] / 1024), fmt(resources[key]["canvasPixels"]),
+                 fmt(resources[key]["queries"])] for label, key in readings]
+        parts.append(detail("后台标签页与仪表板资源回收", "在 15 万行 CSV 中滚动后打开 18 张卡片仪表板。画布像素按实际分配宽高统计，分析查询次数为累计值。",
+                            table(["操作阶段", "视口瓦片缓存（KiB）", "仪表板画布像素", "累计分析查询次数"], rows)))
     if official:
         rows=[[x["format"].upper(),fmt(x["rows"]),fmt(round(x["firstVisibleMs"],1)),fmt(round(x["indexRequestToReadyMs"],1)),
                fmt(round(x["visibleCoverageMs"],1)),fmt(round(x["peakServiceRSSBytes"]/2**20,1))] for x in official["readings"]]
@@ -200,12 +209,12 @@ def render(receipt, official=None):
         tabs = [[sample["pages"], fmt(sample["serviceRSSBytes"] / 2**20),
                  fmt(sample["browser"]["sumWorkingSetBytes"] / 2**20)] for sample in official["tabs"]]
         first, last = life["baseline"], life["samples"][-1]
-        parts.append(detail("正式发行版的浏览器上传与持续滚动",
-                            "这一组从浏览器选取并上传文件，计时起点与上面的路径打开不同。",
-                            table(["格式","行数","首个可见格","索引请求至就绪","整屏覆盖","服务峰值 MiB"],rows),
-                            f"连续滚动 60 秒，平均 {scroll['fps']:.1f} 帧/秒，P95 帧间隔 {scroll['p95FrameMs']:.1f} ms，空帧 {scroll['emptyFrames']} 个。500 万行搜索得到 {search['hits']:,} 条命中。两份百万行台账完成对账用时 {official['reconcile']['elapsedMs']/1000:.2f} 秒。",
-                            table(["同时打开的标签页","服务工作集（MiB）","浏览器进程工作集合计（MiB）"], tabs),
-                            f"另一组测试连续开关工作簿 {life['rounds']} 轮，每次关闭标签页后释放会话。服务工作集从 {fmt(first['rssBytes'] / 2**20)} MiB 变为 {fmt(last['rssBytes'] / 2**20)} MiB，句柄数从 {first['handles']} 变为 {last['handles']}。[正式性能附件](https://github.com/habacat/ExcelLens/releases/download/v{version}/ExcelLens_{version}_Performance.json)"))
+        parts.append(detail("浏览器文件上传、持续滚动与多标签稳定性",
+                            "本组通过浏览器文件选择上传测试，计时起点与本地路径直开不同。",
+                            table(["文件格式","行数","首屏可见（ms）","索引就绪（ms）","整屏绘制（ms）","服务峰值内存（MiB）"],rows),
+                            f"连续滚动 60 秒平均帧率 {scroll['fps']:.1f} FPS，P95 帧间隔 {scroll['p95FrameMs']:.1f} ms，空帧 {scroll['emptyFrames']} 个；500 万行全文搜索命中 {search['hits']:,} 条；两份百万行台账完成双表对账耗时 {official['reconcile']['elapsedMs']/1000:.2f} 秒。",
+                            table(["同时打开标签页数","本地服务内存（MiB）","浏览器进程合计内存（MiB）"], tabs),
+                            f"连续开关工作簿 {life['rounds']} 轮（每次关闭标签页并回收会话），服务工作集由 {fmt(first['rssBytes'] / 2**20)} MiB 变化至 {fmt(last['rssBytes'] / 2**20)} MiB，系统句柄数由 {first['handles']} 变化至 {last['handles']}。[完整性能附件](https://github.com/habacat/ExcelLens/releases/download/v{version}/ExcelLens_{version}_Performance.json)"))
     return "\n\n".join(parts)+"\n"
 
 

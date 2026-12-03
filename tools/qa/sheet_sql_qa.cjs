@@ -45,8 +45,22 @@ async function main() {
         );
       return rows();
     };
+    const openSql = async () => {
+      await page.click('#commandOpenBtn');
+      await page.wait('commandDialog.open');
+      await page.run(() => {
+        const action = [...document.querySelectorAll('#commandList .command-entry')].find(
+          (n) => n.dataset.commandButton === 'sheetSqlBtn',
+        );
+        if (!action || action.disabled) throw Error('Unavailable command sheetSqlBtn');
+        action.click();
+      });
+      await page.wait('!sqlWorkbench.hidden');
+    };
     await page.wait('window.ExcelLensPerformance?.().hasVisibleCoverage && !sheetSqlBtn.disabled');
-    await page.click('#sheetSqlBtn');
+    // In classic layout SQL is folded into the Command Palette rather than occupying the top bar.
+    assert.equal(await page.evaluate('sheetSqlBtn.getBoundingClientRect().width'), 0);
+    await openSql();
     await page.wait('!sqlRun.disabled && sqlResults.querySelectorAll("tbody tr").length === 100');
     assert.deepEqual((await rows())[0], ['2', 'A', '001', '9007199254740993.125']);
     await page.click('#sqlNext');
@@ -61,28 +75,37 @@ async function main() {
         ['B', '102'],
       ],
     );
-    await page.evaluate(
-      "document.getElementById('sqlViewTools').open=true; sqlName.value='Totals'",
-    );
+    await page.click('[data-sql-side-tab="views"]');
+    await page.evaluate("sqlName.value='Totals'");
     await page.click('#sqlSave');
-    await page.wait('sqlViews.value==="Totals"');
-    // Reopen before the browser dispatches the previous dialog's queued close event.
-    await page.run(async () => {
-      const dialog = document.getElementById('sqlDialog');
-      const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+    await page.wait(
+      'Array.from(document.querySelectorAll("#sqlViewsList .sql-view-name")).some(x=>x.textContent.trim()==="Totals")',
+    );
+    // Close and immediately reopen to ensure stale close state cannot wipe the new session.
+    await page.run(() => {
       document.getElementById('sqlClose').click();
       document.getElementById('sheetSqlBtn').click();
-      await closed;
     });
+    await page.wait('!sqlWorkbench.hidden && !sqlRun.disabled');
     assert.equal(await page.evaluate('sqlInput.value'), 'SELECT * FROM sheet LIMIT 500');
     assert.equal(await page.evaluate('sqlName.value'), '');
-    await page.wait('Array.from(sqlViews.options).some(x=>x.value==="Totals")');
-    await page.evaluate("sqlViews.value='Totals';sqlViews.dispatchEvent(new Event('change'))");
+    await page.click('[data-sql-side-tab="views"]');
+    await page.wait(
+      'Array.from(document.querySelectorAll("#sqlViewsList .sql-view-name")).some(x=>x.textContent.trim()==="Totals")',
+    );
+    await page.run(() => {
+      const btn = [...document.querySelectorAll('#sqlViewsList .sql-view-load')].find(
+        (x) => x.querySelector('.sql-view-name')?.textContent.trim() === 'Totals',
+      );
+      if (!btn) throw Error('Saved view Totals missing');
+      btn.click();
+    });
     assert.match(await page.evaluate('sqlInput.value'), /SUM\(amount\)/);
     await page.click('#sqlClose');
+    await page.wait('sqlWorkbench.hidden');
     await page.click('#editCopyOpen');
     await page.wait('document.body.classList.contains("editing-copy") && !editGridSave.disabled');
-    await page.click('#sheetSqlBtn');
+    await openSql();
     await run("UPDATE sheet SET amount=42 WHERE id='002'", true);
     await page.click('#sqlApply');
     await page.wait("!sqlRun.disabled && sqlApply.hidden && sqlResults.getAttribute('aria-busy') === 'false'");

@@ -13,21 +13,24 @@ import (
 // User-owned work sheets and reports MUST NOT live in the disposable OOXML
 // index/cache directory. Clearing caches must never erase editable analyses.
 const (
-	MaxSheets         = 40
-	MaxReports        = 80
-	MaxSheetRows      = 10000
-	MaxSheetCols      = 80
-	MaxWorkspaceBytes = 40 << 20
-	MaxCellChars      = 4000
+	maxWorkspaceVersion = 9
+	MaxSheets           = 40
+	MaxReports          = 80
+	MaxSheetRows        = 10000
+	MaxSheetCols        = 80
+	MaxWorkspaceBytes   = 40 << 20
+	MaxCellChars        = 4000
 )
 
 type Sheet struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Columns  []string   `json:"columns"`
-	Rows     [][]string `json:"rows"`
-	Updated  string     `json:"updated"`
-	Revision int64      `json:"revision,omitempty"`
+	SQLResult bool       `json:"sqlResult,omitempty"`
+	Kinds     []string   `json:"kinds,omitempty"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Columns   []string   `json:"columns"`
+	Rows      [][]string `json:"rows"`
+	Updated   string     `json:"updated"`
+	Revision  int64      `json:"revision,omitempty"`
 }
 type Report struct {
 	ID      string `json:"id"`
@@ -86,7 +89,7 @@ func LoadWorkspace(path string) (Workspace, error) {
 	return w, nil
 }
 func SaveWorkspace(path string, w Workspace) error {
-	if w.Version < 1 || w.Version > 8 || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
+	if w.Version < 1 || w.Version > maxWorkspaceVersion || len(w.Sheets) > MaxSheets || len(w.Reports) > MaxReports || len(w.DashboardOrder) > MaxReports {
 		return errors.New("分析工作区内容无效")
 	}
 	knownReports := make(map[string]bool, len(w.Reports))
@@ -138,6 +141,12 @@ func SaveWorkspace(path string, w Workspace) error {
 		w.Version = max(w.Version, 7)
 	}
 	for _, s := range w.Sheets {
+		if err := s.validateKinds(); err != nil {
+			return err
+		}
+		if s.SQLResult {
+			w.Version = max(w.Version, 9)
+		}
 		if len(s.Columns) > MaxSheetCols || len(s.Rows) > MaxSheetRows {
 			return errors.New("编辑表格尺寸超过安全上限")
 		}

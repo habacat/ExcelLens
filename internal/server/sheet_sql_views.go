@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"excellens/internal/checkpoint"
+	"excellens/internal/editdoc"
 	"excellens/internal/savedconfig"
 	"excellens/internal/sheetsql"
 )
@@ -25,9 +26,11 @@ func (a *App) handleSQLViews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Book   string       `json:"book"`
-		Action string       `json:"action"`
-		View   sqlSavedView `json:"view"`
+		Book     string       `json:"book"`
+		Action   string       `json:"action"`
+		View     sqlSavedView `json:"view"`
+		Document *editdoc.Key `json:"document,omitempty"`
+		Revision uint64       `json:"revision,string,omitempty"`
 	}
 	if !decodeDatabaseRequest(w, r, &in) {
 		return
@@ -39,10 +42,36 @@ func (a *App) handleSQLViews(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, 409, checkpoint.ErrConflict)
 		return
 	}
+	if in.Revision != 0 && in.Document == nil {
+		writeFailure(w, 409, checkpoint.ErrConflict)
+		return
+	}
 	meta, ok := wb.FindSheet(in.View.Sheet)
 	if !ok {
 		writeFailure(w, 400, errors.New("unknown worksheet"))
 		return
+	}
+	lastRow := 0
+	idx := wb.GetCachedIndex(meta.Path)
+	if in.Action == "save" && idx != nil {
+		lastRow = idx.MaxRow
+		if in.Document != nil {
+			proj, err := a.loadSQLRevisionProjection(r.Context(), in.Book, *in.Document, in.Revision)
+			if err != nil {
+				if errors.Is(err, checkpoint.ErrConflict) {
+					writeFailure(w, 409, err)
+				} else {
+					writeFailure(w, 400, err)
+				}
+				return
+			}
+			s := &sqlSheet{wb: wb, idx: idx, sheet: meta.Name, lastRow: idx.MaxRow, lastCol: idx.MaxCol}
+			if err := applySQLProjection(s, proj); err != nil {
+				writeFailure(w, 400, err)
+				return
+			}
+			lastRow = s.lastRow
+		}
 	}
 	path := a.analysisPath(wb) + ".sql-views"
 	lock := persistentFileLock(path)
@@ -64,8 +93,7 @@ func (a *App) handleSQLViews(w http.ResponseWriter, r *http.Request) {
 		switch in.Action {
 		case "save":
 			q, err := sheetsql.Parse(in.View.SQL)
-			idx := wb.GetCachedIndex(meta.Path)
-			if err != nil || q.Command != "SELECT" || !q.RefersTo(meta.Name) || idx == nil || in.View.Header < 1 || in.View.Header > max(1, idx.MaxRow) {
+			if err != nil || q.Command != "SELECT" || idx == nil || in.View.Header < 1 || in.View.Header > max(1, lastRow) {
 				writeFailure(w, 400, errors.New("save a SELECT query with a valid header"))
 				return
 			}

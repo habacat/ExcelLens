@@ -110,6 +110,68 @@ func TestOnlineDatabaseRealReadOnlyWorkflow(t *testing.T) {
 			if resp := reconcilePost(t, app, "/api/database/query", liveRequest); resp.Code == 200 {
 				t.Fatal("live query accepted a write")
 			}
+			// The same selection drives JOIN and UNION in the live engine. Keep the
+			// original session empty while exercising explicit result publication.
+			t.Run("SQL results", func(t *testing.T) {
+				isolateTestStorage(t)
+				session, err := New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				request := map[string]any{"connection": cfg, "table": get("ledger"), "tables": []onlinedb.TableRef{get("ledger"), get("ledger_view")},
+					"sql": "SELECT l." + key + " AS id FROM ledger l LEFT JOIN ledger_view v ON l." + key + "=v." + key + " WHERE l." + key + "='00001' UNION ALL SELECT " + key + " FROM ledger WHERE " + key + "='00001' ORDER BY id"}
+				run := func() sheetSQLResult {
+					t.Helper()
+					return decodeResponse[sheetSQLResult](t, reconcilePost(t, session, "/api/database/query", request))
+				}
+				got := run()
+				if len(got.Rows) != 2 || *got.Rows[0].Values[0] != "00001" || *got.Rows[1].Values[0] != "00001" || session.currentWorkbook() != nil {
+					t.Fatal(got)
+				}
+				request["output"] = "plan"
+				joinedSQL := request["sql"]
+				// A SELECT-only MySQL account can inspect base-table plans; explaining
+				// a view can separately require SHOW VIEW.
+				if sample.engine == "mysql" {
+					request["sql"] = "SELECT * FROM ledger WHERE " + key + "='00001' ORDER BY " + key
+				}
+				planned := run()
+				request["sql"] = joinedSQL
+				if planned.Plan == nil || !planned.Plan.CanExplain || !strings.Contains(strings.ToLower(planned.Plan.Native), "ledger") || len(planned.Rows) != 0 {
+					t.Fatal("native execution plan", planned.Plan)
+				}
+				request["output"] = "xlsx"
+				w := reconcilePost(t, session, "/api/database/query", request)
+				if w.Code != 200 {
+					t.Fatal(w.Body.String())
+				}
+				if xml := exportCheckpointParts(t, w.Body.Bytes())["xl/worksheets/sheet1.xml"]; strings.Count(xml, "00001") != 2 || session.currentWorkbook() != nil {
+					t.Fatal(xml)
+				}
+				request["output"] = "analysis"
+				request["name"] = "Joined rows"
+				first := run()
+				book := session.currentWorkbook()
+				if book == nil || first.ResultBook != sourceBookID(book) || len(book.Sheets) != 1 {
+					t.Fatal(first)
+				}
+				opened := decodeResponse[sheetSQLResult](t, sqlHTTP(t, session, sheetSQLRequest{Book: first.ResultBook, Sheet: first.ResultSheet, SQL: "SELECT * FROM sheet"}))
+				if len(opened.Rows) != 2 || *opened.Rows[1].Values[0] != "00001" {
+					t.Fatal(opened)
+				}
+				request["book"] = first.ResultBook
+				request["sql"] = "SELECT * FROM ledger WHERE " + key + "='00001'"
+				saved := run()
+				ws, err := session.loadAnalysis(book)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sheet := ws.Sheet(saved.SourceID)
+				if sheet == nil || len(sheet.Rows) != 1 || sheet.Rows[0][1] != "9007199254740993.3100" || sheet.Kinds[0][2] != '0' || sheet.Kinds[0][3] != 't' || sheet.Kinds[0][5] != 'x' {
+					t.Fatal("saved live values", sheet)
+				}
+			})
 			job := submitDatabaseFixture(t, app, databaseImportRequest{cfg, []onlinedb.TableRef{get("ledger"), get("ledger_view")}})
 			if result := job.status(); result.Status != "done" || result.Rows != 2 || result.WorkbookKey == "" {
 				t.Fatal(result)

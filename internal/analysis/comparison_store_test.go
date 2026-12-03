@@ -21,7 +21,7 @@ func TestComparisonReportsPersistAsVersionFourAndRejectLegacyVersionClaims(t *te
 	if err != nil || loaded.Version != 4 || !reflect.DeepEqual(loaded.Reports[0].Query.Metrics, q.Metrics) || ValidateWorkspace(loaded) != nil {
 		t.Fatal(loaded, err)
 	}
-	for _, version := range []int{1, 2, 3, 9} {
+	for _, version := range []int{1, 2, 3, maxWorkspaceVersion + 1} {
 		bad := loaded
 		bad.Version = version
 		data, _ := json.Marshal(bad)

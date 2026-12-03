@@ -2,18 +2,15 @@ package server
 
 import (
 	"cmp"
-	"container/heap"
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 
 	"excellens/internal/analysis"
+	"excellens/internal/formats"
 	"excellens/internal/sheetsql"
-	"excellens/internal/workbook"
 )
 
 var errSQLPageDone = errors.New("SQL page complete")
@@ -21,17 +18,23 @@ var errSQLPageDone = errors.New("SQL page complete")
 type sqlSortValue struct {
 	text string
 	num  analysis.ExactNum
-	kind int
+	kind int // 0=NULL, 1=number, 2=boolean, 3=text/other
 }
 
-func sqlSortCell(c workbook.CellData, exists, textAmounts bool) sqlSortValue {
+func sqlSortCellPtr(c *sqlCell, exists, textAmounts bool) sqlSortValue {
 	if !exists {
 		return sqlSortValue{}
 	}
-	if x, ok := sourceCellExact(textAmounts, c); ok {
-		return sqlSortValue{num: x, kind: 1, text: c.Raw}
+	if c.typ == "b" {
+		if c.raw == "1" || strings.EqualFold(c.raw, "true") {
+			return sqlSortValue{text: "1", kind: 2}
+		}
+		return sqlSortValue{text: "0", kind: 2}
 	}
-	return sqlSortValue{text: c.Raw, kind: 2}
+	if x, ok := sqlCellExactPtr(textAmounts, c); ok {
+		return sqlSortValue{num: x, kind: 1, text: c.raw}
+	}
+	return sqlSortValue{text: c.raw, kind: 3}
 }
 func (a sqlSortValue) cmp(b sqlSortValue) int {
 	if a.kind != b.kind {
@@ -45,16 +48,21 @@ func (a sqlSortValue) cmp(b sqlSortValue) int {
 
 type sqlOrderedRow struct {
 	row   sqlResultRow
+	vals  []string
 	keys  []sqlSortValue
 	bytes int
 }
+
+// sqlHeap is a typed binary max-heap (ordered by compare descending so rows[0]
+// is the worst element in a Top-K window), avoiding container/heap interface
+// boxing and supporting single-pass in-place eviction.
 type sqlHeap struct {
 	rows  []sqlOrderedRow
 	order []sheetsql.Sort
 }
 
-func (h sqlHeap) compare(a, b sqlOrderedRow) int {
-	for i, k := range a.keys {
+func (h sqlHeap) compareKeys(keys []sqlSortValue, rowNum int, b sqlOrderedRow) int {
+	for i, k := range keys {
 		v := k.cmp(b.keys[i])
 		if v != 0 {
 			if h.order[i].Desc {
@@ -63,18 +71,42 @@ func (h sqlHeap) compare(a, b sqlOrderedRow) int {
 			return v
 		}
 	}
-	return cmp.Compare(a.row.Number, b.row.Number)
+	return cmp.Compare(rowNum, b.row.Number)
 }
-func (h sqlHeap) Len() int           { return len(h.rows) }
-func (h sqlHeap) Less(i, j int) bool { return h.compare(h.rows[i], h.rows[j]) > 0 }
-func (h sqlHeap) Swap(i, j int)      { h.rows[i], h.rows[j] = h.rows[j], h.rows[i] }
-func (h *sqlHeap) Push(x any)        { h.rows = append(h.rows, x.(sqlOrderedRow)) }
-func (h *sqlHeap) Pop() any {
-	i := len(h.rows) - 1
-	x := h.rows[i]
-	h.rows[i] = sqlOrderedRow{}
-	h.rows = h.rows[:i]
-	return x
+func (h sqlHeap) compare(a, b sqlOrderedRow) int {
+	return h.compareKeys(a.keys, a.row.Number, b)
+}
+func (h *sqlHeap) pushRow(row sqlOrderedRow) {
+	h.rows = append(h.rows, row)
+	h.siftUp(len(h.rows) - 1)
+}
+func (h *sqlHeap) siftUp(i int) {
+	for i > 0 {
+		parent := (i - 1) >> 1
+		if h.compare(h.rows[i], h.rows[parent]) <= 0 {
+			break
+		}
+		h.rows[i], h.rows[parent] = h.rows[parent], h.rows[i]
+		i = parent
+	}
+}
+func (h *sqlHeap) siftDown(i int) {
+	n := len(h.rows)
+	for {
+		left := (i << 1) + 1
+		if left >= n {
+			break
+		}
+		best := left
+		if right := left + 1; right < n && h.compare(h.rows[right], h.rows[left]) > 0 {
+			best = right
+		}
+		if h.compare(h.rows[best], h.rows[i]) <= 0 {
+			break
+		}
+		h.rows[i], h.rows[best] = h.rows[best], h.rows[i]
+		i = best
+	}
 }
 
 func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []int, tests []sqlTest, off, n int, out *sheetSQLResult) error {
@@ -83,7 +115,7 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 		name := o.Field
 		foundAlias := false
 		for _, f := range st.Fields {
-			if f.Alias != "" && o.Field.Matches(f.Alias) {
+			if o.Field.Position == 0 && o.Field.Qualifier == "" && f.Alias != "" && !f.ImplicitAlias && o.Field.Matches(f.Alias) {
 				if foundAlias {
 					return fmt.Errorf("ambiguous ORDER BY %s", o.Field.Text)
 				}
@@ -95,6 +127,9 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 		if e != nil {
 			return e
 		}
+		if st.Distinct && !slices.Contains(cols, c) {
+			return errors.New("ORDER BY expression must appear in SELECT DISTINCT list")
+		}
 		s.columns = append(s.columns, c)
 		keys = append(keys, c)
 	}
@@ -102,61 +137,270 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 	if n == 0 {
 		return nil
 	}
+	if st.Distinct {
+		s.operator("distinct")
+		s.hideCoordinates = true
+	}
+	if len(keys) > 0 {
+		s.operator("sort-top")
+	}
+	s.orderInsensitive = len(keys) > 0 || st.Distinct
+
+	topK := off + n
 	h := sqlHeap{order: st.Order}
+	var slabVals []string
+	var slabPtrs []*string
+	var slabKeys []sqlSortValue
+	slabUsed := 0
+	slabCap := 0
+	if len(keys) > 0 {
+		slabCap = min(topK, 256)
+		h.rows = make([]sqlOrderedRow, 0, slabCap)
+		if slabCap > 0 {
+			if len(cols) > 0 {
+				slabVals = make([]string, slabCap*len(cols))
+				slabPtrs = make([]*string, slabCap*len(cols))
+			}
+			slabKeys = make([]sqlSortValue, slabCap*len(keys))
+		}
+	} else if s.sink == nil {
+		preCap := min(n, s.rowLimit(), 256)
+		if cap(out.Rows) < preCap {
+			out.Rows = make([]sqlResultRow, 0, preCap)
+		}
+	}
 	skip := 0
-	if len(keys) == 0 && len(tests) == 0 && len(s.overlayRows) == 0 {
+	if s.idx != nil && len(keys) == 0 && len(tests) == 0 && len(s.overlayRows) == 0 && !st.Distinct {
 		skip, off = off, 0
 	}
-	size, matched := 0, 0
+
+	var seenOne map[sqlTypedKey]struct{}
+	var seenMulti map[string]struct{}
+	var distinctScratch []byte
+	var distinctBytes int64
+	if st.Distinct {
+		if len(cols) == 1 {
+			seenOne = make(map[sqlTypedKey]struct{})
+		} else {
+			seenMulti = make(map[string]struct{})
+		}
+	}
+
+	probeKeys := make([]sqlSortValue, len(keys))
+	order0Desc := len(st.Order) > 0 && st.Order[0].Desc
+	needKinds := s.limitRows > 0 || s.sink != nil
+	var kindsBuf []byte
+	if needKinds {
+		kindsBuf = make([]byte, len(cols))
+	}
+	isSQLite := s.wb.Format == "sqlite"
+	size, whereMatched, emittedMatched := 0, 0, 0
+
+	var cellScratch sqlCell
 	err := s.scan(ctx, tests, skip, func(r sqlInput) error {
-		matched++
+		whereMatched++
+		if st.Distinct {
+			if len(cols) == 1 {
+				col := cols[0]
+				var c *sqlCell
+				var ok bool
+				if r.buf != nil {
+					c, ok = r.buf.cellPtr(col)
+				}
+				if c == nil {
+					c, ok = r.cellPtrSlow(col, &cellScratch)
+				}
+				if c.cacheMissing {
+					return fmt.Errorf("missing formula value in DISTINCT at %s", s.cellLocation(col, r))
+				}
+				if isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+					return errors.New("SQLite retained an ambiguous NULL/BLOB marker in SELECT DISTINCT")
+				}
+				tk := makeSQLTypedKeyPtr(c, ok, s.textAmounts)
+				if _, dup := seenOne[tk]; dup {
+					return nil
+				}
+				distinctBytes += int64(len(tk.text)) + 80
+				if distinctBytes > formats.QuerySortMemoryBytes {
+					return errors.New("SQL DISTINCT exceeds memory limit; narrow the query")
+				}
+				seenOne[tk] = struct{}{}
+			} else {
+				distinctScratch = distinctScratch[:0]
+				for _, col := range cols {
+					var c *sqlCell
+					var ok bool
+					if r.buf != nil {
+						c, ok = r.buf.cellPtr(col)
+					}
+					if c == nil {
+						c, ok = r.cellPtrSlow(col, &cellScratch)
+					}
+					if c.cacheMissing {
+						return fmt.Errorf("missing formula value in DISTINCT at %s", s.cellLocation(col, r))
+					}
+					if isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+						return errors.New("SQLite retained an ambiguous NULL/BLOB marker in SELECT DISTINCT")
+					}
+					distinctScratch = appendSQLTypedKey(distinctScratch, makeSQLTypedKeyPtr(c, ok, s.textAmounts))
+				}
+				if _, dup := seenMulti[string(distinctScratch)]; dup {
+					return nil
+				}
+				distinctBytes += int64(len(distinctScratch)) + 64
+				if distinctBytes > formats.QuerySortMemoryBytes {
+					return errors.New("SQL DISTINCT exceeds memory limit; narrow the query")
+				}
+				seenMulti[string(distinctScratch)] = struct{}{}
+			}
+		}
+
+		emittedMatched++
 		if len(keys) == 0 {
-			if matched <= off {
+			if emittedMatched <= off {
 				return nil
 			}
-			if len(out.Rows) == sheetsql.PageSize {
+			if s.full(out) {
 				out.More = true
 				return errSQLPageDone
 			}
 		}
-		row := sqlOrderedRow{row: sqlResultRow{Number: r.row}, bytes: 64 + len(cols)*32}
-		for _, k := range keys {
-			c, ok := r.cell(k)
-			if c.CacheMissing {
-				return fmt.Errorf("missing formula value in ORDER BY at row %d", r.row)
+
+		keyBytes := 0
+		if len(keys) == 1 {
+			var c *sqlCell
+			var ok bool
+			if r.buf != nil {
+				c, ok = r.buf.cellPtr(keys[0])
 			}
-			row.keys = append(row.keys, sqlSortCell(c, ok, s.textAmounts))
-			row.bytes += len(c.Raw) + 64
+			if c == nil {
+				c, ok = r.cellPtrSlow(keys[0], &cellScratch)
+			}
+			if isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+				return errors.New("ambiguous SQLite NULL/BLOB in ORDER BY")
+			}
+			if c.cacheMissing {
+				return fmt.Errorf("missing formula value in ORDER BY at %s", s.cellLocation(keys[0], r))
+			}
+			kv := sqlSortCellPtr(c, ok, s.textAmounts)
+			if len(h.rows) == topK {
+				v := kv.cmp(h.rows[0].keys[0])
+				if order0Desc {
+					v = -v
+				}
+				if v > 0 || (v == 0 && r.row >= h.rows[0].row.Number) {
+					return nil
+				}
+			}
+			probeKeys[0] = kv
+			keyBytes = len(c.raw) + 64
+		} else if len(keys) > 1 {
+			for i, k := range keys {
+				var c *sqlCell
+				var ok bool
+				if r.buf != nil {
+					c, ok = r.buf.cellPtr(k)
+				}
+				if c == nil {
+					c, ok = r.cellPtrSlow(k, &cellScratch)
+				}
+				if isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+					return errors.New("ambiguous SQLite NULL/BLOB in ORDER BY")
+				}
+				if c.cacheMissing {
+					return fmt.Errorf("missing formula value in ORDER BY at %s", s.cellLocation(k, r))
+				}
+				probeKeys[i] = sqlSortCellPtr(c, ok, s.textAmounts)
+				keyBytes += len(c.raw) + 64
+			}
+			if len(h.rows) == topK && h.compareKeys(probeKeys, r.row, h.rows[0]) >= 0 {
+				return nil
+			}
 		}
-		if len(keys) > 0 && h.Len() == off+n && h.compare(row, h.rows[0]) >= 0 {
-			return nil
+
+		evicting := len(keys) > 0 && len(h.rows) == topK
+		var row sqlOrderedRow
+		if evicting {
+			evicted := &h.rows[0]
+			size -= evicted.bytes
+			row = sqlOrderedRow{
+				row:   sqlResultRow{Number: r.row, Values: evicted.row.Values, Uncached: evicted.row.Uncached[:0]},
+				vals:  evicted.vals,
+				keys:  evicted.keys,
+				bytes: 64 + len(cols)*32 + keyBytes,
+			}
+			clear(row.row.Values)
+			copy(row.keys, probeKeys)
+		} else if len(keys) > 0 && slabUsed < slabCap {
+			cBase := slabUsed * len(cols)
+			kBase := slabUsed * len(keys)
+			slabUsed++
+			row = sqlOrderedRow{
+				row:   sqlResultRow{Number: r.row, Values: slabPtrs[cBase : cBase+len(cols)]},
+				vals:  slabVals[cBase : cBase+len(cols)],
+				keys:  slabKeys[kBase : kBase+len(keys)],
+				bytes: 64 + len(cols)*32 + keyBytes,
+			}
+			copy(row.keys, probeKeys)
+		} else {
+			row = sqlOrderedRow{
+				row:   sqlResultRow{Number: r.row, Values: make([]*string, len(cols))},
+				vals:  make([]string, len(cols)),
+				bytes: 64 + len(cols)*32 + keyBytes,
+			}
+			if len(keys) > 0 {
+				row.keys = make([]sqlSortValue, len(keys))
+				copy(row.keys, probeKeys)
+			}
 		}
-		row.row.Values = make([]*string, len(cols))
+		vals := row.vals
+		ptrs := row.row.Values
 		for i, col := range cols {
-			c, ok := r.cell(col)
-			if c.CacheMissing {
+			var c *sqlCell
+			var ok bool
+			if r.buf != nil {
+				c, ok = r.buf.cellPtr(col)
+			}
+			if c == nil {
+				c, ok = r.cellPtrSlow(col, &cellScratch)
+			}
+			if s.limitRows > 0 && isSQLite && ambiguousSQLitePlaceholder(c.raw) {
+				return errors.New("SQLite retained an ambiguous NULL/BLOB marker in the result column")
+			}
+			if needKinds {
+				kindsBuf[i] = sqlCellKindPtr(c, ok, s.textAmounts)
+			}
+			if c.cacheMissing {
 				row.row.Uncached = append(row.row.Uncached, i)
 			}
 			if ok {
-				raw := c.Raw
-				row.row.Values[i] = &raw
-				row.bytes += len(c.Raw)
+				vals[i] = c.raw
+				ptrs[i] = &vals[i]
+				row.bytes += len(c.raw)
 			}
 		}
-		if len(keys) > 0 {
-			if h.Len() == off+n {
-				size -= heap.Pop(&h).(sqlOrderedRow).bytes
-			}
-			heap.Push(&h, row)
+		if needKinds {
+			row.row.kinds = string(kindsBuf)
+		}
+
+		if evicting {
+			h.rows[0] = row
+			h.siftDown(0)
+		} else if len(keys) > 0 {
+			h.pushRow(row)
 		} else {
-			out.Rows = append(out.Rows, row.row)
+			if err := s.emitResult(out, row.row); err != nil {
+				return err
+			}
 			out.Missing += len(row.row.Uncached)
 		}
-		size += row.bytes
-		if size > sqlResultBytes && len(keys) == 0 || size > 32<<20 {
+		if s.sink == nil || len(keys) > 0 {
+			size += row.bytes
+		}
+		if size > s.resultBytes() && len(keys) == 0 || size > max(32<<20, s.resultBytes()) {
 			return errors.New("SQL result exceeds memory limit; narrow the projection or filter")
 		}
-		if len(keys) == 0 && matched-off == n {
+		if len(keys) == 0 && emittedMatched-off == n {
 			return errSQLPageDone
 		}
 		return nil
@@ -164,241 +408,33 @@ func (s *sqlSheet) selectSQL(ctx context.Context, st sheetsql.Statement, cols []
 	if err != nil && !errors.Is(err, errSQLPageDone) {
 		return err
 	}
+	if s.plan != nil && s.sink == nil {
+		s.plan.Matched = whereMatched
+	}
 	if len(keys) > 0 {
 		slices.SortFunc(h.rows, h.compare)
+		start := min(off, len(h.rows))
+		if s.sink == nil {
+			capRows := min(s.rowLimit(), len(h.rows)-start)
+			if cap(out.Rows) < capRows {
+				out.Rows = make([]sqlResultRow, 0, capRows)
+			}
+		}
 		size = 0
-		for _, r := range h.rows[min(off, h.Len()):] {
-			if len(out.Rows) == sheetsql.PageSize {
+		for _, r := range h.rows[start:] {
+			if s.full(out) {
 				out.More = true
 				break
 			}
 			size += r.bytes
-			if size > sqlResultBytes {
-				return errors.New("SQL result page exceeds 4 MiB")
+			if size > s.resultBytes() {
+				return fmt.Errorf("SQL result exceeds %s", formatSQLByteLimit(s.resultBytes()))
 			}
-			out.Rows = append(out.Rows, r.row)
+			if err := s.emitResult(out, r.row); err != nil {
+				return err
+			}
 			out.Missing += len(r.row.Uncached)
 		}
-	}
-	return nil
-}
-
-func sqlGroupKey(c workbook.CellData) string {
-	switch c.Type {
-	case "n", "":
-		if x, ok := analysis.Decimal(c.Raw); ok {
-			return "n" + analysis.ExactDecimalString(x)
-		}
-		return "n" + c.Raw
-	case "b":
-		return "b" + c.Raw
-	case "d":
-		return "d" + c.Raw
-	case "e":
-		return "e" + c.Raw
-	}
-	return "t" + c.Raw
-}
-
-func (s *sqlSheet) aggregateSQL(ctx context.Context, st sheetsql.Statement, cols []int, tests []sqlTest, off, n int, out *sheetSQLResult) error {
-	if len(st.Fields) == 1 && st.Fields[0].Function == "COUNT" && st.Fields[0].Wildcard() && len(st.Groups) == 0 && len(st.Order) == 0 && len(tests) == 0 {
-		count := s.idx.RowCount() - s.idx.FindRowOffset(s.header+1)
-		for _, r := range s.overlayRows {
-			if r <= s.header {
-				continue
-			}
-			pos := s.idx.FindRowOffset(r)
-			if pos == s.idx.RowCount() || s.idx.RowAt(pos).Number != r {
-				count++
-			}
-		}
-		if off == 0 && n > 0 {
-			value := strconv.Itoa(count)
-			out.Rows = append(out.Rows, sqlResultRow{Values: []*string{&value}})
-		}
-		return nil
-	}
-	q := analysis.Query{Source: "wb:" + s.sheet, HeaderRow: s.header, Precision: 10}
-	var fields []analysis.Field
-	var groupCols []int
-	var valueCols []int
-	var valueIDs []string
-	metricFields := map[int]string{}
-	groups := map[int]int{}
-	metrics := make([]int, len(cols))
-	addField := func() string {
-		id := "C" + strconv.Itoa(len(fields)+1)
-		fields = append(fields, analysis.Field{ID: id, Name: id, Column: len(fields) + 1})
-		return id
-	}
-	for _, g := range st.Groups {
-		col, e := s.resolve(g)
-		if e != nil {
-			return e
-		}
-		if _, ok := groups[col]; ok {
-			return fmt.Errorf("duplicate GROUP BY field %s", g.Text)
-		}
-		groups[col] = len(groupCols)
-		groupCols = append(groupCols, col)
-		s.columns = append(s.columns, col)
-		q.Rows = append(q.Rows, addField())
-	}
-	for i, f := range st.Fields {
-		if f.Function == "" {
-			if _, ok := groups[cols[i]]; !ok {
-				return fmt.Errorf("add %s to GROUP BY", f.Text)
-			}
-			continue
-		}
-		id := ""
-		if cols[i] >= 0 {
-			id = metricFields[cols[i]]
-			if id == "" {
-				id = addField()
-				metricFields[cols[i]] = id
-				valueIDs = append(valueIDs, id)
-				valueCols = append(valueCols, cols[i])
-			}
-		}
-		op := strings.ToLower(f.Function)
-		if op == "avg" {
-			op = "average"
-		}
-		metrics[i] = len(q.Metrics)
-		q.Metrics = append(q.Metrics, analysis.Metric{Field: id, Aggregate: op})
-	}
-	if len(q.Metrics) == 0 {
-		q.Metrics = []analysis.Metric{{Aggregate: "count"}}
-	}
-	if len(fields) == 0 {
-		addField()
-	}
-	var orderIdx []int
-	for _, o := range st.Order {
-		idx := -1
-		for i, f := range st.Fields {
-			if o.Field.Matches(f.Label()) || (f.Function == "" && o.Field.Matches(f.Text)) {
-				if idx != -1 {
-					return fmt.Errorf("ambiguous ORDER BY %s", o.Field.Text)
-				}
-				idx = i
-			}
-		}
-		if idx < 0 {
-			return fmt.Errorf("ORDER BY requires a selected field or aggregate alias: %s", o.Field.Text)
-		}
-		orderIdx = append(orderIdx, idx)
-	}
-	if n == 0 {
-		return nil
-	}
-	s.scanColumns()
-	// Group keys are encoded separately from measure values so that an empty text
-	// and a missing cell cannot merge, and the same column can also be summed.
-	result, err := analysis.Run(ctx, q, fields, func(ctx context.Context, _ []string, visit func(analysis.Record) error) error {
-		values := make(map[string]analysis.Value, len(fields))
-		return s.scan(ctx, tests, 0, func(row sqlInput) error {
-			for i, col := range groupCols {
-				c, ok := row.cell(col)
-				if c.CacheMissing {
-					return fmt.Errorf("missing formula value in GROUP BY at row %d", row.row)
-				}
-				if s.wb.Format == "sqlite" && ambiguousSQLitePlaceholder(c.Raw) {
-					return errors.New("SQLite retained an ambiguous NULL/BLOB marker in the grouping column")
-				}
-				text := ""
-				if ok {
-					text = sqlGroupKey(c)
-
-				}
-				values[q.Rows[i]] = analysis.Value{Text: text}
-			}
-			for i, col := range valueCols {
-				c, ok := row.cell(col)
-				if s.wb.Format == "sqlite" && ambiguousSQLitePlaceholder(c.Raw) {
-					return errors.New("SQLite retained an ambiguous NULL/BLOB marker in the aggregate column")
-				}
-				if !ok {
-					values[valueIDs[i]] = analysis.Value{MissingCache: c.CacheMissing}
-					continue
-				}
-				v := makeAnalysisValue(s.textAmounts, false, c)
-				if v.Text == "" {
-					v.Text = " "
-				}
-				values[valueIDs[i]] = v
-			}
-			return visit(analysis.Record{Number: row.row, Values: values})
-		})
-	}, nil)
-	if err != nil {
-		return err
-	}
-	out.Missing = int(result.MissingFormulaCaches)
-
-	ordered := sqlHeap{order: st.Order}
-	add := func(keys []string, ms []analysis.Cell) {
-		r := sqlOrderedRow{row: sqlResultRow{Values: make([]*string, len(cols)), Number: len(ordered.rows) + 1}}
-		for i, f := range st.Fields {
-			if f.Function == "" {
-				text := keys[groups[cols[i]]]
-				if text != "" {
-					v := text[1:]
-					r.row.Values[i] = &v
-				}
-			} else {
-				v := ms[metrics[i]]
-				if v.Count > 0 || f.Function == "COUNT" {
-					text := v.Exact
-					r.row.Values[i] = &text
-				}
-			}
-		}
-		for _, i := range orderIdx {
-			k := sqlSortValue{}
-			if v := r.row.Values[i]; v != nil {
-				k = sqlSortValue{kind: 2, text: *v}
-				if st.Fields[i].Function != "" || strings.HasPrefix(keys[groups[cols[i]]], "n") {
-					if x, ok := new(big.Rat).SetString(*v); ok {
-						k.kind = 1
-						k.num = analysis.ExactNumFromRat(x)
-					}
-				}
-			}
-			r.keys = append(r.keys, k)
-		}
-		ordered.rows = append(ordered.rows, r)
-	}
-	if len(groupCols) == 0 {
-		add(nil, result.MetricGrand)
-	} else {
-		for _, r := range result.Rows {
-			add(r.Keys, r.MetricTotals)
-		}
-	}
-	if result.Truncated {
-		return errors.New("group limit reached; narrow the query")
-	}
-	if len(st.Order) > 0 {
-		slices.SortStableFunc(ordered.rows, ordered.compare)
-	}
-	budget := sqlResultBytes
-	for _, r := range ordered.rows[min(off, ordered.Len()):min(off+n, ordered.Len())] {
-		if len(out.Rows) == sheetsql.PageSize {
-			out.More = true
-			break
-		}
-		r.row.Number = 0
-		for _, v := range r.row.Values {
-			if v != nil {
-				budget -= len(*v) + 32
-			}
-		}
-		if budget < 0 {
-			return errors.New("SQL result page exceeds 4 MiB")
-		}
-		out.Rows = append(out.Rows, r.row)
 	}
 	return nil
 }

@@ -1981,7 +1981,7 @@ def main():
          args.heavy_rounds, 240),
         ("F3", "Query Suite: CSV 1M (SearchTail, Jump, Pivot 5-metric, Filter+Sort)", fmap["csv_1m"],
          {"search_tail": "AUDIT-TAIL-END", "random_jump": True, "pivot": True, "filter_sort": True},
-         args.heavy_rounds, 300),
+         args.rounds, 300),
     ]
     for sid, label, fpath, ops, rounds, timeout_s in query_specs:
         if not should_run(sid):

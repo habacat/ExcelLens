@@ -106,18 +106,3 @@
   .database-footer { padding-block: 8px; }
   .database-feedback:has(p:empty):has(progress[hidden]) { display: none; }
 }
-
-.sql-dialog { width: min(860px, 94vw); max-height: 91vh; }
-.sql-body { display: grid; gap: .65rem; min-width: 0; overflow: auto; }
-.sql-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.sql-body details summary { cursor: pointer; }
-.sql-body details[open] .sql-controls { margin-top: .5rem; }
-#sqlSource, #sqlStatus { overflow-wrap: anywhere; color: var(--muted); }
-#sqlHeader { width: 5.5em; }
-#sqlInput { box-sizing: border-box; width: 100%; min-height: 4em; resize: vertical; font: 1em/1.45 Consolas, monospace; }
-#sqlResults { min-height: 5rem; max-height: 42vh; overflow: auto; border: 1px solid var(--line); }
-#sqlResults table { border-collapse: separate; border-spacing: 0; min-width: 100%; }
-#sqlResults :is(th,td) { padding: .3em .65em; border-bottom: 1px solid var(--line-soft); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 48ch; text-align: start; }
-#sqlResults th { position: sticky; top: 0; background: var(--surface); }
-#sqlResults td button { color: var(--accent); font: inherit; }
-.sql-null { color: var(--muted); font-style: italic; }

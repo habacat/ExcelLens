@@ -8,13 +8,14 @@ import { makeDefaultViewportPipelineDeps } from '../test-helpers/grid-fixture.ts
 import {
   cellDisplayValue,
   CellPresenter,
+  cellSourceTypeLabel,
   selectionFill,
   type ColumnLayoutItem,
   type PresenterOptions,
 } from './cell-view.ts';
 import { FrozenPanes } from './freeze.ts';
 import { createInitialWorkbookState, type GridCellElement, type ViewportRequest } from './state.ts';
-import { ViewportPipeline } from './viewport-pipeline.ts';
+import { sameRenderedCell, ViewportPipeline } from './viewport-pipeline.ts';
 
 function setup() {
   const dom = installDom();
@@ -933,5 +934,77 @@ test('CellPresenter paints, detects, and clears visited hyperlink class on repai
     assert.equal(node.classList.contains('hyperlink-visited'), false);
   } finally {
     dom.restore();
+  }
+});
+
+test('cached database null cells render italic NULL distinct from literal [NULL] strings', () => {
+  const h = setup();
+  try {
+    const nullCell = makeCell({
+      col: 1,
+      ref: 'A2',
+      raw: '',
+      display: '[NULL]',
+      type: 's',
+      sourceType: 'null',
+    });
+    const literalNullText = makeCell({
+      col: 2,
+      ref: 'B2',
+      raw: '[NULL]',
+      display: '[NULL]',
+      type: 's',
+      sourceType: 'string',
+    });
+
+    const createdNull = h.presenter.create(nullCell, {}, 2, 1);
+    assert.equal(createdNull.textContent, 'NULL');
+    assert.equal(createdNull.classList.contains('null-cell'), true);
+    assert.equal(h.presenter.spillWidth(nullCell, {}, h.layouts, 0), 0);
+
+    const createdLiteral = h.presenter.create(literalNullText, {}, 2, 2);
+    assert.equal(createdLiteral.textContent, '[NULL]');
+    assert.equal(createdLiteral.classList.contains('null-cell'), false);
+
+    // Reusing the same DOM node clears null-cell cleanly.
+    h.presenter.paint(createdNull, literalNullText, {});
+    assert.equal(createdNull.textContent, '[NULL]');
+    assert.equal(createdNull.classList.contains('null-cell'), false);
+
+    // Template reuse keeps null-cell distinct from ordinary text cells.
+    const clonedNull = h.presenter.create(nullCell, {}, 3, 1);
+    assert.equal(clonedNull.textContent, 'NULL');
+    assert.equal(clonedNull.classList.contains('null-cell'), true);
+
+    // cellDisplayValue, cellSourceTypeLabel, needsPaint, and sameRenderedCell all respect sourceType.
+    assert.equal(cellDisplayValue(nullCell), 'NULL');
+    assert.equal(cellDisplayValue(nullCell, true), 'NULL');
+    assert.equal(cellDisplayValue(literalNullText), '[NULL]');
+    assert.equal(cellSourceTypeLabel(nullCell), 'NULL');
+    assert.equal(
+      cellSourceTypeLabel(makeCell({ raw: '', display: '[BINARY]', type: 's', sourceType: 'binary' })),
+      '二进制',
+    );
+    assert.equal(
+      cellSourceTypeLabel(makeCell({ raw: '12', display: '$12', type: 'n', sourceType: 'currency', currency: 'USD' })),
+      'ODS · 货币 USD',
+    );
+
+    assert.equal(h.presenter.needsPaint(clonedNull, nullCell, {}), false);
+    assert.equal(h.presenter.needsPaint(clonedNull, literalNullText, {}), true);
+    assert.equal(h.presenter.needsPaint(createdLiteral, nullCell, {}), true);
+
+    const sameTextDifferentSource = makeCell({
+      col: 1,
+      ref: 'A2',
+      raw: '',
+      display: '[NULL]',
+      type: 's',
+      sourceType: 'string',
+    });
+    assert.equal(sameRenderedCell(nullCell, { ...nullCell }), true);
+    assert.equal(sameRenderedCell(nullCell, sameTextDifferentSource), false);
+  } finally {
+    h.restore();
   }
 });

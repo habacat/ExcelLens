@@ -18,9 +18,13 @@ export { chartNumber, describeChart, prepareChart } from './chart-data.ts';
 export { paintChart } from './chart-paint.ts';
 
 const rendered = new WeakMap<HTMLCanvasElement, ChartRenderSnapshot>();
+const HIDDEN_RELEASE_DELAY_MS = 10_000;
 let boundDocument: Document | undefined;
 let observer: ResizeObserver | undefined;
+let observersSuspended = false;
+let externalVisibilityControl = false;
 let resizeFrame = 0;
+let hiddenReleaseTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function chartThemeFor(canvas: Element): ChartTheme {
   const style = getComputedStyle(canvas);
@@ -35,27 +39,134 @@ export function chartThemeFor(canvas: Element): ChartTheme {
   };
 }
 
-function repaintActiveCharts(): void {
+function hasHiddenAncestor(el: Element): boolean {
+  let cur: Element | null = el;
+  while (cur) {
+    if (cur instanceof HTMLElement && cur.hidden) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function clearHiddenReleaseTimer(): void {
+  if (hiddenReleaseTimer !== undefined) {
+    clearTimeout(hiddenReleaseTimer);
+    hiddenReleaseTimer = undefined;
+  }
+}
+
+export function releaseCanvas(
+  canvas: HTMLCanvasElement | null | undefined,
+  options: { readonly forgetSnapshot?: boolean } = {},
+): void {
+  if (!canvas) return;
+  const saved = rendered.get(canvas);
+  if (saved?.hoverFrame && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(saved.hoverFrame);
+    saved.hoverFrame = 0;
+  }
+  canvas.onclick = null;
+  canvas.onmousemove = null;
+  canvas.onmouseleave = null;
+  const tip = canvas.parentElement?.querySelector<HTMLElement>('.analysis-chart-tooltip') ?? null;
+  if (tip) tip.hidden = true;
+  canvas.width = 0;
+  canvas.height = 0;
+  if (options.forgetSnapshot) {
+    rendered.delete(canvas);
+  }
+}
+
+export function releaseActiveCanvases(root?: ParentNode | null): void {
   if (typeof document === 'undefined') return;
-  for (const canvas of document.querySelectorAll<HTMLCanvasElement>('#analysisRoot canvas')) {
-    const saved = rendered.get(canvas);
-    if (saved && canvas.getClientRects().length) {
-      drawChart(canvas, saved.result, saved.mode, saved.onPick, saved.options);
-    }
+  const scope = root ?? document.getElementById('analysisRoot');
+  if (!scope) return;
+  for (const canvas of scope.querySelectorAll<HTMLCanvasElement>('canvas')) {
+    releaseCanvas(canvas);
+  }
+}
+
+export function repaintCanvas(canvas: HTMLCanvasElement | null | undefined): boolean {
+  if (!canvas || (typeof document !== 'undefined' && document.hidden)) return false;
+  const saved = rendered.get(canvas);
+  if (!saved || !canvas.getClientRects().length || hasHiddenAncestor(canvas)) return false;
+  drawChart(canvas, saved.result, saved.mode, saved.onPick, saved.options);
+  return true;
+}
+
+export function repaintActiveCharts(): void {
+  if (typeof document === 'undefined' || document.hidden) return;
+  const root = document.getElementById('analysisRoot');
+  if (!root || root.hidden) return;
+  for (const canvas of root.querySelectorAll<HTMLCanvasElement>('canvas')) {
+    repaintCanvas(canvas);
+  }
+}
+
+function handleVisibilityChange(): void {
+  if (typeof document === 'undefined' || externalVisibilityControl) return;
+  clearHiddenReleaseTimer();
+  if (document.hidden) {
+    hiddenReleaseTimer = setTimeout(() => {
+      hiddenReleaseTimer = undefined;
+      if (typeof document !== 'undefined' && document.hidden) {
+        releaseActiveCanvases();
+      }
+    }, HIDDEN_RELEASE_DELAY_MS);
+  } else if (!observersSuspended) {
+    repaintActiveCharts();
+  }
+}
+
+export function setExternalVisibilityControl(external: boolean): void {
+  externalVisibilityControl = external;
+  clearHiddenReleaseTimer();
+  if (!boundDocument) return;
+  boundDocument.removeEventListener('visibilitychange', handleVisibilityChange);
+  if (!external) {
+    boundDocument.addEventListener('visibilitychange', handleVisibilityChange);
   }
 }
 
 export function resizeCharts(): void {
-  if (resizeFrame) return;
+  if (observersSuspended || resizeFrame) return;
   resizeFrame = requestAnimationFrame(() => {
     resizeFrame = 0;
     repaintActiveCharts();
   });
 }
 
-export function resetChartListeners(): void {
+export function suspendObservers(): void {
+  observersSuspended = true;
   observer?.disconnect();
   observer = undefined;
+  if (resizeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeFrame);
+  resizeFrame = 0;
+  clearHiddenReleaseTimer();
+}
+
+export function resumeObservers(): void {
+  observersSuspended = false;
+  if (typeof document === 'undefined') return;
+  if (boundDocument !== document) {
+    initChartsListeners();
+    return;
+  }
+  if (!observer && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(resizeCharts);
+    for (const panel of document.querySelectorAll('#analysisRoot .analysis-panel')) {
+      observer.observe(panel);
+    }
+  }
+}
+
+export function resetChartListeners(): void {
+  observersSuspended = false;
+  externalVisibilityControl = false;
+  clearHiddenReleaseTimer();
+  observer?.disconnect();
+  observer = undefined;
+  boundDocument?.removeEventListener('visibilitychange', handleVisibilityChange);
   boundDocument?.removeEventListener('excellens:readingchange', repaintActiveCharts);
   boundDocument?.removeEventListener('excellens:analysisnumberchange', repaintActiveCharts);
   boundDocument = undefined;
@@ -68,13 +179,18 @@ export function resetChartListeners(): void {
  */
 export function initChartsListeners(): void {
   if (typeof document === 'undefined' || boundDocument === document) return;
+  const external = externalVisibilityControl;
   resetChartListeners();
+  externalVisibilityControl = external;
   boundDocument = document;
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(resizeCharts);
     for (const panel of document.querySelectorAll('#analysisRoot .analysis-panel')) {
       observer.observe(panel);
     }
+  }
+  if (!externalVisibilityControl) {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
   }
   document.addEventListener('excellens:readingchange', repaintActiveCharts);
   document.addEventListener('excellens:analysisnumberchange', repaintActiveCharts);
@@ -89,6 +205,9 @@ export function drawChart(
 ): (e: MouseEvent) => ChartHitBox | null {
   if (!canvas) return () => null;
   initChartsListeners();
+  if (!observersSuspended && !observer && typeof ResizeObserver !== 'undefined') {
+    resumeObservers();
+  }
   const validMode: ChartMode = isChartMode(mode) ? mode : 'bar';
   const theme = chartThemeFor(canvas);
   const numberSettings = getAnalysisNumberOptions();
@@ -111,8 +230,9 @@ export function drawChart(
   const bounds = canvas.getBoundingClientRect();
   const w = Math.max(140, Math.floor(bounds.width));
   const h = Math.max(140, Math.floor(bounds.height));
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
+  const width = Math.floor(w * dpr), height = Math.floor(h * dpr);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return () => null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -123,7 +243,9 @@ export function drawChart(
   const tip = canvas.parentElement?.querySelector<HTMLElement>('.analysis-chart-tooltip') ?? null;
   if (tip) tip.hidden = true;
 
+  ctx.save();
   const drawing = paintChart(ctx, w, h, result, validMode, theme, numberSettings, options);
+  ctx.restore();
   if (drawing.status !== 'ok') return () => null;
   return bindChartInteraction(canvas, w, h, drawing, tip, entry, onPick, (index) => {
     if (options?.onLegendToggle) return options.onLegendToggle(index);
@@ -150,8 +272,9 @@ export function drawSparkline(
   const w = Math.max(120, Math.floor(box.width));
   const h = Math.max(32, Math.floor(box.height));
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
+  const width = Math.floor(w * dpr), height = Math.floor(h * dpr);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -221,4 +344,11 @@ export const AnalyticsCharts = Object.freeze({
   sparkline: drawSparkline,
   snapshot: chartSnapshot,
   resize: resizeCharts,
+  releaseCanvas,
+  releaseActiveCanvases,
+  repaintCanvas,
+  repaint: repaintActiveCharts,
+  suspendObservers,
+  resumeObservers,
+  setExternalVisibilityControl,
 });

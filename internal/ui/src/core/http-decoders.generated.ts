@@ -299,7 +299,10 @@ const isAnalysisSheetPage = /* @__PURE__ */ object({
   offset: numeric,
   total: numeric,
   revision: numeric,
-}, {});
+}, {
+  kinds: /* @__PURE__ */ array(text),
+  sqlResult: bool,
+});
 const isAnalysisSheetPageWire = /* @__PURE__ */ object({
   id: text,
   name: text,
@@ -308,7 +311,10 @@ const isAnalysisSheetPageWire = /* @__PURE__ */ object({
   total: numeric,
   revision: numeric,
   rows: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(/* @__PURE__ */ array(text))),
-}, {});
+}, {
+  kinds: /* @__PURE__ */ array(text),
+  sqlResult: bool,
+});
 const isAnalysisSourceBindingResponse = /* @__PURE__ */ object({
   id: text,
   source: text,
@@ -336,7 +342,9 @@ const isAnalysisSheetSummary = /* @__PURE__ */ object({
   rows: numeric,
   updated: text,
   revision: numeric,
-}, {});
+}, {
+  sqlResult: bool,
+});
 const isAnalysisReport = /* @__PURE__ */ object({
   id: text,
   name: text,
@@ -2652,6 +2660,31 @@ const isRowViewStatusResponse = /* @__PURE__ */ object({
   error: text,
   viewId: text,
 }, {});
+const isSQLSchemaSheet = /* @__PURE__ */ object({
+  name: text,
+}, {
+  rows: numeric,
+  columns: numeric,
+  indexed: bool,
+});
+const isSQLSchemaColumn = /* @__PURE__ */ object({
+  position: numeric,
+  code: text,
+  name: text,
+}, {
+  duplicate: bool,
+  type: text,
+});
+const isSQLSchemaResponse = /* @__PURE__ */ object({
+  sheet: text,
+  header: numeric,
+  totalRows: numeric,
+  totalColumns: numeric,
+  sheets: /* @__PURE__ */ array(isSQLSchemaSheet),
+  columns: /* @__PURE__ */ array(isSQLSchemaColumn),
+}, {
+  truncated: bool,
+});
 const isSQLView = /* @__PURE__ */ object({
   name: text,
   sheet: text,
@@ -2771,6 +2804,27 @@ const isSheetLayoutResponse = /* @__PURE__ */ object({}, {
 const isSheetRevisionResponse = /* @__PURE__ */ object({
   revision: numeric,
 }, {});
+const isSQLReadStep = /* @__PURE__ */ object({
+  sheet: text,
+  access: text,
+  columns: /* @__PURE__ */ array(numeric),
+  scanned: numeric,
+}, {
+  columnNames: /* @__PURE__ */ array(text),
+  totalColumns: numeric,
+  totalRows: numeric,
+});
+const isSQLPlan = /* @__PURE__ */ object({
+  reads: /* @__PURE__ */ array(isSQLReadStep),
+  operators: /* @__PURE__ */ array(text),
+}, {
+  canExplain: bool,
+  native: text,
+  matched: numeric,
+  returned: numeric,
+  buildRows: numeric,
+  elapsedMs: numeric,
+});
 const isSQLRow = /* @__PURE__ */ object({
   values: /* @__PURE__ */ array(/* @__PURE__ */ oneOf(nil, text)),
 }, {
@@ -2823,6 +2877,10 @@ const isSheetSQLResponse = /* @__PURE__ */ object({
   rows: /* @__PURE__ */ array(isSQLRow),
   more: bool,
 }, {
+  plan: isSQLPlan,
+  sourceId: text,
+  resultBook: text,
+  resultSheet: text,
   notice: text,
   orderRequired: bool,
   missing: numeric,
@@ -3153,6 +3211,7 @@ export const decodeRowViewGroupsResponse = /* @__PURE__ */ decoder("RowViewGroup
 export const decodeRowViewStartResponse = /* @__PURE__ */ decoder("RowViewStartResponse", isRowViewStartResponse);
 export const decodeRowViewState = /* @__PURE__ */ decoder("RowViewState", isRowViewState);
 export const decodeRowViewStatusResponse = /* @__PURE__ */ decoder("RowViewStatusResponse", isRowViewStatusResponse);
+export const decodeSQLSchemaResponse = /* @__PURE__ */ decoder("SQLSchemaResponse", isSQLSchemaResponse);
 export const decodeSQLViewsResponse = /* @__PURE__ */ decoder("SQLViewsResponse", isSQLViewsResponse);
 export const decodeSaveReportResponse = /* @__PURE__ */ decoder("SaveReportResponse", isSaveReportResponse);
 export const decodeSearchHistoryApiResponse = /* @__PURE__ */ decoder("SearchHistoryApiResponse", isSearchHistoryApiResponse);

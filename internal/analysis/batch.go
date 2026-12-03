@@ -19,6 +19,9 @@ const MaxBatchCells = 20000
 // AppendRows uses the actual persisted size; adding space must never edit an
 // existing cell, even when a browser's worksheet summary is out of date.
 func (s *Sheet) AppendRows(count int) error {
+	if s.SQLResult {
+		return errors.New("SQL result snapshots are read-only")
+	}
 	if count < 1 || count > 1000 || len(s.Rows)+count > MaxSheetRows {
 		return errors.New("追加行数超限：每次1至1000行，编辑表最多10,000行")
 	}
@@ -31,6 +34,9 @@ func (s *Sheet) AppendRows(count int) error {
 }
 
 func (s *Sheet) ApplyEdits(changes []CellChange) ([]CellChange, error) {
+	if s.SQLResult {
+		return nil, errors.New("SQL result snapshots are read-only")
+	}
 	if len(changes) < 1 || len(changes) > MaxBatchCells {
 		return nil, errors.New("每次编辑须包含1至20,000个单元格")
 	}

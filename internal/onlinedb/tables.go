@@ -46,7 +46,7 @@ func (c *Connection) Tables(ctx context.Context) (Catalogue, error) {
 	if err != nil {
 		return result, databaseError(err, "无法读取数据表目录，请核对数据库和架构权限")
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	seen := make(map[TableRef]bool)
 	for rows.Next() {
 		var t Table
@@ -164,7 +164,7 @@ func (c *Connection) streamQuery(ctx context.Context, query string, args []any, 
 	if err != nil {
 		return databaseError(err, "无法读取该表，请核对数据表权限或重新连接")
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	columns, err := rows.ColumnTypes()
 	if err != nil || len(columns) == 0 || len(columns) > formats.ExcelColumns {
 		return i18n.Error("diagnostic.onlinedb.tables.columnDefinitionsDataTableCannot")

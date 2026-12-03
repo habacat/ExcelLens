@@ -17,6 +17,9 @@ func analysisSheetStamp(sheet *analysis.Sheet) string {
 	encoder := json.NewEncoder(hash)
 	_ = encoder.Encode(sheet.Columns)
 	_ = encoder.Encode(sheet.Revision)
+	if sheet.SQLResult {
+		_ = encoder.Encode(sheet.Kinds)
+	}
 	for _, row := range sheet.Rows {
 		_ = encoder.Encode(row)
 	}

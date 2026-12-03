@@ -479,8 +479,8 @@ export class Pictures {
       let png = blob;
       if (blob.type !== 'image/png') {
         const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
         try {
-          const canvas = document.createElement('canvas');
           canvas.width = bitmap.width;
           canvas.height = bitmap.height;
           const ctx = canvas.getContext('2d');
@@ -490,6 +490,8 @@ export class Pictures {
             canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(localize('ui.images.imageConversionFailed')))), 'image/png'),
           );
         } finally {
+          canvas.width = 0;
+          canvas.height = 0;
           bitmap.close();
         }
       }

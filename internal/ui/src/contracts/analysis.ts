@@ -377,6 +377,7 @@ export interface AnalysisCellChange {
 }
 
 export interface AnalysisSheetSummary {
+  readonly sqlResult?: boolean;
   readonly id: string;
   readonly name: string;
   readonly columns: readonly string[];
@@ -387,6 +388,8 @@ export interface AnalysisSheetSummary {
 
 /** @httpResponse AnalysisSheetPage */
 export interface AnalysisSheetPage {
+  readonly kinds?: readonly string[];
+  readonly sqlResult?: boolean;
   readonly id: string;
   readonly name: string;
   readonly columns: readonly string[];
