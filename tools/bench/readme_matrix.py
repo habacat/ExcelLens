@@ -197,10 +197,15 @@ def render(receipt, official=None):
         rows=[[x["format"].upper(),fmt(x["rows"]),fmt(round(x["firstVisibleMs"],1)),fmt(round(x["indexRequestToReadyMs"],1)),
                fmt(round(x["visibleCoverageMs"],1)),fmt(round(x["peakServiceRSSBytes"]/2**20,1))] for x in official["readings"]]
         scroll,search,life=official["scroll"],official["fullSearch"],official["lifecycle"]
+        tabs = [[sample["pages"], fmt(sample["serviceRSSBytes"] / 2**20),
+                 fmt(sample["browser"]["sumWorkingSetBytes"] / 2**20)] for sample in official["tabs"]]
+        first, last = life["baseline"], life["samples"][-1]
         parts.append(detail("正式发行版的浏览器上传与持续滚动",
                             "这一组从浏览器选取并上传文件，计时起点与上面的路径打开不同。",
                             table(["格式","行数","首个可见格","索引请求至就绪","整屏覆盖","服务峰值 MiB"],rows),
-                            f"连续滚动 60 秒，平均 {scroll['fps']:.1f} 帧/秒，P95 帧间隔 {scroll['p95FrameMs']:.1f} ms，空帧 {scroll['emptyFrames']} 个。500 万行搜索得到 {search['hits']:,} 条命中。两份百万行台账完成对账用时 {official['reconcile']['elapsedMs']/1000:.2f} 秒。另测了 {max(item['pages'] for item in official['tabs'])} 个标签页和 {life['rounds']} 轮开关回收。[正式性能附件](https://github.com/habacat/ExcelLens/releases/download/v{version}/ExcelLens_{version}_Performance.json)"))
+                            f"连续滚动 60 秒，平均 {scroll['fps']:.1f} 帧/秒，P95 帧间隔 {scroll['p95FrameMs']:.1f} ms，空帧 {scroll['emptyFrames']} 个。500 万行搜索得到 {search['hits']:,} 条命中。两份百万行台账完成对账用时 {official['reconcile']['elapsedMs']/1000:.2f} 秒。",
+                            table(["同时打开的标签页","服务工作集（MiB）","浏览器进程工作集合计（MiB）"], tabs),
+                            f"另一组测试连续开关工作簿 {life['rounds']} 轮，每次关闭标签页后释放会话。服务工作集从 {fmt(first['rssBytes'] / 2**20)} MiB 变为 {fmt(last['rssBytes'] / 2**20)} MiB，句柄数从 {first['handles']} 变为 {last['handles']}。[正式性能附件](https://github.com/habacat/ExcelLens/releases/download/v{version}/ExcelLens_{version}_Performance.json)"))
     return "\n\n".join(parts)+"\n"
 
 

@@ -1,0 +1,156 @@
+{
+  "version": "1.24.1",
+  "release": "https://github.com/habacat/ExcelLens/releases/tag/v1.24.1",
+  "releaseID": 467064393,
+  "publishedAt": "2026-12-03T00:08:39Z",
+  "tagCommit": "15b9ae5dd2275d6f27dde10c62f76ed448d9a707",
+  "assets": [
+    {
+      "name": "ExcelLens_1.24.1_Performance.json",
+      "bytes": 63577,
+      "sha256": "53fa26a774e008a620ed25619b4126599af04ac022ac552744bf107118e8e2f8"
+    },
+    {
+      "name": "ExcelLens_1.24.1_SHA256SUMS.txt",
+      "bytes": 303,
+      "sha256": "4d6f3f1c9907c7d1f8d5f5e70cd40b3b54af7464b1d71c6fdb1471a45bd4a2a4"
+    },
+    {
+      "name": "ExcelLens_1.24.1_Source_Full.zip",
+      "bytes": 16896246,
+      "sha256": "f74286e741b7b5bbaa5e07c72fb1a820c695b39f93010d1545e41ea5ab03fbe9"
+    },
+    {
+      "name": "ExcelLens_1.24.1_Windows_x64_Full.zip",
+      "bytes": 12985737,
+      "sha256": "e9237a86aa82db87eaef0bf1fb0a787d66897118d36c5335f704add84b110f2b"
+    }
+  ],
+  "downloads": {
+    "result": "PASS",
+    "anonymous": true,
+    "manifestMatches": true,
+    "publicAssets": [
+      {
+        "name": "ExcelLens_1.24.1_Performance.json",
+        "bytes": 63577,
+        "sha256": "53fa26a774e008a620ed25619b4126599af04ac022ac552744bf107118e8e2f8"
+      },
+      {
+        "name": "ExcelLens_1.24.1_SHA256SUMS.txt",
+        "bytes": 303,
+        "sha256": "4d6f3f1c9907c7d1f8d5f5e70cd40b3b54af7464b1d71c6fdb1471a45bd4a2a4"
+      },
+      {
+        "name": "ExcelLens_1.24.1_Source_Full.zip",
+        "bytes": 16896246,
+        "sha256": "f74286e741b7b5bbaa5e07c72fb1a820c695b39f93010d1545e41ea5ab03fbe9"
+      },
+      {
+        "name": "ExcelLens_1.24.1_Windows_x64_Full.zip",
+        "bytes": 12985737,
+        "sha256": "e9237a86aa82db87eaef0bf1fb0a787d66897118d36c5335f704add84b110f2b"
+      }
+    ],
+    "url": "https://github.com/habacat/ExcelLens/releases/tag/v1.24.1",
+    "publishedAt": "2026-12-03T00:08:39Z",
+    "releaseId": 467064393
+  },
+  "package": {
+    "version": "1.24.1",
+    "result": "PASS",
+    "packagedFilesVerified": 126,
+    "exeBytes": 12509696,
+    "exeSHA256": "776f285dbc3c39c6de4f83bca7f07652252ed8b865881b8520bd3d153f56a391",
+    "zipSHA256": "e9237a86aa82db87eaef0bf1fb0a787d66897118d36c5335f704add84b110f2b",
+    "checks": [
+      "ZIP CRC",
+      "every file equals the release directory",
+      "EXE SHA-256 and PE header",
+      "version"
+    ]
+  },
+  "offlineRebuild": {
+    "result": "PASS",
+    "version": "ExcelLens 1.24.1",
+    "sha256": "776f285dbc3c39c6de4f83bca7f07652252ed8b865881b8520bd3d153f56a391",
+    "bytes": 12509696,
+    "emptyBuildCache": true,
+    "emptyModuleCache": true,
+    "goProxy": "off",
+    "cgo": false,
+    "nodeModules": false
+  },
+  "releaseCI": {
+    "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511681",
+    "id": 46999511681,
+    "commit": "15b9ae5dd2275d6f27dde10c62f76ed448d9a707",
+    "ref": "v1.24.1",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "name": "check (ubuntu-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511681/job/143887974393"
+      },
+      {
+        "name": "check (windows-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511681/job/143887974751"
+      }
+    ]
+  },
+  "mainCI": {
+    "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511657",
+    "id": 46999511657,
+    "commit": "15b9ae5dd2275d6f27dde10c62f76ed448d9a707",
+    "ref": "main",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "name": "check (windows-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511657/job/143887972884"
+      },
+      {
+        "name": "check (ubuntu-latest)",
+        "conclusion": "success",
+        "url": "https://github.com/habacat/ExcelLens/actions/runs/46999511657/job/143887973546"
+      }
+    ]
+  },
+  "tagReadme": {
+    "result": "PASS",
+    "tables": 11,
+    "emphasizedNumbers": 26,
+    "commonOperations": 3,
+    "blob": "20fa43c95c759a6af75f6f5d4015a71d2b0e89fc"
+  },
+  "performance": {
+    "result": "PASS",
+    "scrollFPS": 56.68790657993243,
+    "p95FrameMs": 18.100000000000364,
+    "emptyFrames": 0,
+    "tabs": 64,
+    "lifecycleRounds": 100,
+    "searchHits": 50000,
+    "cleanup": [
+      {
+        "scenario": "csv-1000000",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "tabs",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "lifecycle",
+        "code": "EPERM"
+      },
+      {
+        "scenario": "edit",
+        "code": "EPERM"
+      }
+    ]
+  }
+}
