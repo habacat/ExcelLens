@@ -140,16 +140,26 @@ func (a *App) compositionAnalysisSource(ctx context.Context, wb *workbook.Workbo
 				cell := mapped.Data
 				var ex analysis.ExactNum
 				var numeric bool
-				if scratch {
+				var textual bool
+				if strings.HasPrefix(cell.SourceType, "sql:") && len(cell.SourceType) == 5 {
+					switch cell.SourceType[4] {
+					case 'n':
+						ex, numeric = analysis.ParseResultNumber(cell.Raw)
+					case 'a':
+						ex, numeric = analysis.ParseExactNum(cell.Raw, true)
+					}
+					textual = cell.Type == "s" && !numeric
+				} else if scratch {
 					ex, numeric = analysis.ParseExactLiteral(cell.Raw)
+					textual = !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
 				} else {
 					ex, numeric = sourceCellExact(textAmounts, cell)
+					textual = textClustering && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
 				}
 				text := cell.Display
 				if numeric {
 					text = cell.Raw
 				}
-				textual := (scratch || textClustering) && !numeric && (cell.Type == "s" || cell.Type == "str" || cell.Type == "inlineStr")
 				v := analysis.Value{Text: text, Display: cell.Display, Numeric: numeric, MissingCache: cell.CacheMissing, Textual: textual}
 				if numeric {
 					v.SetExact(ex)
@@ -203,7 +213,20 @@ func compositionAnalysisPreview(ctx context.Context, src *analysisSource) ([]ana
 			if strings.TrimSpace(cell.Raw) != "" {
 				counts[slot]++
 				data := workbook.CellData{Raw: cell.Raw, Type: cell.Type, CacheMissing: cell.CacheMissing}
-				if sourceCellNumeric(book, data) || scratch && !cell.CacheMissing && analysis.IsNumericLiteral(cell.Raw) {
+				var isNum bool
+				if strings.HasPrefix(cell.SourceType, "sql:") && len(cell.SourceType) == 5 {
+					switch cell.SourceType[4] {
+					case 'n':
+						_, isNum = analysis.ParseResultNumber(cell.Raw)
+					case 'a':
+						_, isNum = analysis.ParseExactNum(cell.Raw, true)
+					}
+				} else if scratch {
+					isNum = !cell.CacheMissing && analysis.IsNumericLiteral(cell.Raw)
+				} else {
+					isNum = sourceCellNumeric(book, data)
+				}
+				if isNum {
 					numbers[slot]++
 				}
 			}

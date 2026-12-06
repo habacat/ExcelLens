@@ -116,7 +116,7 @@ export class WorksheetCompletion {
     const data = this.editor.owner.data;
     if (!data) return [];
     const d = data.document;
-    const key = [d.id, d.binding, data.book].join('|');
+    const key = [d.id, d.binding, d.revision, data.book].join('|');
     if (key !== this.symbolKey) {
       this.symbolKey = key;
       this.symbolsReady = this.editor.owner

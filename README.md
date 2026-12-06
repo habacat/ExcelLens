@@ -1,4 +1,4 @@
-# ExcelLens 1.25.6
+# ExcelLens 1.25.7
 
 [![Release](https://img.shields.io/github/v/release/habacat/ExcelLens?style=flat-square&color=1f6feb)](https://github.com/habacat/ExcelLens/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4?style=flat-square)](https://github.com/habacat/ExcelLens/releases/latest)
@@ -90,7 +90,7 @@ LIMIT 50;
 
 下表展示同机实测结果，**粗体**标出 ExcelLens 同时优于 Microsoft Excel 与 WPS 表格的可比项目，斜线两侧数值分别比较。
 
-1.25.6 补齐 SQL 固化结果的结构、类型不变量与按页硬件 CRC32C 校验，并完善分段下载单批区间归并；5,000 行固化读回在零新增堆分配下保持约 1.45 ms / 1.05 ms（较 1.25.5 分别 +12.77% / +9.44%，较 1.25.4 仍快 33% / 39%）。详情及原始样本见[1.25.6 验证记录](docs/releases/1.25.6.md)。下表为 1.25.0 的同机 Excel / WPS 对照。
+1.25.7 完成全仓零信任代码审计，系统性修复工作簿解析（BIFF8/XLSB/ODS/XLSX）、筛选与百分比排序、SQL Server `UNION ALL` 分页与布尔语义、精确聚合 `HAVING`/分片去重预算、编辑副本结构与公式求值、检查点原子恢复、前端跨表异步代次守卫及 Windows 托盘退出等边界缺陷。详情及验证范围见[1.25.7 验证记录](docs/releases/1.25.7.md)。下表为 1.25.0 的同机 Excel / WPS 对照。
 
 | 典型场景（耗时，ms） | ExcelLens 1.25.0 | Microsoft Excel | WPS 表格 |
 | --- | --- | --- | --- |
@@ -319,7 +319,7 @@ go run ./tools/project check -race
 ```
 
 更多工程规范、包依赖边界与功能文档请参阅：
-- [用户文档总览](docs/README.md) · [1.25.6 版本说明](docs/releases/1.25.6.md) · [更新日志](docs/CHANGELOG.md)
+- [用户文档总览](docs/README.md) · [1.25.7 版本说明](docs/releases/1.25.7.md) · [更新日志](docs/CHANGELOG.md)
 - [贡献与验证指南](CONTRIBUTING.md) · [架构与包职责说明](docs/development/architecture.md) · [安全说明](SECURITY.md)
 
 ---

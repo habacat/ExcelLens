@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"hash"
 	"io"
@@ -125,6 +126,7 @@ func writeChangedPart(ctx context.Context, archive *zip.Writer, part *zip.File, 
 		header.CRC32 = pw.crc
 		header.CompressedSize64 = uint64(pw.compressedSize)
 		header.UncompressedSize64 = uint64(pw.rawSize)
+		header.Extra = stripZIP64Extra(header.Extra)
 		out, err := archive.CreateRaw(&header)
 		if err != nil {
 			return err
@@ -137,6 +139,7 @@ func writeChangedPart(ctx context.Context, archive *zip.Writer, part *zip.File, 
 
 	header.CRC32 = 0
 	header.CompressedSize64, header.UncompressedSize64 = 0, 0
+	header.Extra = stripZIP64Extra(header.Extra)
 	out, err := archive.CreateHeader(&header)
 	if err != nil {
 		return err
@@ -214,6 +217,7 @@ func RewriteWithAdditionsOptions(ctx context.Context, dst io.Writer, source *zip
 			if err != nil {
 				return Receipt{}, err
 			}
+			header.Extra = stripZIP64Extra(header.Extra)
 			out, err := archive.CreateRaw(&header)
 			if err != nil {
 				return Receipt{}, err
@@ -255,4 +259,29 @@ func RewriteWithAdditionsOptions(ctx context.Context, dst io.Writer, source *zip
 		return Receipt{}, err
 	}
 	return result, nil
+}
+
+// stripZIP64Extra returns a copy of extra with any 0x0001 ZIP64 extended
+// information extra blocks removed so archive/zip writes clean ZIP64 headers
+// without duplicating stale blocks or mutating source FileHeader.Extra slices.
+func stripZIP64Extra(extra []byte) []byte {
+	if len(extra) == 0 {
+		return nil
+	}
+	var out []byte
+	for i := 0; i < len(extra); {
+		if i+4 > len(extra) {
+			return nil
+		}
+		tag := binary.LittleEndian.Uint16(extra[i : i+2])
+		size := int(binary.LittleEndian.Uint16(extra[i+2 : i+4]))
+		if i+4+size > len(extra) {
+			return nil
+		}
+		if tag != 0x0001 {
+			out = append(out, extra[i:i+4+size]...)
+		}
+		i += 4 + size
+	}
+	return out
 }

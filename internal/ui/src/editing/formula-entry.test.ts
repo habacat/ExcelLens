@@ -194,3 +194,70 @@ test('column completion keeps the outer table and existing closing brackets', ()
   }
   assert.equal(FormulaInput.columnContext('="销售表[金', 7), null);
 });
+
+test('formula completion refreshes cached workbook symbols when document revision advances', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const input = document.createElement('textarea');
+    const formula = document.createElement('textarea');
+    const region = document.createElement('div');
+    let revision = '1';
+    const seenRevisions: string[] = [];
+    const docData = {
+      book: 'book-1',
+      get document() {
+        return { id: 'doc-1', binding: 'bound-1', revision };
+      },
+    };
+    const host: FormulaEntryHost = {
+      input,
+      formula,
+      region,
+      composing: false,
+      moving: false,
+      stale: false,
+      draft: null,
+      selected: null,
+      owner: {
+        api: async <T = unknown>(): Promise<T> => {
+          const empty: unknown = {};
+          return empty as T;
+        },
+        post: async (_action: string, payload?: unknown): Promise<unknown> => {
+          const rev = (payload as { readonly revision?: string } | undefined)?.revision ?? '';
+          seenRevisions.push(rev);
+          return [
+            { kind: 'name', name: `TaxRev${rev}`, scope: '', ref: 'Sheet1!$A$1' },
+          ];
+        },
+        pending: null,
+        data: docData,
+        context: () => ({ sheet: 'Sheet1' }),
+      },
+      view: {
+        ready: () => true,
+        paintReferences: () => undefined,
+        bounds: () => null,
+        dragPoint: () => ({ x: 0, y: 0, scrolling: false }),
+        referenceStep: () => null,
+      },
+      focus: () => undefined,
+      status: () => undefined,
+      schedulePosition: () => undefined,
+    };
+    const entry = new WorksheetFormulaEntry(host);
+    const s1 = await entry.completion.symbols();
+    assert.equal(s1[0]?.name, 'TaxRev1');
+    const s1Cached = await entry.completion.symbols();
+    assert.equal(s1Cached[0]?.name, 'TaxRev1');
+    assert.deepEqual(seenRevisions, ['1']);
+
+    revision = '2';
+    const s2 = await entry.completion.symbols();
+    assert.equal(s2[0]?.name, 'TaxRev2');
+    assert.deepEqual(seenRevisions, ['1', '2']);
+    entry.reset();
+  } finally {
+    dom.restore();
+  }
+});

@@ -142,7 +142,11 @@ func (c sourceLayoutCache) checksum() string {
 }
 
 func (w *Workbook) sourceLayoutPath(meta SheetMeta) string {
-	key := sha256.Sum256([]byte(fmt.Sprintf("%s|%.2f", meta.Path, w.normalDigitWidth())))
+	prefix := ""
+	if w.Format == "xls" {
+		prefix = "xls-substream-v2|"
+	}
+	key := sha256.Sum256([]byte(fmt.Sprintf("%s%s|%.2f", prefix, meta.Path, w.normalDigitWidth())))
 	return filepath.Join(w.CacheDir, fmt.Sprintf("source-layout-v%d-%x.json", sourceLayoutCacheVersion, key[:12]))
 }
 

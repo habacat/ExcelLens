@@ -54,7 +54,7 @@ func formulaCellValue(wb *workbook.Workbook, cell workbook.CellData) (calculator
 		return calculator.BlankValue(), nil
 	}
 	if cell.Type == "b" {
-		return calculator.BoolValue(cell.Raw == "TRUE" || cell.Raw == "1"), nil
+		return calculator.BoolValue(strings.EqualFold(cell.Raw, "true") || cell.Raw == "1"), nil
 	}
 	if cell.Type == "n" || cell.Type == "" {
 		if n, ok := calculatorNumber(cell.Raw, true); ok {
@@ -302,6 +302,9 @@ func (a *App) handleCalculatorFormula(w http.ResponseWriter, r *http.Request) {
 		endCol, endRow, err := workbook.ParseCellRef(end)
 		if err != nil {
 			return calculator.RangeValue{}, i18n.Error("service.calculatorFormula.invalidReference")
+		}
+		if endCol > formats.ExcelColumns || endRow > workbook.MaxRowsForIndex(idx) {
+			return calculator.RangeValue{}, i18n.Error("service.calculatorFormula.referenceOutRange")
 		}
 		scanCells += int64(max(row, endRow)-min(row, endRow)+1) * int64(max(col, endCol)-min(col, endCol)+1)
 		if scanCells > 4000000 {

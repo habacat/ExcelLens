@@ -371,12 +371,25 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 	if _, err := io.WriteString(out, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`); err != nil {
 		return err
 	}
+	type activeArrayRange struct {
+		startRow, startCol, endRow, endCol int
+	}
+	var activeArrays []activeArrayRange
 	maxStyleCount := max(len(wb.Styles), len(wb.VisualStyles))
 	rowBuf := make([]byte, 0, 4096)
 	var rowNumScratch [24]byte
 	err := forEachRowWithOptions(ctx, wb, s, exportReadOptions(opts), func(_ int, outRow int, row workbook.RowData) error {
 		if row.PresentationNotice != "" {
 			return fmt.Errorf("%s!%d：%s；可关闭原始格式后导出", s.Sheet.Name, row.Number, row.PresentationNotice)
+		}
+		if len(activeArrays) > 0 {
+			kept := activeArrays[:0]
+			for _, a := range activeArrays {
+				if a.endRow >= row.Number {
+					kept = append(kept, a)
+				}
+			}
+			activeArrays = kept
 		}
 		if len(row.Cells) == 0 {
 			return nil
@@ -431,6 +444,20 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 				rowBuf = append(rowBuf, `</is></c>`...)
 				continue
 			}
+			if opts.Mode == "formula" && c.ArrayFormulaMember {
+				covered := false
+				if !s.Filtered && row.Number == outRow && col == c.Col {
+					for _, a := range activeArrays {
+						if row.Number >= a.startRow && row.Number <= a.endRow && c.Col >= a.startCol && c.Col <= a.endCol {
+							covered = true
+							break
+						}
+					}
+				}
+				if !covered {
+					return fmt.Errorf("%s!%s 的数组范围超出导出区域，请改用缓存值导出", s.Sheet.Name, cellRef(c, row.Number))
+				}
+			}
 			if opts.Mode == "formula" && c.HasFormula && !c.ArrayFormulaMember {
 				if !strings.HasPrefix(c.Formula, "=") || strings.TrimSpace(strings.TrimPrefix(c.Formula, "=")) == "" {
 					return fmt.Errorf("%s!%s 的公式原文无法可靠还原，请改用缓存值导出", s.Sheet.Name, cellRef(c, row.Number))
@@ -441,6 +468,12 @@ func writeXLSXSheet(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s
 					if row.Number != outRow || col != c.Col || array.EndRow > s.LastRow || array.EndRow > formats.ExcelRows || array.EndCol > s.LastCol || s.Filtered {
 						return fmt.Errorf("%s!%s 的数组范围超出导出区域，请改用缓存值导出", s.Sheet.Name, cellRef(c, row.Number))
 					}
+					activeArrays = append(activeArrays, activeArrayRange{
+						startRow: row.Number,
+						startCol: c.Col,
+						endRow:   array.EndRow,
+						endCol:   array.EndCol,
+					})
 				}
 				kind := ""
 				cache := c.Raw

@@ -44,11 +44,15 @@ func (l *Lease) ReplaceEditJournal(ctx context.Context, revision uint64, payload
 	sum := sha256.Sum256(payload)
 	header := encodeBlock(Block{Sequence: 1, Records: 1, Bytes: int64(len(payload))}, sum[:])
 	next.ChainHash = nextChain(initialChain(old.ID, old.DefinitionHash), header)
-	gate, err := l.store.lock(".store.lock")
+	// The old slot is the independently valid fallback throughout publication.
+	// Install manifest.bak pointing to old before reserving/writing the inactive slot.
+	prior, err := encodeManifest(old)
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer releaseLock(gate)
+	if err = l.store.atomicFile(old.ID, "manifest.bak", prior); err != nil {
+		return Manifest{}, err
+	}
 	other, err := l.store.regular(filepath.Join(old.ID, next.dataName()), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return Manifest{}, err
@@ -58,31 +62,31 @@ func (l *Lease) ReplaceEditJournal(ctx context.Context, revision uint64, payload
 			other.Close()
 		}
 	}()
+	gate, err := l.store.lockGate(ctx)
+	if err != nil {
+		return Manifest{}, err
+	}
 	_, used, err := l.store.usage()
+	if err == nil {
+		var stat os.FileInfo
+		stat, err = other.Stat()
+		if err == nil && used-stat.Size()+next.DataBytes > formats.CheckpointBytes {
+			err = ErrCapacity
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = other.Truncate(next.DataBytes)
+	}
+	if releaseErr := releaseLock(gate); err == nil {
+		err = releaseErr
+	}
 	if err != nil {
 		return Manifest{}, err
 	}
-	stat, err := other.Stat()
-	if err != nil {
-		return Manifest{}, err
-	}
-	if used-stat.Size()+next.DataBytes > formats.CheckpointBytes {
-		return Manifest{}, ErrCapacity
-	}
-	if err = ctx.Err(); err != nil {
-		return Manifest{}, err
-	}
-	// The old slot is the independently valid fallback throughout publication.
-	prior, err := encodeManifest(old)
-	if err != nil {
-		return Manifest{}, err
-	}
-	if err = l.store.atomicFile(old.ID, "manifest.bak", prior); err != nil {
-		return Manifest{}, err
-	}
-	if err = other.Truncate(next.DataBytes); err == nil {
-		_, err = other.WriteAt(header, 0)
-	}
+	_, err = other.WriteAt(header, 0)
 	if err == nil {
 		_, err = other.WriteAt(payload, blockHeaderBytes)
 	}
@@ -93,6 +97,8 @@ func (l *Lease) ReplaceEditJournal(ctx context.Context, revision uint64, payload
 		err = ctx.Err()
 	}
 	if err != nil {
+		_ = other.Truncate(0)
+		_ = other.Sync()
 		return Manifest{}, err
 	}
 	if err = l.store.writeManifest(next, nil); err != nil {

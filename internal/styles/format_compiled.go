@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode"
 	"unicode/utf8"
 
 	"excellens/internal/excelformula"
@@ -102,6 +103,7 @@ type sectionCustomKind uint8
 
 const (
 	secCustEmpty sectionCustomKind = iota
+	secCustGeneral
 	secCustDate
 	secCustLiteral
 	secCustScientific
@@ -304,6 +306,7 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 
 	ambig := ambiguousFixedLiterals(section)
 	clean, first, last, parens := cleanNumberFormat(section)
+	genPrefix, genSuffix, genParens, unquotedGeneral := unquotedGeneralAffixes(section)
 	zeroDash := false
 	if secIdx == 2 && totalSections >= 3 {
 		_, zeroDash = formatZeroSectionDash(section)
@@ -311,8 +314,11 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 
 	// 1. Compile FormatDecimalDisplay metadata.
 	if !ambig {
-		if strings.EqualFold(strings.TrimSpace(clean), "General") && !strings.ContainsAny(section, "\"\\_*") {
+		if unquotedGeneral {
 			cs.decKind = secDecGeneral
+			cs.decPrefix = genPrefix
+			cs.decSuffix = genSuffix
+			cs.decNegPrefix, cs.decNegSuffix = precomputeNegativeAffixes(genPrefix, genSuffix, genParens)
 		} else if zeroDash {
 			cs.decKind = secDecLiteral
 			cs.decLiteral = "-"
@@ -360,7 +366,12 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 	}
 
 	// 2. Compile FormatCustomNumber metadata.
-	if clean == "" {
+	if unquotedGeneral {
+		cs.custKind = secCustGeneral
+		cs.custPrefix = genPrefix
+		cs.custSuffix = genSuffix
+		cs.custNegPrefix, cs.custNegSuffix = precomputeNegativeAffixes(genPrefix, genSuffix, genParens)
+	} else if clean == "" {
 		cs.custKind = secCustEmpty
 	} else if zeroDash {
 		cs.custKind = secCustLiteral
@@ -400,6 +411,9 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 	switch cs.decKind {
 	case secDecGeneral:
 		mask |= generalASCIIMask
+		mask |= computeLiteralASCIIMask(cs.decPrefix)
+		mask |= computeLiteralASCIIMask(cs.decSuffix)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.decPrefix) || hasNonASCIIByte(cs.decSuffix)
 	case secDecLiteral:
 		mask |= computeLiteralASCIIMask(cs.decLiteral)
 		nonASCII = nonASCII || hasNonASCIIByte(cs.decLiteral)
@@ -409,6 +423,11 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 		nonASCII = nonASCII || hasNonASCIIByte(cs.decPrefix) || hasNonASCIIByte(cs.decSuffix)
 	}
 	switch cs.custKind {
+	case secCustGeneral:
+		mask |= generalASCIIMask
+		mask |= computeLiteralASCIIMask(cs.custPrefix)
+		mask |= computeLiteralASCIIMask(cs.custSuffix)
+		nonASCII = nonASCII || hasNonASCIIByte(cs.custPrefix) || hasNonASCIIByte(cs.custSuffix)
 	case secCustLiteral:
 		mask |= computeLiteralASCIIMask(cs.custLiteral)
 		nonASCII = nonASCII || hasNonASCIIByte(cs.custLiteral)
@@ -424,14 +443,98 @@ func compileSection(section string, secIdx, totalSections int) compiledSection {
 	return cs
 }
 
+func isASCIILetterByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func unquotedGeneralAffixes(section string) (prefix, suffix string, parens, ok bool) {
+	var b strings.Builder
+	genStart, genEnd := -1, -1
+	hasDigitPlaceholder := false
+	quoted := false
+	for i := 0; i < len(section); {
+		c := section[i]
+		if c == '"' {
+			quoted = !quoted
+			i++
+			continue
+		}
+		if quoted {
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if c == '\\' {
+			i++
+			if i < len(section) {
+				_, size := utf8.DecodeRuneInString(section[i:])
+				b.WriteString(section[i : i+size])
+				i += size
+			}
+			continue
+		}
+		if c == '[' {
+			if end := strings.IndexByte(section[i+1:], ']'); end >= 0 {
+				content := section[i+1 : i+1+end]
+				if strings.HasPrefix(content, "$") {
+					code := strings.TrimPrefix(content, "$")
+					if dash := strings.IndexByte(code, '-'); dash >= 0 {
+						code = code[:dash]
+					}
+					b.WriteString(code)
+				}
+				i += end + 2
+				continue
+			}
+		}
+		if c == '_' || c == '*' {
+			i++
+			if i < len(section) {
+				_, size := utf8.DecodeRuneInString(section[i:])
+				i += size
+			}
+			continue
+		}
+		if c == '(' {
+			parens = true
+		}
+		if c == '0' || c == '#' || c == '?' {
+			hasDigitPlaceholder = true
+		}
+		if genStart < 0 && i+7 <= len(section) && strings.EqualFold(section[i:i+7], "general") &&
+			(i == 0 || !isASCIILetterByte(section[i-1])) &&
+			(i+7 == len(section) || !isASCIILetterByte(section[i+7])) {
+			genStart = b.Len()
+			b.WriteString(section[i : i+7])
+			genEnd = b.Len()
+			i += 7
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	if hasDigitPlaceholder || genStart < 0 || quoted {
+		return "", "", false, false
+	}
+	raw := b.String()
+	leadTrim := len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	clean := strings.TrimSpace(raw)
+	genStart -= leadTrim
+	genEnd -= leadTrim
+	if genStart < 0 || genEnd > len(clean) {
+		return "", "", false, false
+	}
+	return clean[:genStart], clean[genEnd:], parens, true
+}
+
 func precomputeNegativeAffixes(prefix, suffix string, parens bool) (negPrefix, negSuffix string) {
 	if parens {
-		if strings.HasPrefix(prefix, "(") {
+		if (strings.Contains(prefix, "(") && strings.Contains(suffix, ")")) || strings.HasPrefix(prefix, "(") {
 			return prefix, suffix
 		}
 		return "(" + strings.TrimPrefix(prefix, "-"), suffix + ")"
 	}
-	if strings.HasPrefix(prefix, "-") {
+	if strings.Contains(prefix, "-") || strings.Contains(suffix, "-") {
 		return prefix, suffix
 	}
 	return "-" + prefix, suffix
@@ -641,6 +744,12 @@ func (c *compiledFormat) formatCustomFloat(v float64, date1904 bool) string {
 	switch sec.custKind {
 	case secCustEmpty:
 		return ""
+	case secCustGeneral:
+		prefix, suffix := sec.custPrefix, sec.custSuffix
+		if v < 0 {
+			prefix, suffix = sec.custNegPrefix, sec.custNegSuffix
+		}
+		return prefix + strconv.FormatFloat(math.Abs(v), 'f', -1, 64) + suffix
 	case secCustDate:
 		return formatCompiledDate(v, sec.dateOps, date1904)
 	case secCustLiteral:
@@ -678,7 +787,18 @@ func (sec *compiledSection) formatDecimalParts(digits []byte, exponent int64, ne
 	case secDecLiteral:
 		return sec.decLiteral, true
 	case secDecGeneral:
-		return formatDecimalGeneralParts(digits, exponent, negative, isZero)
+		body, ok := formatDecimalGeneralParts(digits, exponent, false, isZero)
+		if !ok {
+			return "", false
+		}
+		prefix, suffix := sec.decPrefix, sec.decSuffix
+		if negative {
+			prefix, suffix = sec.decNegPrefix, sec.decNegSuffix
+		}
+		if len(prefix)+len(body)+len(suffix) > formats.NumericDisplayBytes {
+			return "", false
+		}
+		return prefix + body + suffix, true
 	default:
 		return "", false
 	}

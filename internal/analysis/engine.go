@@ -342,6 +342,19 @@ func rollupTotalsAndHaving(
 				groups.drop(g)
 				continue
 			}
+			for _, a := range g.total {
+				recountDistinct += len(a.distinct)
+			}
+			for _, column := range g.columns {
+				if bkt, ok := g.bucketFor(column); ok {
+					for _, a := range bkt {
+						recountDistinct += len(a.distinct)
+					}
+				}
+			}
+			if recountDistinct > MaxDistinct {
+				return nil, nil, recountDistinct, errDistinctLimit
+			}
 			totalNeeds, used = fullNeeds, &recountDistinct
 		}
 		for _, column := range g.columns {
@@ -352,12 +365,15 @@ func rollupTotalsAndHaving(
 			}
 			bkt, _ := g.bucketFor(column)
 			if err := mergeMetrics(ctx, ct, bkt, totalNeeds, used, memory); err != nil {
-				return nil, nil, distinctUsed, err
+				return nil, nil, *used, err
 			}
 		}
 		if err := mergeMetrics(ctx, grand, g.total, totalNeeds, used, memory); err != nil {
-			return nil, nil, distinctUsed, err
+			return nil, nil, *used, err
 		}
+	}
+	if len(having) > 0 {
+		distinctUsed = recountDistinct
 	}
 	return colTotals, grand, distinctUsed, nil
 }

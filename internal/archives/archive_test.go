@@ -335,3 +335,50 @@ func Test7ZIPCancellationCoversCompressedReaderAndSolidPositioning(t *testing.T)
 		t.Fatal("cancelled compressed read proceeded", n, err)
 	}
 }
+
+func TestArchiveDetectsSameSizeModTimeReplacement(t *testing.T) {
+	isolateArchiveStorage(t)
+	dir := t.TempDir()
+	makeZip := func(p, payload string) {
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zw := zip.NewWriter(f)
+		w, err := zw.Create("a.csv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p1 := filepath.Join(dir, "live.zip")
+	p2 := filepath.Join(dir, "replacement.zip")
+	makeZip(p1, "k,v\n1,AAAA\n")
+	makeZip(p2, "k,v\n1,BBBB\n")
+	st1, err := os.Stat(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p2, st1.ModTime(), st1.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Open(context.Background(), p1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	// Simulate atomic path swap (e.g. symlink/rename on POSIX) to a different file
+	// with identical byte length and ModTime.
+	a.Path = p2
+	if _, _, err := a.Extract(context.Background(), 0, nil); err == nil {
+		t.Fatal("expected SameFile check to reject replaced archive with identical size and ModTime")
+	}
+}

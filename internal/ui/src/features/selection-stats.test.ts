@@ -159,3 +159,37 @@ test('six metrics distinguish text from numbers and group decimal strings withou
     restore();
   }
 });
+
+test('selection stats sends edit binding revision as exact string without numeric coercion', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const state = createInitialWorkbookState(1_048_576, 16_384);
+    state.opened = true;
+    state.indexReady = true;
+    state.sheet = 'Sheet1';
+    state.range = { row1: 1, col1: 1, row2: 2, col2: 1, visual1: 1, visual2: 2 };
+    let postedBody = '';
+    const stats = new SelectionStats({
+      state,
+      api: (async (_url: string, opts?: { readonly body?: unknown }, decode?: unknown) => {
+        postedBody = typeof opts?.body === 'string' ? opts.body : '';
+        const payload = makeStats({ nonEmpty: 2, number: 2, total: 2, sum: '30', average: '15' });
+        return typeof decode === 'function' ? (decode as (v: unknown) => unknown)(payload) : payload;
+      }) as ConstructorParameters<typeof SelectionStats>[0]['api'],
+      colName: (c) => String.fromCharCode(64 + c),
+      toast: () => undefined,
+      profile: () => undefined,
+      editBinding: () => ({
+        document: { id: 'doc-1', binding: 'bind-1' },
+        revision: '9007199254740993',
+        book: 'book-1',
+      }),
+    });
+    stats.schedule();
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    assert.ok(postedBody.includes('"revision":"9007199254740993"'), postedBody);
+    stats.resetBook();
+  } finally {
+    dom.restore();
+  }
+});

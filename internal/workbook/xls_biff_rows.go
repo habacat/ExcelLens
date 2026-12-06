@@ -106,8 +106,47 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 		return nil
 	}
 	lastProgressRows := -1
+	hasLookahead := false
+	var lookaheadID uint16
+	var lookaheadData []byte
+	nextRecord := func() (uint16, []byte, error) {
+		if hasLookahead {
+			hasLookahead = false
+			return lookaheadID, lookaheadData, nil
+		}
+		return sheet.next()
+	}
+	readCellString := func(initial []byte, rstring bool) (string, error) {
+		if s, _, err := xlsInlineUnicode(initial, rstring); err == nil {
+			return s, nil
+		}
+		segments := [][]byte{append([]byte(nil), initial...)}
+		totalBytes := len(initial)
+		for {
+			nid, ndata, nerr := sheet.next()
+			if nerr != nil {
+				return "", nerr
+			}
+			if nid != 0x003C {
+				hasLookahead = true
+				lookaheadID = nid
+				lookaheadData = ndata
+				break
+			}
+			totalBytes += len(ndata)
+			if totalBytes > maxExternalCell*2 {
+				return "", errors.New("BIFF 续接字符串超过安全上限")
+			}
+			segments = append(segments, append([]byte(nil), ndata...))
+		}
+		if len(segments) == 1 {
+			_, _, err := xlsInlineUnicode(initial, rstring)
+			return "", err
+		}
+		return decodeContinuedBIFFString(segments, rstring)
+	}
 	for {
-		id, data, err := sheet.next()
+		id, data, err := nextRecord()
 		if err != nil {
 			return err
 		}
@@ -137,7 +176,11 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 			switch id {
 			case 0x04BC, 0x0221, 0x0236: // SHRFMLA, ARRAY, TABLE may sit between FORMULA and STRING
 			case 0x0207: // STRING
-				if s, _, e := xlsInlineUnicode(data, false); e == nil && pendingRow == current && pendingCol >= 0 {
+				s, e := readCellString(data, false)
+				if e != nil {
+					return e
+				}
+				if pendingRow == current && pendingCol >= 0 {
 					idx := sort.Search(len(cells), func(i int) bool { return cells[i].Col >= pendingCol+1 })
 					if idx < len(cells) && cells[idx].Col == pendingCol+1 {
 						cells[idx].Raw = s
@@ -235,7 +278,7 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 			if len(data) < 9 {
 				return errors.New("LABEL 截断")
 			}
-			s, _, e := xlsInlineUnicode(data[6:], false)
+			s, e := readCellString(data[6:], id == 0x00D6)
 			if e != nil {
 				return e
 			}
@@ -267,6 +310,9 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 				case 2:
 					typ = 'e'
 					raw = xlsError(cache[2])
+				case 3: // Cached empty string ("") without a trailing STRING record ([MS-XLS] 2.5.133).
+					typ = 's'
+					raw = ""
 				default:
 					missing = true
 					typ = 's'
@@ -284,4 +330,51 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 			}
 		}
 	}
+}
+
+func decodeContinuedBIFFString(segments [][]byte, rstring bool) (string, error) {
+	c := &xlsSegments{seg: segments}
+	head, err := c.nextBytes(3)
+	if err != nil {
+		return "", err
+	}
+	chars := int(xlsUint16(head, 0))
+	flags := head[2]
+	rich, ext := 0, 0
+	if flags&8 != 0 {
+		v, err := c.nextBytes(2)
+		if err != nil {
+			return "", err
+		}
+		rich = int(xlsUint16(v, 0))
+	}
+	if flags&4 != 0 {
+		v, err := c.nextBytes(4)
+		if err != nil {
+			return "", err
+		}
+		extU32 := xlsUint32(v, 0)
+		if extU32 > 16<<20 {
+			return "", errors.New("BIFF 字符串扩展数据过长")
+		}
+		ext = int(extU32)
+	}
+	text, err := c.stringChars(chars, flags&1 != 0)
+	if err != nil {
+		return "", err
+	}
+	if rstring && flags&8 == 0 {
+		v, err := c.nextBytes(2)
+		if err != nil {
+			return "", err
+		}
+		rich = int(xlsUint16(v, 0))
+	}
+	if rich > 4096 || ext < 0 || ext > 16<<20 {
+		return "", errors.New("BIFF 字符串富文本数据越界")
+	}
+	if err := c.skipBytes(rich*4 + ext); err != nil {
+		return "", err
+	}
+	return text, nil
 }

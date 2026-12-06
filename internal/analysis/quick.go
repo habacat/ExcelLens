@@ -33,29 +33,37 @@ type quickAggregate struct {
 	minimumRow, maxRow int
 }
 
-func (a *quickAggregate) add(value *big.Rat, row int) {
+func (a *quickAggregate) add(value *big.Rat, row int) error {
 	if value == nil {
-		return
+		return nil
 	}
+	prevMinRow, prevMaxRow := a.minimumRow, a.maxRow
 	if a.acc.min == nil || value.Cmp(a.acc.min) < 0 {
 		a.minimumRow = row
 	}
 	if a.acc.max == nil || value.Cmp(a.acc.max) > 0 {
 		a.maxRow = row
 	}
-	// Distinct/count are disabled, so this path requires no query allocation.
-	_ = a.acc.add(metricInput{value: Value{Text: "1"}, number: value}, metricNeeds{number: true, sum: true, min: true, max: true}, nil, nil)
+	if err := a.acc.add(metricInput{value: Value{Text: "1"}, number: value}, metricNeeds{number: true, sum: true, min: true, max: true}, nil, nil); err != nil {
+		a.minimumRow, a.maxRow = prevMinRow, prevMaxRow
+		return err
+	}
+	return nil
 }
 
-func (a *quickAggregate) summary() QuickSummary {
+func (a *quickAggregate) summary() (QuickSummary, error) {
 	sum, average := "0", ""
 	if a.acc.sum != nil {
+		avg := new(big.Rat).Quo(a.acc.sum, new(big.Rat).SetInt64(a.acc.numericCount))
+		if err := checkRational(avg); err != nil {
+			return QuickSummary{}, err
+		}
 		sum = decimalExact(a.acc.sum)
-		average = decimalExact(new(big.Rat).Quo(a.acc.sum, new(big.Rat).SetInt64(a.acc.numericCount)))
+		average = decimalExact(avg)
 	}
 	return QuickSummary{Count: a.acc.numericCount, Sum: sum,
 		Average: average, Minimum: decimalExact(a.acc.min), Maximum: decimalExact(a.acc.max),
-		MinimumRow: a.minimumRow, MaximumRow: a.maxRow}
+		MinimumRow: a.minimumRow, MaximumRow: a.maxRow}, nil
 }
 
 // QuickSeries consumes every selected row exactly once, including nil values.
@@ -81,13 +89,17 @@ func (s *QuickSeries) Add(row int, value *big.Rat) error {
 		return errors.New("快速分析实际行数与选区不符")
 	}
 	at := int(int64(s.seen) * int64(len(s.parts)) / int64(s.rows))
+	if err := s.total.add(value, row); err != nil {
+		return err
+	}
+	if err := s.parts[at].add(value, row); err != nil {
+		return err
+	}
 	p := &s.segments[at]
 	if p.First == 0 {
 		p.First, p.FirstRow = s.seen+1, row
 	}
 	p.Last, p.LastRow = s.seen+1, row
-	s.total.add(value, row)
-	s.parts[at].add(value, row)
 	s.seen++
 	return nil
 }
@@ -96,9 +108,17 @@ func (s *QuickSeries) Result() (QuickSummary, []QuickSegment, error) {
 	if s.seen != s.rows {
 		return QuickSummary{}, nil, errors.New("快速分析读取不完整，未发布部分结果")
 	}
+	total, err := s.total.summary()
+	if err != nil {
+		return QuickSummary{}, nil, err
+	}
 	parts := append([]QuickSegment{}, s.segments...)
 	for i := range parts {
-		parts[i].Summary = s.parts[i].summary()
+		summary, err := s.parts[i].summary()
+		if err != nil {
+			return QuickSummary{}, nil, err
+		}
+		parts[i].Summary = summary
 	}
-	return s.total.summary(), parts, nil
+	return total, parts, nil
 }

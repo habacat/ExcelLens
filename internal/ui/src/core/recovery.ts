@@ -443,6 +443,7 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
     } else if (previousOwner) {
       this.owner = previousOwner;
       this.revision = previousRevision;
+      this.inflight = null;
       this.pending = previousPending;
       this.notify();
     }
@@ -470,6 +471,7 @@ export class RecoveryJournal<TRecord = Record<string, unknown>> {
     for (const [key, data] of Object.entries(added)) {
       this.records.set(key, data);
       this.encoded.set(key, JSON.stringify(data));
+      this.pending.set(key, { key, data });
     }
     const saved = await this.fork();
     return { count: Object.keys(added).length, skipped, saved };

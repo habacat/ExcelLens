@@ -102,6 +102,7 @@ export class SearchPanel {
   private pages: SearchPagesState | null = null;
   private syntaxSeq = 0;
   private fieldSeq = 0;
+  private historySeq = 0;
   private syntaxTimer: ReturnType<typeof setTimeout> | undefined;
   private renderedCount = 0;
   private renderedData: SearchRenderData | null = null;
@@ -160,6 +161,7 @@ export class SearchPanel {
     this.s.searchHitMap.clear();
     ++this.syntaxSeq;
     ++this.fieldSeq;
+    ++this.historySeq;
     const fieldsHost = byId('searchAdvancedFields');
     if (fieldsHost) {
       delete fieldsHost.dataset.sheet;
@@ -182,8 +184,13 @@ export class SearchPanel {
   }
 
   async refreshHistory(): Promise<void> {
-    if (!this.s.opened) return;
+    const book = this.s.workbookKey;
+    const seq = ++this.historySeq;
+    const current = (): boolean =>
+      this.s.opened && this.s.workbookKey === book && seq === this.historySeq;
+    if (!current()) return;
     const data = await this.api('/api/search/history', undefined, decodeSearchHistoryApiResponse);
+    if (!current()) return;
     this.s.serverSearchHistory = data.items ? [...data.items] : [];
     const list = requireEl('searchHistoryList');
     list.replaceChildren();

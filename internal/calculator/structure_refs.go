@@ -55,6 +55,9 @@ func RewriteReferences(body string, change func(sheet, qualifier, address string
 					ok = !nameRune(next) && next != '['
 				}
 				if ok && referenceAxis(ref.start) != "" && (ref.end == "" || referenceAxis(ref.end) == referenceAxis(ref.start)) {
+					if strings.ContainsAny(ref.sheet, "[]:") {
+						return "", errors.New("结构变更涉及三维或外部工作簿引用")
+					}
 					raw := body[i:end]
 					q := ""
 					if ref.sheet != "" {

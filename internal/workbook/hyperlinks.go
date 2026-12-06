@@ -227,8 +227,8 @@ func (w *Workbook) resolveHyperlinkLocation(location, sourceSheet string, depth 
 	if separator < 0 {
 		_, _, _, _, ok := parseAddressRange(address)
 		if !ok {
-			key := strings.ToLower(strings.TrimSpace(address))
-			if scope := w.LocalNamedRanges[strings.ToLower(sourceSheet)]; scope != nil {
+			key := foldWorkbookNameKey(strings.TrimSpace(address))
+			if scope := w.LocalNamedRanges[foldWorkbookNameKey(sourceSheet)]; scope != nil {
 				if expr, exists := scope[key]; exists {
 					return w.resolveHyperlinkLocation(expr, sourceSheet, depth+1)
 				}

@@ -2,22 +2,36 @@ package workbook
 
 import (
 	"strings"
+	"unicode"
 
 	"excellens/internal/conditional"
 	"excellens/internal/formats"
 )
 
+func foldWorkbookNameKey(value string) string {
+	return strings.Map(func(ch rune) rune {
+		next := unicode.SimpleFold(ch)
+		for next > ch {
+			ch, next = next, unicode.SimpleFold(next)
+		}
+		if next >= 'A' && next <= 'Z' {
+			return next + ('a' - 'A')
+		}
+		return next
+	}, value)
+}
+
 // A duplicate or unavailable local declaration still shadows the global name.
 func registerWorkbookName(global map[string]string, local map[string]map[string]string, sheet, name, value string) {
 	target := global
 	if sheet != "" {
-		scope := strings.ToLower(sheet)
+		scope := foldWorkbookNameKey(sheet)
 		if local[scope] == nil {
 			local[scope] = make(map[string]string)
 		}
 		target = local[scope]
 	}
-	key := strings.ToLower(name)
+	key := foldWorkbookNameKey(name)
 	if _, exists := target[key]; exists {
 		value = ""
 	}
@@ -28,8 +42,8 @@ func (w *Workbook) conditionalDefinedName(sheetName, name string) (conditionalRe
 	var def string
 	var local, known bool
 	if w != nil {
-		key := strings.ToLower(name)
-		def, local = w.LocalNamedRanges[strings.ToLower(sheetName)][key]
+		key := foldWorkbookNameKey(name)
+		def, local = w.LocalNamedRanges[foldWorkbookNameKey(sheetName)][key]
 		known = local
 		if !known {
 			def, known = w.NamedRanges[key]

@@ -225,8 +225,12 @@ func (w *Workbook) CachedIndexForRead(ctx context.Context, sheetPath string) (*S
 	} else {
 		w.indexes[sheetPath] = loaded
 		idx = loaded
+		loaded = nil
 	}
 	w.indexMu.Unlock()
+	if loaded != nil {
+		loaded.ReleaseMapping()
+	}
 	return idx, nil
 }
 

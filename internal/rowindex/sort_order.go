@@ -87,10 +87,14 @@ func hasPercentSuffix(s string) bool {
 	if last == '%' {
 		return true
 	}
-	if last > ' ' && last < 0x80 {
+	if last > ' ' && last < 0x80 && last != ')' {
 		return false
 	}
-	return strings.HasSuffix(strings.TrimSpace(s), "%")
+	t := strings.TrimSpace(s)
+	if len(t) >= 2 && t[0] == '(' && t[len(t)-1] == ')' {
+		t = strings.TrimSpace(t[1 : len(t)-1])
+	}
+	return strings.HasSuffix(t, "%")
 }
 
 func compareSortNumericTie(a, b string, pa, pb bool) int {

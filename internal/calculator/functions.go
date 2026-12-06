@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"excellens/internal/excelformula"
 )
 
 type FunctionSpec struct {
@@ -370,8 +372,8 @@ func (e *formulaEval) scalarFunction(n *formulaNode) (FormulaValue, error) {
 			}
 		}
 		if n.op == "SEARCH" {
-			hay = strings.ToUpper(hay)
-			needle = strings.ToUpper(needle)
+			hay = excelformula.FoldString(hay)
+			needle = excelformula.FoldString(needle)
 		}
 		if start < 1 || start > int64(utf8.RuneCountInString(hay))+1 {
 			return FormulaValue{}, errors.New("#VALUE! 起点无效")

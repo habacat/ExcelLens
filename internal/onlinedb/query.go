@@ -257,7 +257,7 @@ func (c *Connection) compileQuery(query TableQuery, off, n int) (string, []any, 
 		if arm.Distinct {
 			prefix += "DISTINCT "
 		}
-		if c.engine.ID == "sqlserver" && off == 0 && (len(s.Union) == 0 || n == 0) {
+		if c.engine.ID == "sqlserver" && off == 0 && (len(s.Union) == 0 || n == 0 || len(s.Order) == 0) {
 			prefix += fmt.Sprintf("TOP (%d) ", n)
 		}
 		part, sources, err := c.compileArm(query, arm, prefix, &args)
@@ -282,9 +282,6 @@ func (c *Connection) compileQuery(query TableQuery, off, n int) (string, []any, 
 		}
 		orders = append(orders, x)
 	}
-	if c.engine.ID == "sqlserver" && len(parts) > 1 && off == 0 && n > 0 && len(orders) == 0 {
-		orders = []string{"(SELECT NULL)"}
-	}
 	if len(orders) > 0 {
 		q += " ORDER BY " + strings.Join(orders, ", ")
 	}
@@ -296,8 +293,22 @@ func (c *Connection) compileQuery(query TableQuery, off, n int) (string, []any, 
 			q += fmt.Sprintf(" OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", off, n)
 		}
 	case "sqlserver":
-		if off > 0 || len(parts) > 1 && n > 0 {
+		if off > 0 || (len(parts) > 1 && n > 0 && len(orders) > 0) {
 			q += fmt.Sprintf(" OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", off, n)
+		} else if len(parts) > 1 && off == 0 && n > 0 && len(orders) == 0 {
+			if len(s.Fields) == 1 && s.Fields[0].Wildcard() && s.Fields[0].Function == "" {
+				q = fmt.Sprintf("SELECT TOP (%d) * FROM (%s) AS %s", n, q, c.quote("_excellens_union"))
+			} else {
+				cteCols := make([]string, len(s.Fields))
+				outerCols := make([]string, len(s.Fields))
+				for i, f := range s.Fields {
+					col := c.quote(fmt.Sprintf("c%d", i))
+					cteCols[i] = col
+					outerCols[i] = col + " AS " + c.quote(f.Label())
+				}
+				cteName := c.quote("_excellens_union")
+				q = fmt.Sprintf("WITH %s(%s) AS (%s) SELECT TOP (%d) %s FROM %s", cteName, strings.Join(cteCols, ", "), q, n, strings.Join(outerCols, ", "), cteName)
+			}
 		}
 	default:
 		q += fmt.Sprintf(" LIMIT %d OFFSET %d", n, off)

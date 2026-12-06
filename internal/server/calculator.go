@@ -395,11 +395,30 @@ func scanCalculatorSelection(ctx context.Context, wb *workbook.Workbook, idx *wo
 			if v2 >= v1 && v1 < 1 {
 				return i18n.Error("service.calculator.selectedFilterAreaNoLonger")
 			}
-			count := max(0, v2-v1+1) + max(0, h2-h1+1)
-			c.total = int64(count) * int64(c2-c1+1)
-			if c.total <= 0 || c.total > 4000000 {
+			var view selectionRowView
+			if v2 >= v1 {
+				var err error
+				view, err = newSelectionRowView(idx, filter, req.ExcludeThroughRow)
+				if err != nil {
+					return err
+				}
+				if v2 > view.count() {
+					return i18n.Error("service.calculator.selectedFilterAreaNoLonger")
+				}
+			}
+			colSpan := int64(c2 - c1 + 1)
+			var rowSpan int64
+			if v2 >= v1 {
+				rowSpan += int64(v2) - int64(v1) + 1
+			}
+			if h2 >= h1 && h1 > 0 {
+				rowSpan += int64(h2) - int64(h1) + 1
+			}
+			if rowSpan <= 0 || colSpan <= 0 || rowSpan > 4000000/colSpan {
 				return i18n.Error("service.calculator.maximumNumberCellsSingleChoice")
 			}
+			count := int(rowSpan)
+			c.total = rowSpan * colSpan
 			// Store only selected positions. A tiny selection on a billion-row
 			// source must not allocate a source-sized bitset or scan all rows.
 			picked := make([]int, 0, count)
@@ -410,13 +429,6 @@ func scanCalculatorSelection(ctx context.Context, wb *workbook.Workbook, idx *wo
 				}
 			}
 			if v2 >= v1 {
-				view, err := newSelectionRowView(idx, filter, req.ExcludeThroughRow)
-				if err != nil {
-					return err
-				}
-				if v2 > view.count() {
-					return i18n.Error("service.calculator.selectedFilterAreaNoLonger")
-				}
 				for visual := v1; visual <= v2; visual++ {
 					if err := ctx.Err(); err != nil {
 						return err

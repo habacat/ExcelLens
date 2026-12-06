@@ -9,6 +9,7 @@ import (
 
 	"excellens/internal/calculator"
 	"excellens/internal/editdoc"
+	"excellens/internal/workbook"
 )
 
 type tableFilterElement struct {
@@ -56,12 +57,16 @@ func (m tableResize) filterVisibility(ctx context.Context, p *xlsxPackage, s ran
 	if !removed {
 		kept = nil
 	}
+	numLabel, err := workbook.XLSXNumberLabels(p.files["xl/styles.xml"], p.date1904)
+	if err != nil {
+		return nil, err
+	}
 	var tests []rowFilterTest
 	for _, f := range kept {
 		if len(f.Rules) != 1 {
 			return nil, errors.New("请先清除被移除字段的筛选，再调整表格范围")
 		}
-		match, err := f.Rules[0].predicate(p.date1904)
+		match, err := f.Rules[0].predicate(p.date1904, numLabel)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +121,11 @@ func (m tableResize) filterVisibility(ctx context.Context, p *xlsxPackage, s ran
 				if c.cache == nil {
 					return errors.New("筛选字段公式缺少结果，请先重算")
 				}
-				v = *c.cache
+				cached := *c.cache
+				if cached.Style == "" {
+					cached.Style = c.value.Style
+				}
+				v = cached
 			}
 			active[col] = v
 		}
@@ -128,7 +137,7 @@ func (m tableResize) filterVisibility(ctx context.Context, p *xlsxPackage, s ran
 	if err := check(); err != nil {
 		return nil, err
 	}
-	err := walkXML(ctx, s.data, func(e xmlEvent) error {
+	err = walkXML(ctx, s.data, func(e xmlEvent) error {
 		t, ok := e.token.(xml.StartElement)
 		if !ok || t.Name.Space != mainNS {
 			return nil
@@ -157,7 +166,7 @@ func (m tableResize) filterVisibility(ctx context.Context, p *xlsxPackage, s ran
 	return applyXML(ctx, s.data, ps)
 }
 
-func (rule tableFilterElement) predicate(date1904 bool) (func(editdoc.Value) (bool, error), error) {
+func (rule tableFilterElement) predicate(date1904 bool, numLabel func(string, int) string) (func(editdoc.Value) (bool, error), error) {
 	switch rule.XMLName.Local {
 	case "filters":
 		labels := map[string]bool{}
@@ -165,13 +174,27 @@ func (rule tableFilterElement) predicate(date1904 bool) (func(editdoc.Value) (bo
 			if v.XMLName.Local != "filter" {
 				return nil, errors.New("请先清除日期分组筛选，再移除其他筛选字段")
 			}
-			labels[strings.ToUpper(v.Value)] = true
+			labels[foldTableKey(v.Value)] = true
 		}
 		return func(v editdoc.Value) (bool, error) {
-			if v.Raw == "" {
+			if v.Raw == "" || v.Kind == "blank" || v.Kind == "missing" {
 				return isTrue(rule.Blank), nil
 			}
-			return labels[strings.ToUpper(v.Raw)], nil
+			display := v.Raw
+			switch v.Kind {
+			case "number":
+				if numLabel != nil {
+					style, _ := strconv.Atoi(v.Style)
+					display = numLabel(v.Raw, style)
+				}
+			case "boolean":
+				if v.Raw == "1" || strings.EqualFold(v.Raw, "true") {
+					display = "TRUE"
+				} else {
+					display = "FALSE"
+				}
+			}
+			return labels[foldTableKey(display)], nil
 		}, nil
 	case "customFilters":
 		var matchers []func(calculator.FormulaValue) bool

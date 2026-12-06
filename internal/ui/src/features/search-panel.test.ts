@@ -173,3 +173,50 @@ test('search advanced field chips refresh when switching workbooks that share th
     dom.restore();
   }
 });
+
+test('refreshHistory ignores stale response from previous workbook after resetWorkbook', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const state = createInitialWorkbookState(1_048_576, 16_384);
+    state.opened = true;
+    state.workbookKey = 'book-old';
+    state.sheet = 'Sheet1';
+    let resolveOld: ((value: unknown) => void) | undefined;
+    const api: ApiClient = ((_url: string, _opts?: unknown, decode?: unknown) =>
+      new Promise((resolve) => {
+        resolveOld = (payload) =>
+          resolve(typeof decode === 'function' ? (decode as (v: unknown) => unknown)(payload) : payload);
+      })) as ApiClient;
+    const panel = new SearchPanel({
+      state,
+      api,
+      toast: () => undefined,
+      copyText: () => true,
+      navigateToCell: async () => undefined,
+      runSearch: () => undefined,
+      cancelSearch: async () => undefined,
+    });
+    const inflight = panel.refreshHistory();
+    panel.resetWorkbook();
+    state.workbookKey = 'book-new';
+    resolveOld?.({
+      items: [
+        {
+          query: 'secret-old',
+          mode: 'value',
+          scope: 'all',
+          sheet: '',
+          hits: 3,
+          truncated: false,
+          updated: '2026-12-06T00:00:00Z',
+        },
+      ],
+    });
+    await inflight;
+    assert.deepEqual(state.serverSearchHistory, []);
+    const list = document.getElementById('searchHistoryList');
+    assert.equal(list?.children.length ?? 0, 0);
+  } finally {
+    dom.restore();
+  }
+});

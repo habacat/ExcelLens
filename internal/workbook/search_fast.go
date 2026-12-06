@@ -18,6 +18,10 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"excellens/internal/excelformula"
 )
 
 var (
@@ -254,19 +258,24 @@ type searchMatcher struct {
 	mode              string
 	query             searchTextQuery
 	refSheet          string
+	refSheetKey       string
+	sameSheet         bool
 	relativeDependent bool
-	qualified         *regexp.Regexp
-	unqualified       *regexp.Regexp
+	cellPattern       *regexp.Regexp
 	currentSheet      string
 	targetCol         int
 	targetRow         int
 }
 
 func newSearchMatcher(sheetName, query, mode string) (searchMatcher, error) {
-	m := searchMatcher{mode: mode, query: newSearchTextQuery(query), refSheet: sheetName, currentSheet: sheetName}
+	lowerQuery := query
+	if mode == "reference" {
+		lowerQuery = strings.ToLower(query)
+	}
+	m := searchMatcher{mode: mode, query: newSearchTextQuery(lowerQuery), refSheet: sheetName, currentSheet: sheetName}
 	// A translated address can change even a one-letter or a whole-column
 	// substring. Only a function token ending in '(' is invariant under fill.
-	function, call := strings.CutSuffix(query, "(")
+	function, call := strings.CutSuffix(lowerQuery, "(")
 	m.relativeDependent = !call || function == "" || strings.IndexFunc(function, func(c rune) bool {
 		return (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_' && c != '.'
 	}) >= 0
@@ -275,7 +284,16 @@ func newSearchMatcher(sheetName, query, mode string) (searchMatcher, error) {
 	}
 	ref := query
 	if bang := strings.LastIndex(ref, "!"); bang >= 0 {
-		m.refSheet = strings.ReplaceAll(strings.Trim(ref[:bang], "'"), "''", "'")
+		rawSheet := ref[:bang]
+		if len(rawSheet) >= 2 && rawSheet[0] == '\'' && rawSheet[len(rawSheet)-1] == '\'' {
+			rawSheet = strings.ReplaceAll(rawSheet[1:len(rawSheet)-1], "''", "'")
+		} else if strings.ContainsAny(rawSheet, "'!") {
+			return m, errors.New("引用追踪地址无效")
+		}
+		if rawSheet == "" || strings.ContainsAny(rawSheet, "[]:") {
+			return m, errors.New("引用追踪地址无效")
+		}
+		m.refSheet = rawSheet
 		ref = ref[bang+1:]
 	}
 	col, row, err := ParseCellRef(ref)
@@ -285,12 +303,60 @@ func newSearchMatcher(sheetName, query, mode string) (searchMatcher, error) {
 	}
 	c := regexp.QuoteMeta(ColumnName(col))
 	r := regexp.QuoteMeta(itoa(row))
-	m.unqualified = regexp.MustCompile(`(?i)(^|[^A-Z0-9_.!])\$?` + c + `\$?` + r + `([^A-Z0-9_.]|$)`)
-	quoted := regexp.QuoteMeta(strings.ReplaceAll(m.refSheet, "'", "''"))
-	plain := regexp.QuoteMeta(m.refSheet)
-	m.qualified = regexp.MustCompile(`(?i)(?:'` + quoted + `'|` + plain + `)!\$?` + c + `\$?` + r + `([^A-Z0-9_.]|$)`)
+	m.cellPattern = regexp.MustCompile(`(?i)\$?` + c + `\$?` + r + `([^A-Z0-9_.]|$)`)
+	m.refSheetKey = excelformula.FoldString(m.refSheet)
+	m.sameSheet = excelformula.FoldString(m.currentSheet) == m.refSheetKey
 	m.relativeDependent = true
 	return m, nil
+}
+
+func isUnquotedSheetRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '.'
+}
+
+func parseFormulaSheetBeforeBang(formula string, bangPos int) (sheet string, ok bool) {
+	if bangPos <= 0 {
+		return "", false
+	}
+	if formula[bangPos-1] == '\'' {
+		i := bangPos - 2
+		for i >= 0 {
+			if formula[i] == '\'' {
+				if i > 0 && formula[i-1] == '\'' {
+					i -= 2
+					continue
+				}
+				inner := strings.ReplaceAll(formula[i+1:bangPos-1], "''", "'")
+				if inner == "" || strings.ContainsAny(inner, "[]:") {
+					return "", false
+				}
+				if i > 0 && (formula[i-1] == ':' || formula[i-1] == ']') {
+					return "", false
+				}
+				return inner, true
+			}
+			i--
+		}
+		return "", false
+	}
+	pos := bangPos
+	for pos > 0 {
+		r, size := utf8.DecodeLastRuneInString(formula[:pos])
+		if !isUnquotedSheetRune(r) {
+			break
+		}
+		pos -= size
+	}
+	if pos == bangPos {
+		return "", false
+	}
+	if pos > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(formula[:pos])
+		if prev == ']' || prev == ':' || prev == '\'' {
+			return "", false
+		}
+	}
+	return formula[pos:bangPos], true
 }
 
 func (m searchMatcher) matchFormula(formula string) bool {
@@ -298,10 +364,27 @@ func (m searchMatcher) matchFormula(formula string) bool {
 		return m.query.contains(formula)
 	}
 	formula = stripFormulaStringLiterals(formula)
-	if m.qualified.MatchString(formula) {
+	locs := m.cellPattern.FindAllStringIndex(formula, -1)
+	for _, loc := range locs {
+		start := loc[0]
+		if start > 0 && formula[start-1] == '!' {
+			if qual, ok := parseFormulaSheetBeforeBang(formula, start-1); ok && excelformula.FoldString(qual) == m.refSheetKey {
+				return true
+			}
+			continue
+		}
+		if !m.sameSheet {
+			continue
+		}
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(formula[:start])
+			if isUnquotedSheetRune(prev) || prev == '\'' || prev == ']' {
+				continue
+			}
+		}
 		return true
 	}
-	return strings.EqualFold(m.currentSheet, m.refSheet) && m.unqualified.MatchString(formula)
+	return false
 }
 
 func fastTagEnd(b []byte, start int) int {

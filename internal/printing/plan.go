@@ -71,10 +71,7 @@ func New(ctx context.Context, source *workbook.PrintSource, options Options) (*P
 		}
 	}
 	if r.fit != nil {
-		r.scale = big.NewRat(4, 1)
-		if r.fit.Width == 0 && r.fit.Height == 0 {
-			r.scale = big.NewRat(1, 1)
-		}
+		r.scale = big.NewRat(1, 1)
 		for _, region := range regions {
 			for _, axis := range []struct {
 				name                    string

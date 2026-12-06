@@ -186,48 +186,32 @@ func (w *streamTransaction) reserve(end int64) error {
 	if end > formats.CheckpointBytes {
 		return ErrCapacity
 	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := w.ctx.Err(); err != nil {
-			return err
-		}
-		gate, err := w.lease.store.lock(".store.lock")
-		if errors.Is(err, ErrBusy) && time.Now().Before(deadline) {
-			timer := time.NewTimer(5 * time.Millisecond)
-			select {
-			case <-w.ctx.Done():
-				timer.Stop()
-				return w.ctx.Err()
-			case <-timer.C:
-				continue
-			}
-		}
-		if err != nil {
-			return err
-		}
-		_, used, err := w.lease.store.usage()
-		next := w.reserved
-		if err == nil {
-			growth := min((end-w.reserved+formats.CheckpointStreamReserve-1)/formats.CheckpointStreamReserve*formats.CheckpointStreamReserve, formats.CheckpointBytes-used, formats.CheckpointBytes-w.reserved)
-			if growth < end-w.reserved {
-				err = ErrCapacity
-			} else {
-				next += growth
-			}
-		}
-		if err == nil {
-			info, statErr := w.lease.data.Stat()
-			err = statErr
-			if err == nil && info.Size() != w.reserved {
-				err = ErrCorrupt
-			}
-		}
-		if err == nil {
-			err = w.lease.data.Truncate(next)
-			if err == nil {
-				w.reserved = next
-			}
-		}
-		return errors.Join(err, releaseLock(gate))
+	gate, err := w.lease.store.lockGate(w.ctx)
+	if err != nil {
+		return err
 	}
+	_, used, err := w.lease.store.usage()
+	next := w.reserved
+	if err == nil {
+		growth := min((end-w.reserved+formats.CheckpointStreamReserve-1)/formats.CheckpointStreamReserve*formats.CheckpointStreamReserve, formats.CheckpointBytes-used, formats.CheckpointBytes-w.reserved)
+		if growth < end-w.reserved {
+			err = ErrCapacity
+		} else {
+			next += growth
+		}
+	}
+	if err == nil {
+		info, statErr := w.lease.data.Stat()
+		err = statErr
+		if err == nil && info.Size() != w.reserved {
+			err = ErrCorrupt
+		}
+	}
+	if err == nil {
+		err = w.lease.data.Truncate(next)
+		if err == nil {
+			w.reserved = next
+		}
+	}
+	return errors.Join(err, releaseLock(gate))
 }

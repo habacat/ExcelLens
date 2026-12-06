@@ -271,7 +271,8 @@ func TestLiveSQLSchemaQualificationOracleJoinSQLServerUnionAndCasing(t *testing.
 		t.Fatalf("oracle page-0 missing FETCH FIRST: %s", gotOra)
 	}
 
-	// 3. SQL Server UNION ALL without ORDER BY uses ORDER BY (SELECT NULL).
+	// 3. SQL Server UNION ALL without ORDER BY avoids invalid Msg 104 ORDER BY (SELECT NULL)
+	// and caps per-arm + combined rows via TOP (n) CTE / derived table.
 	mssql := Connection{engine: Engine{ID: "sqlserver"}}
 	ssUnion, err := ParseSelectedQuery(pubOrders, sel, `SELECT id FROM public.orders UNION ALL SELECT id FROM audit.orders`)
 	if err != nil {
@@ -281,8 +282,28 @@ func TestLiveSQLSchemaQualificationOracleJoinSQLServerUnionAndCasing(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gotSS, "ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 101 ROWS ONLY") {
-		t.Fatalf("sqlserver UNION ALL fallback unexpected: %s", gotSS)
+	if strings.Contains(gotSS, "ORDER BY (SELECT NULL)") {
+		t.Fatalf("sqlserver UNION ALL emitted invalid Msg 104 ORDER BY (SELECT NULL): %s", gotSS)
+	}
+	wantSS := `WITH [_excellens_union]([c0]) AS (SELECT TOP (101) [id] FROM [public].[orders] UNION ALL SELECT TOP (101) [id] FROM [audit].[orders]) SELECT TOP (101) [c0] AS [id] FROM [_excellens_union]`
+	if gotSS != wantSS {
+		t.Fatalf("sqlserver UNION ALL unexpected:\ngot:  %s\nwant: %s", gotSS, wantSS)
+	}
+	ssAggUnion, err := ParseSelectedQuery(pubOrders, sel, `SELECT COUNT(*) FROM public.orders UNION ALL SELECT COUNT(*) FROM audit.orders`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSSAgg, _, err := mssql.compileQuery(ssAggUnion, 0, 101)
+	if err != nil || !strings.Contains(gotSSAgg, `[c0] AS [COUNT(*)]`) {
+		t.Fatalf("sqlserver unnamed aggregate UNION ALL unexpected (err=%v): %s", err, gotSSAgg)
+	}
+	ssOrdUnion, err := ParseSelectedQuery(pubOrders, sel, `SELECT id FROM public.orders UNION ALL SELECT id FROM audit.orders ORDER BY id DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSSOrd, _, err := mssql.compileQuery(ssOrdUnion, 0, 101)
+	if err != nil || strings.Contains(gotSSOrd, "TOP (101)") || !strings.HasSuffix(gotSSOrd, "ORDER BY [id] DESC OFFSET 0 ROWS FETCH NEXT 101 ROWS ONLY") {
+		t.Fatalf("sqlserver ordered UNION ALL unexpected (err=%v): %s", err, gotSSOrd)
 	}
 
 	// 4. Unquoted alias & qualifier casing normalization on case-sensitive DBs.

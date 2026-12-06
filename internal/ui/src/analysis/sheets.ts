@@ -577,37 +577,61 @@ export class AnalysisSheetsController {
           tr.append(th);
           return;
         }
+        let currentName = name;
         const input = document.createElement('input');
         input.value = name;
         input.title = localize('ui.sheets.clickEditColumnNamesWill');
         input.addEventListener('change', () => {
-          const cols = [...data.columns];
           const trimmed = input.value.trim();
           if (!trimmed) {
-            input.value = name;
+            input.value = currentName;
             return;
           }
-          cols[j] = trimmed;
+          if (trimmed === currentName) {
+            input.value = trimmed;
+            return;
+          }
+          const book = state.fingerprint;
+          const openSerial = state.openSerial;
           void this.queueWrite(async () => {
+            const cols = [...data.columns];
+            cols[j] = trimmed;
             const rev = state.sheetRevisions.get(id) ?? 0;
             const result = await post('/api/analysis/sheet/columns', {
               id,
               columns: cols,
               expectedRevision: rev,
-            });
-            state.sheetRevisions.set(id, rev + 1);
-            state.reportCache.clear();
+              workbookKey: book,
+            }).then(decodeSheetRevisionResponse);
+            data.columns = cols;
+            currentName = trimmed;
+            if (book === state.fingerprint) {
+              state.sheetRevisions.set(id, result.revision);
+              state.reportCache.clear();
+            }
             return result;
           })
             .then(() => {
-              data.columns = cols;
+              if (book !== state.fingerprint || openSerial !== state.openSerial) return;
               state.undoHistory.delete(id);
-              this.updateSheetHistoryButtons();
-              void refreshWorkspace();
+              if (state.opened && state.loadedSheet === id) {
+                this.updateSheetHistoryButtons();
+              }
+              if (state.opened) {
+                void refreshWorkspace();
+              }
             })
             .catch(async () => {
-              input.value = name;
-              await this.loadSheet(id, page);
+              input.value = currentName;
+              if (
+                book === state.fingerprint &&
+                openSerial === state.openSerial &&
+                state.opened &&
+                state.tab === 'sheets' &&
+                state.loadedSheet === id
+              ) {
+                await this.loadSheet(id, state.sheetPage);
+              }
             });
         });
         th.append(input);

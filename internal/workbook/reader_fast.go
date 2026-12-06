@@ -557,15 +557,16 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 		formula := ""
 		if bytes.Contains(body, fastFTag) {
 			if ftag, fbody, ok := fastElementBytes(body, fastFTag, fastFCloseTag); ok {
+				if bytes.IndexByte(ftag, '&') >= 0 {
+					return fallback()
+				}
 				hasFormula = true
 				fType, _, fSI := parseFormulaAttrs(ftag)
 				sharedFormula = bytes.Equal(fType, fastSharedVal)
 				if options.IncludeFormula {
-					if len(fbody) > 0 {
-						fText := xmlUnescape(fbody)
-						if fText != "" {
-							formula = "=" + strings.TrimSpace(fText)
-						}
+					fText := strings.TrimSpace(xmlUnescape(fbody))
+					if fText != "" {
+						formula = "=" + fText
 					} else if sharedFormula {
 						si := string(fSI)
 						if anchor, ok := idx.SharedAnchors[si]; ok {

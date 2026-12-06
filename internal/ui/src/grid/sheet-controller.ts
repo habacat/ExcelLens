@@ -260,6 +260,7 @@ export function searchKey(mode: string, scope: string, query: string, sheet: str
 export class SheetController {
   readonly conditional: SheetConditionalStats;
   private readonly d: SheetControllerDeps;
+  private freezeSerial = 0;
 
   constructor(deps: SheetControllerDeps) {
     this.d = deps;
@@ -903,25 +904,34 @@ export class SheetController {
     if (!S.indexReady || !S.sheet) return;
     const sheet = S.sheet;
     const epoch = S.sheetEpoch;
+    const serial = ++this.freezeSerial;
     try {
       await api('/api/view', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheet, rows, cols }),
       });
-      if (epoch !== S.sheetEpoch) return;
+      if (epoch !== S.sheetEpoch || sheet !== S.sheet || serial !== this.freezeSerial) return;
       S.freeze = { rows, cols };
       const frozenPanes = getFrozenPanes();
       frozenPanes.reset();
       this.updateFreezeUI();
       invalidateViewport();
       updateCanvasSize();
-      await loadViewport(true);
+      await loadViewport(true, epoch);
+      if (epoch !== S.sheetEpoch || sheet !== S.sheet || serial !== this.freezeSerial) return;
       frozenPanes.schedule(true);
       panels.pictures?.schedule();
       closeDialog('freezeDialog');
     } catch (error: unknown) {
-      toast(localize('ui.sheetController.failedSaveFrozenPane', { detail: errorMessage(error) }), 'error');
+      if (
+        epoch === S.sheetEpoch &&
+        sheet === S.sheet &&
+        serial === this.freezeSerial &&
+        !(error instanceof Error && error.name === 'AbortError')
+      ) {
+        toast(localize('ui.sheetController.failedSaveFrozenPane', { detail: errorMessage(error) }), 'error');
+      }
     }
   }
 
@@ -1448,13 +1458,17 @@ export class SheetController {
       toast(localize('ui.sheetController.switchedNormalTextView'));
       return;
     }
+    const sheet = S.sheet;
+    const epoch = S.sheetEpoch;
     if (S.autoFilter) {
-      ++S.textHeaderRevision;
+      const rev = ++S.textHeaderRevision;
       S.autoFilter = null;
-      S.autoFiltersBySheet.set(S.sheet, null);
-      S.sortKeysBySheet.delete(S.sheet);
-      S.sortHeaderBySheet.delete(S.sheet);
+      S.autoFiltersBySheet.set(sheet, null);
+      S.sortKeysBySheet.delete(sheet);
+      S.sortHeaderBySheet.delete(sheet);
+      this.updateAutoFilterButton();
       if (S.filterId) await this.clearFilter();
+      if (S.sheet !== sheet || S.sheetEpoch !== epoch || S.textHeaderRevision !== rev) return;
       this.refreshAutoFilterHeaders();
       toast(localize('ui.sheetController.automaticFilterDisabled'));
     } else {
@@ -1463,7 +1477,9 @@ export class SheetController {
         await this.applyTextTableHeader(row);
         return;
       }
+      const rev = ++S.textHeaderRevision;
       if (S.filterId) await this.clearFilter();
+      if (S.sheet !== sheet || S.sheetEpoch !== epoch || S.textHeaderRevision !== rev) return;
       S.autoFilter = {
         row,
         startCol: 1,
@@ -1472,7 +1488,7 @@ export class SheetController {
         sortColumn: 0,
         descending: false,
       };
-      S.autoFiltersBySheet.set(S.sheet, S.autoFilter);
+      S.autoFiltersBySheet.set(sheet, S.autoFilter);
       this.refreshAutoFilterHeaders();
       toast(localize('ui.sheetController.rowSetAsHeaderClick', { row }), 'success');
     }
@@ -1966,6 +1982,12 @@ export class SheetController {
       S.columnOverrides = { ...config.layout.columnVisibility };
       setDisplayFontSelection(config.layout.font);
       S.showStyles = config.showStyles;
+      if (!S.showStyles) {
+        if (S.conditionalStatsJob) this.conditional.cancelConditionalStats(true, false);
+        else this.conditional.updateConditionalStatsUI('');
+      } else {
+        S.tilesSkippedConditional = false;
+      }
       S.showFormulas = config.showFormulas;
       S.zoom = config.zoom;
       S.freeze = { ...config.freeze };
@@ -2051,6 +2073,16 @@ export class SheetController {
         frozenPanes.schedule(true);
         requireEl('filterStatus').hidden = true;
         requireButton('clearFilterBtn').disabled = true;
+      }
+      if (
+        S.showStyles &&
+        S.conditionalStatsState !== 'done' &&
+        S.conditionalStatsState !== 'not_needed' &&
+        !S.conditionalStatsJob
+      ) {
+        void this.conditional.startConditionalStats(sheet, epoch, {
+          refreshOnReady: Boolean(S.viewportData?.data.conditionalStatsPending),
+        });
       }
       panels.pictures?.schedule();
       return true;

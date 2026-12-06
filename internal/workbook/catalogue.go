@@ -114,7 +114,7 @@ func catalogueNamespace(value string) bool {
 }
 
 func catalogueScopeKey(scope, name string) string {
-	return strings.ToLower(scope) + "\x00" + strings.ToLower(name)
+	return foldWorkbookNameKey(scope) + "\x00" + foldWorkbookNameKey(name)
 }
 
 type catalogueResolver struct {
@@ -446,7 +446,7 @@ func (r *catalogueResolver) tableKey(name string) string {
 	if r.w.Format == "xls" {
 		return name // TableFeatureType.rgbName is case-sensitive in every locale.
 	}
-	return strings.ToLower(name)
+	return foldWorkbookNameKey(name)
 }
 
 func (r *catalogueResolver) table(item CatalogueItem, slice string) ([]CatalogueArea, error) {

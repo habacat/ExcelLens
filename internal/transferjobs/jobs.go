@@ -4,6 +4,7 @@ package transferjobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -81,7 +82,43 @@ func (s *Manager) Start(file, id, action string, run func(context.Context, local
 	ctx, cancel := context.WithCancel(context.Background())
 	s.jobs, s.cancel, s.done = jobs, cancel, make(chan struct{})
 	go func() {
-		defer cancel()
+		var result Result
+		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("传输任务内部异常：%v", r)
+			}
+			cancel()
+			s.mu.Lock()
+			current := &s.jobs[0]
+			if current.Transaction == "cancelling" && err == nil {
+				err = context.Canceled
+			}
+			current.Transaction = "finished"
+			current.Finished = time.Now().UTC()
+			if err != nil {
+				current.State, current.Error, current.failure = "failed", err.Error(), err
+				if errors.Is(err, context.Canceled) {
+					current.State = "cancelled"
+					if err.Error() == context.Canceled.Error() {
+						current.Error = "已取消"
+					}
+				}
+			} else {
+				if result.Notice.Key != "" {
+					result.Message = result.Notice.Text(i18n.Default)
+				}
+				current.State, current.Result = "done", result
+			}
+			s.save(file, s.jobs)
+			done := s.done
+			s.cancel, s.done = nil, nil
+			if finished != nil {
+				finished()
+			}
+			s.mu.Unlock()
+			close(done)
+		}()
 		s.mu.Lock()
 		if s.jobs[0].Transaction == "preparing" {
 			s.jobs[0].Transaction = "cancellable"
@@ -99,34 +136,7 @@ func (s *Manager) Start(file, id, action string, run func(context.Context, local
 				return nil
 			},
 		}
-		result, err := run(ctx, options)
-		s.mu.Lock()
-		current := &s.jobs[0]
-		if current.Transaction == "cancelling" && err == nil {
-			err = context.Canceled
-		}
-		current.Transaction = "finished"
-		current.Finished = time.Now().UTC()
-		if err != nil {
-			current.State, current.Error, current.failure = "failed", err.Error(), err
-			if errors.Is(err, context.Canceled) {
-				current.State = "cancelled"
-				if err == context.Canceled {
-					current.Error = "已取消"
-				}
-			}
-		} else {
-			if result.Notice.Key != "" {
-				result.Message = result.Notice.Text(i18n.Default)
-			}
-			current.State, current.Result = "done", result
-		}
-		s.save(file, s.jobs)
-		done := s.done
-		s.cancel, s.done = nil, nil
-		s.mu.Unlock()
-		finished()
-		close(done)
+		result, err = run(ctx, options)
 	}()
 	return job, nil
 }

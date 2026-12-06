@@ -46,9 +46,9 @@ func makeSQLTypedKeyPtr(c *sqlCell, exists, textAmounts bool) sqlTypedKey {
 		return sqlTypedKey{kind: 't', text: c.raw}
 	case "b":
 		if c.raw == "1" || strings.EqualFold(c.raw, "true") {
-			return sqlTypedKey{kind: 'b', text: "1"}
+			return sqlTypedKey{kind: 'b', text: "TRUE"}
 		}
-		return sqlTypedKey{kind: 'b', text: "0"}
+		return sqlTypedKey{kind: 'b', text: "FALSE"}
 	case "d":
 		return sqlTypedKey{kind: 'd', text: c.raw}
 	case "e":

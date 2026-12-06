@@ -280,14 +280,51 @@ func CollectDiskPlans(rules []RulePlanInput) []StatPlan {
 	var plans []StatPlan
 	seen := map[string]bool{}
 	for _, rule := range rules {
+		var cols []int
+		seenCols := map[int]bool{}
+		addCol := func(c int) {
+			if c > 0 && !seenCols[c] {
+				seenCols[c] = true
+				cols = append(cols, c)
+			}
+		}
+		addCol(rule.AnchorCol)
+		for _, area := range rule.Ranges {
+			for c := area.Col; c <= area.EndCol; c++ {
+				addCol(c)
+				if len(cols) >= formats.ConditionalStatsPlans+2 {
+					break
+				}
+			}
+			if len(cols) >= formats.ConditionalStatsPlans+2 {
+				break
+			}
+		}
 		var walk func(*Expression[EvalValue])
 		walk = func(n *Expression[EvalValue]) {
 			if n == nil || len(plans) >= formats.ConditionalStatsPlans {
 				return
 			}
 			if n.Kind == Call {
-				if q, ok := AnalyzeStatQuery(n, rule.AnchorRow, rule.AnchorCol, rule.Ranges, rule.AnchorRow, rule.AnchorCol); ok && q.Plan.Strategy.NeedsDiskIndex() {
+				firstKey := ""
+				for idx, col := range cols {
+					if len(plans) >= formats.ConditionalStatsPlans {
+						break
+					}
+					q, ok := AnalyzeStatQuery(n, rule.AnchorRow, rule.AnchorCol, rule.Ranges, rule.AnchorRow, col)
+					if !ok || !q.Plan.Strategy.NeedsDiskIndex() {
+						if idx == 0 {
+							break
+						}
+						continue
+					}
 					key := q.Plan.Key()
+					if idx == 0 {
+						firstKey = key
+					} else if key == firstKey {
+						// Column-invariant (absolute target column); remaining columns produce the same plan.
+						break
+					}
 					if !seen[key] {
 						seen[key] = true
 						plans = append(plans, q.Plan)

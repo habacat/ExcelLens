@@ -27,6 +27,7 @@ type compositionPreviewCell struct {
 	SharedFormula bool   `json:"sharedFormula,omitempty"`
 	Style         int    `json:"style"`
 	ValueColor    string `json:"valueColor,omitempty"`
+	SourceType    string `json:"-"`
 }
 
 type compositionPreviewRecord struct {
@@ -84,7 +85,7 @@ func compositionPreviewRows(ctx context.Context, source *compositionSnapshot, li
 		out := compositionPreviewRecord{Sequence: row.Sequence, Input: row.Input, Row: row.Row, Position: row.Position, Cells: make([]compositionPreviewCell, len(row.Cells))}
 		for i, cell := range row.Cells {
 			data := cell.Data
-			out.Cells[i] = compositionPreviewCell{Column: cell.Column, SourceColumn: cell.SourceColumn, Exists: cell.Exists, Ref: strings.Clone(data.Ref), Raw: strings.Clone(data.Raw), Display: strings.Clone(data.Display), Type: strings.Clone(data.Type), Formula: strings.Clone(data.Formula), HasFormula: data.HasFormula, CacheMissing: data.CacheMissing, SharedFormula: data.SharedFormula, Style: data.Style, ValueColor: strings.Clone(data.ValueColor)}
+			out.Cells[i] = compositionPreviewCell{Column: cell.Column, SourceColumn: cell.SourceColumn, Exists: cell.Exists, Ref: strings.Clone(data.Ref), Raw: strings.Clone(data.Raw), Display: strings.Clone(data.Display), Type: strings.Clone(data.Type), Formula: strings.Clone(data.Formula), HasFormula: data.HasFormula, CacheMissing: data.CacheMissing, SharedFormula: data.SharedFormula, Style: data.Style, ValueColor: strings.Clone(data.ValueColor), SourceType: strings.Clone(data.SourceType)}
 		}
 		encoded, err := json.Marshal(out)
 		if err != nil {

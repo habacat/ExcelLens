@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -1268,7 +1269,13 @@ func scanWorksheetChunks(src *worksheetChunkSource, total int64, cancel <-chan s
 							ref := xmlAttribute(tag, "ref")
 							if id != "" && len(ref) > 0 && !info.selfClosing {
 								anchorID = id
-								anchorRef = string(currentCellRef)
+								if len(currentCellRef) > 0 {
+									anchorRef = string(currentCellRef)
+								} else if cellColumn > 0 && rowNumber > 0 {
+									anchorRef = ColumnName(cellColumn) + strconv.Itoa(rowNumber)
+								} else {
+									anchorRef = ""
+								}
 								inAnchorFormula = true
 								formulaText = formulaText[:0]
 							}

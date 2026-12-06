@@ -176,16 +176,17 @@ func (w *Workbook) InspectSelection(ctx context.Context, idx *SheetIndex, opt In
 	}
 	defer file.Close()
 	var reuse []byte
-	var seen map[string]struct {
-		first SearchResult
-		count int
+	type duplicateFirst struct {
+		first   SearchResult
+		raw     string
+		style   int
+		numeric bool
+		count   int
 	}
+	var seen map[string]duplicateFirst
 	var seenBytes int64
 	if opt.Mode == "duplicates" {
-		seen = make(map[string]struct {
-			first SearchResult
-			count int
-		}, minInt(idx.RowCount(), 32768))
+		seen = make(map[string]duplicateFirst, minInt(idx.RowCount(), 32768))
 	}
 	add := func(hit SearchResult) {
 		if len(result.Matches) < opt.Limit {
@@ -268,19 +269,45 @@ func (w *Workbook) InspectSelection(ctx context.Context, idx *SheetIndex, opt In
 					if len(seen) >= 500_000 {
 						return result, errors.New("本列不同值超过50万，请先缩小行范围或使用精确筛选")
 					}
-					seen[key] = struct {
-						first SearchResult
-						count int
-					}{first: previewCellResult(number, cell), count: 1}
+					numeric := cell.Type == "" || cell.Type == "n"
+					raw := ""
+					if numeric {
+						raw = cell.Raw
+					}
+					seen[key] = duplicateFirst{
+						first:   previewCellResult(number, cell),
+						raw:     raw,
+						style:   cell.Style,
+						numeric: numeric,
+						count:   1,
+					}
 					continue
 				}
 				if previous.count == 1 {
 					result.DuplicateGroups++
 					result.Matched++
-					add(previous.first)
+					if len(result.Matches) < opt.Limit {
+						hit := previous.first
+						if previous.numeric {
+							formatted := CellData{
+								Ref:     hit.Ref,
+								Col:     hit.Col,
+								Raw:     previous.raw,
+								Display: w.formatNumeric(previous.raw, previous.style),
+								Formula: hit.Formula,
+							}
+							hit = previewCellResult(hit.Row, formatted)
+						}
+						add(hit)
+					}
 				}
 				result.Matched++
-				add(previewCellResult(number, cell))
+				if len(result.Matches) < opt.Limit {
+					if cell.Type == "" || cell.Type == "n" {
+						cell.Display = w.formatNumeric(cell.Raw, cell.Style)
+					}
+					add(previewCellResult(number, cell))
+				}
 				previous.count++
 				seen[key] = previous
 			}

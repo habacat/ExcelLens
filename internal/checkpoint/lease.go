@@ -112,7 +112,7 @@ func (l *Lease) Advance(ctx context.Context, next Advance, payload io.Reader) (M
 		candidate.DataBytes += blockHeaderBytes + next.Bytes
 		// Reserve file length under the cross-process admission lock. The
 		// potentially slow reader then runs without monopolizing that lock.
-		gate, err := l.store.lock(".store.lock")
+		gate, err := l.store.lockGate(ctx)
 		if err != nil {
 			return Manifest{}, err
 		}

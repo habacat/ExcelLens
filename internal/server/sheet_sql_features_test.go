@@ -405,7 +405,7 @@ func TestSheetSQLImplicitAliasBooleanSortCSVEditAndMalformedNumber(t *testing.T)
 	}
 	reqX.SQL = "SELECT flag, COUNT(*) AS n FROM Main GROUP BY flag ORDER BY flag ASC"
 	groupedBool := decodeResponse[sheetSQLResult](t, sqlHTTP(t, aX, reqX))
-	if got := sqlRowStrings(groupedBool); !reflect.DeepEqual(got, [][]string{{"0", "2"}, {"1", "1"}}) {
+	if got := sqlRowStrings(groupedBool); !reflect.DeepEqual(got, [][]string{{"FALSE", "2"}, {"TRUE", "1"}}) {
 		t.Fatalf("boolean GROUP BY inconsistent: %#v", got)
 	}
 }

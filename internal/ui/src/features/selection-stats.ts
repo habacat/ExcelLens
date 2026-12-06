@@ -50,7 +50,7 @@ export interface EditBindingSnapshot {
     readonly id: string;
     readonly binding: unknown;
   };
-  readonly revision: number;
+  readonly revision: string;
   readonly book: string;
 }
 

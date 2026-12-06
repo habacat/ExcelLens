@@ -882,7 +882,7 @@ export class FrozenPanes {
         ) {
           const rd = leftMap.get(visual);
           const row = rd?.number ?? visual;
-          if (!s.filtered && !visible(row)) continue;
+          if (!s.filtered && (row <= nr || !visible(row))) continue;
           const y = rowTop(visual) - origin;
           for (let c = 1; c <= nc; c++) {
             if (s.hiddenColumns.has(c)) continue;

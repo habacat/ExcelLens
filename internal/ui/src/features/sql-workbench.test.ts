@@ -1707,3 +1707,104 @@ test('failed or cancelled re-runs, page-turns, and edit-back restore #sqlNext, #
     dom.restore();
   }
 });
+
+test('SQLPanel apply invalidates stale preview and reusable flags on sibling tabs when revision advances', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let localRevision = '1';
+    const localSource = () => ({
+      book: 'book-edit',
+      sheet: 'Ledger',
+      columns: 2,
+      sheets: ['Ledger'],
+      document: { id: 'doc-1', binding: 'bind-1' },
+      revision: localRevision,
+    });
+
+    const panel = new SQLPanel({
+      api: async <T = unknown>(
+        url: string,
+        init?: { readonly body?: unknown },
+      ): Promise<T> => {
+        if (url === '/api/sheet/sql/views') {
+          const viewsResp: unknown = { views: [] };
+          return viewsResp as T;
+        }
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        if (body.output === 'schema') {
+          const schemaResp: unknown = {
+            sheet: 'Ledger',
+            header: 1,
+            totalRows: 3,
+            totalColumns: 2,
+            sheets: [{ name: 'Ledger', rows: 3, columns: 2 }],
+            columns: [{ position: 1, code: 'C1', name: 'id', type: 'number' }],
+          };
+          return schemaResp as T;
+        }
+        const sql = typeof body.sql === 'string' ? body.sql : '';
+        if (sql.startsWith('UPDATE')) {
+          const updateResp: unknown = {
+            command: 'UPDATE',
+            matched: 1,
+            columns: ['_row', 'id'],
+            rows: [{ number: 2, values: ['2', '99'] }],
+            more: false,
+            plan: { reads: [], operators: [], returned: 1 },
+          };
+          return updateResp as T;
+        }
+        const queryResp: unknown = {
+          command: 'SELECT',
+          columns: ['id'],
+          rows: [{ number: 2, values: ['1'] }],
+          more: false,
+          plan: { reads: [], operators: [], returned: 1 },
+        };
+        return queryResp as T;
+      },
+      source: localSource,
+      analyze: async () => undefined,
+      apply: async () => {
+        localRevision = '2';
+        return true;
+      },
+      locate: () => undefined,
+    });
+
+    panel.openLocal();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const exportBtn = document.getElementById('sqlExport');
+    const newTabBtn = document.getElementById('sqlNewTab');
+    const editor = document.getElementById('sqlInput');
+    const runBtn = document.getElementById('sqlRun');
+    const applyBtn = document.getElementById('sqlApply');
+    assert.ok(exportBtn instanceof HTMLButtonElement);
+    assert.ok(newTabBtn instanceof HTMLButtonElement);
+    assert.ok(editor instanceof HTMLTextAreaElement);
+    assert.ok(runBtn instanceof HTMLButtonElement);
+    assert.ok(applyBtn instanceof HTMLButtonElement);
+    assert.equal(exportBtn.disabled, false, 'Tab 1 SELECT starts reusable at rev 1');
+
+    newTabBtn.click();
+    editor.value = 'UPDATE sheet SET id = 99 WHERE _row = 2';
+    editor.dispatchEvent(new Event('input'));
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(applyBtn.hidden, false, 'Tab 2 UPDATE preview enables #sqlApply');
+
+    applyBtn.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(applyBtn.hidden, true);
+
+    const tabEls = document.querySelectorAll('#sqlTabList .sql-tab');
+    assert.equal(tabEls.length, 2);
+    tabEls[0]?.dispatchEvent(new Event('click', { bubbles: true }));
+    assert.equal(exportBtn.disabled, true, 'Tab 1 result from rev 1 must not stay reusable at rev 2');
+
+    panel.close();
+  } finally {
+    dom.restore();
+  }
+});

@@ -1,0 +1,142 @@
+{
+  "version": "1.25.7",
+  "baseline": {
+    "tag": "v1.25.6",
+    "commit": "1418230a5a6b393598ecd52dc0b819ee4c4a3340"
+  },
+  "auditGroups": {
+    "groupA_workbookIndexStylesArchives": {
+      "status": "resolved",
+      "fixes": [
+        "CachedIndexForRead releases mmap handle on duplicate concurrent build discard",
+        "reference-mode search enforces sheet-name left boundary and SimpleFold equivalence",
+        "parseFilterNumber restricts to plain ASCII decimal numbers and unwraps accounting parentheses on percentages",
+        "BIFF8 formula 0x03 empty string cache, CONTINUE string continuation, and embedded chart BOF..EOF substream skip",
+        "XLSB streaming brtRowHdr print row heights for auto-height and <7.5pt custom rows",
+        "ODS FormatValue=false preserves non-numeric <text:p> Display text",
+        "styles multi-byte escape stepping, quote-state preservation, negative affix deduplication, and unquoted General affixes",
+        "XLSX <f> entity fallback, whitespace-only formula rejection, missing r attribute synthesis, and lazy duplicate formatting",
+        "archives SameFile replacement check and unknown-size RAR SQLite WAL reuse"
+      ],
+      "regressionTests": [
+        "internal/styles/audit_r3_test.go",
+        "internal/workbook/audit_r3_test.go",
+        "TestArchiveDetectsSameSizeModTimeReplacement"
+      ]
+    },
+    "groupB_serverSQLSessionsCalculator": {
+      "status": "resolved",
+      "fixes": [
+        "SQL Server unordered UNION ALL uses per-arm TOP (n) plus outer CTE/subquery TOP (n) without invalid ORDER BY (SELECT NULL)",
+        "parkUnattended and OpenPathForLaunch register old workbook in retiring before Close",
+        "transferjobs Start recovers panics and releases storageMu via finished() before publishing terminal state",
+        "scanCalculatorSelection validates row view upfront and guards rowSpan * colSpan integer overflow",
+        "sheet SQL normalizes boolean cells to TRUE/FALSE across SELECT, GROUP BY, and HAVING",
+        "recipes preview and table composition preserve SourceValue and sql:<kind> source types on saved SQL result sheets",
+        "calculator formula engine recognizes ODS lowercase true booleans and enforces endRow upper bound"
+      ],
+      "regressionTests": [
+        "internal/transferjobs/jobs_audit_test.go",
+        "internal/server/audit_r3_test.go"
+      ]
+    },
+    "groupC_analysisExportPrintingCheckpoint": {
+      "status": "resolved",
+      "fixes": [
+        "analysis recountDistinct retains surviving group and total distinct sets after HAVING, and RunSharded enforces atomic shared MaxDistinct",
+        "QuickSeries propagates errRationalLimit in Add, summary, and Result",
+        "XLSX conditional export tracks quote state across UTF-8 escapes and partial-range formula export rejects orphaned ArrayFormulaMember",
+        "printing FitTo initializes scale at 100% instead of 400%",
+        "checkpoint store lock adds bounded context-aware backoff and ReplaceEditJournal writes manifest.bak first and truncates alternate slot on failure"
+      ],
+      "regressionTests": [
+        "internal/analysis/audit_r3_test.go",
+        "internal/export/audit_r3_test.go",
+        "internal/printing/audit_r3_test.go",
+        "internal/checkpoint/audit_r3_test.go"
+      ]
+    },
+    "groupD_opcEditfileCalculatorConditional": {
+      "status": "resolved",
+      "fixes": [
+        "OPC writer clones Extra and strips existing 0x0001 ZIP64 blocks before CreateHeader/CreateRaw",
+        "insertedFormats expands worksheet <dimension> when inserting styled rows/columns beyond prior bounds",
+        "non-top-left merge transfers preserve row namespace attributes and finishCellStructure inspects updated parts",
+        "table resize clips/prunes out-of-bounds <sortState> on shrink, evaluates filter visibility on formatted labels, and validates absorbed headers",
+        "incremental recalculation seeds volatile formulas; worksheet formulas preserve dynamic-array range arguments and multi-cell OFFSET spills",
+        "RewriteReferences blocks quoted 3D/external sheet references; 1900 serial 0..60 dates and SEARCH/TEXTSPLIT/UNIQUE folding/error normalization aligned",
+        "conditional CollectDiskPlans enumerates multi-column relative rules and OpenExisting pins reader before Stat"
+      ],
+      "regressionTests": [
+        "internal/opc/audit_r3_test.go",
+        "internal/conditional/audit_r3_test.go",
+        "internal/calculator/audit_r3_test.go",
+        "internal/editfile/audit_r3_test.go"
+      ]
+    },
+    "groupE_frontendAndWindowsTray": {
+      "status": "resolved",
+      "fixes": [
+        "selection stats preserves string revision for Go ,string JSON decoding",
+        "recovery journal fork rollback clears stale inflight transaction and importCopy stages records in pending",
+        "formula completion symbol cache key includes document revision",
+        "floating pictures use virtual scroll offset and frozen left pane skips pinned corner rows",
+        "freeze panes, AutoFilter toggle, named-view conditional stats, and search history enforce sheet/workbook epoch guards",
+        "SQL workbench releases orphaned snapshots on early exit, resets preempted tab status, and invalidates sibling tab state on apply",
+        "analysis scratch sheet column renames compose sequentially inside queueWrite with workbookKey and session guards",
+        "Windows tray clears menuOpen immediately after TrackPopupMenu to honor deferred WM_CLOSE and binds Owner hwnd on GetOpenFileNameW"
+      ],
+      "regressionTests": [
+        "internal/ui/src/core/recovery.test.ts",
+        "internal/ui/src/features/selection-stats.test.ts",
+        "internal/ui/src/features/search-panel.test.ts",
+        "internal/ui/src/editing/formula-entry.test.ts",
+        "internal/ui/src/features/sql-workbench.test.ts"
+      ]
+    }
+  },
+  "staticAnalysis": {
+    "golangciLintFullRepo": {
+      "linters": [
+        "govet",
+        "staticcheck",
+        "ineffassign",
+        "unused",
+        "bodyclose",
+        "durationcheck",
+        "sqlclosecheck",
+        "rowserrcheck",
+        "copyloopvar",
+        "bidichk",
+        "asciicheck"
+      ],
+      "issues": 0
+    },
+    "golangciLintIncremental": {
+      "linters": [
+        "errorlint",
+        "nilerr"
+      ],
+      "issues": 0
+    },
+    "linuxAmd64PureGoBuild": "PASS",
+    "frontendTests": {
+      "passed": 719,
+      "failed": 0
+    },
+    "indexTimingTests": {
+      "passed": 9,
+      "failed": 0
+    }
+  },
+  "preTagReceiptsIncludedInSourceTag": [
+    "validation/1.25.7/check.json",
+    "validation/1.25.7/check-race.json",
+    "validation/1.25.7/workflow-verification.json"
+  ],
+  "boundariesNotExecuted": [
+    "Desktop GUI and native Microsoft Excel / WPS visual manual QA",
+    "Live external database instance connections (PostgreSQL/MariaDB/MySQL/Oracle/SQL Server/ClickHouse)"
+  ],
+  "result": "PASS"
+}

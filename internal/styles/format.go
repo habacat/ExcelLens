@@ -123,11 +123,13 @@ func formatZeroSectionDash(section string) (string, bool) {
 	for i := 0; i < len(section); i++ {
 		c := section[i]
 		if escaped {
+			_, size := utf8.DecodeRuneInString(section[i:])
 			if c == '-' {
 				dashCount++
 			} else if c != ' ' && c != '\t' {
 				otherLiteral = true
 			}
+			i += size - 1
 			escaped = false
 			continue
 		}
@@ -160,7 +162,8 @@ func formatZeroSectionDash(section string) (string, bool) {
 		if c == '_' || c == '*' {
 			// Alignment consumes the next rune/character; it does not print.
 			if i+1 < len(section) {
-				i++
+				_, size := utf8.DecodeRuneInString(section[i+1:])
+				i += size
 			}
 			continue
 		}
@@ -181,23 +184,25 @@ func formatZeroSectionDash(section string) (string, bool) {
 func SplitFormatSections(format string) []string {
 	parts := make([]string, 0, 4)
 	start := 0
-	quoted, escaped := false, false
+	quoted := false
 	bracket := 0
 	for i := 0; i < len(format); i++ {
 		c := format[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' || c == '_' || c == '*' {
-			escaped = true
+		if quoted {
+			if c == '"' {
+				quoted = false
+			}
 			continue
 		}
 		if c == '"' {
-			quoted = !quoted
+			quoted = true
 			continue
 		}
-		if quoted {
+		if c == '\\' || c == '_' || c == '*' {
+			if i+1 < len(format) {
+				_, size := utf8.DecodeRuneInString(format[i+1:])
+				i += size
+			}
 			continue
 		}
 		if c == '[' {

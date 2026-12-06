@@ -209,7 +209,10 @@ export class SheetConditionalStats {
     S.conditionalStatsJob = 'starting';
     try {
       const start = await this.getConditionalStatsRequests().start(sheetName);
-      if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) return;
+      if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) {
+        if (seq === S.conditionalStatsSeq) S.conditionalStatsJob = null;
+        return;
+      }
       if (!start.needed) {
         S.conditionalStatsJob = null;
         this.updateConditionalStatsUI('not_needed');
@@ -236,7 +239,10 @@ export class SheetConditionalStats {
       const baseLabel = start.damaged ? localize('ui.sheetConditionalStats.conditionalStatisticsBeingRebuilt') : localize('ui.sheetConditionalStats.conditionalStatisticsBeingCalculated');
       this.updateConditionalStatsUI(start.status || 'running', baseLabel, { canCancel: true });
       const poll = async (): Promise<void> => {
-        if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !S.showStyles) return;
+        if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !S.showStyles) {
+          if (seq === S.conditionalStatsSeq) S.conditionalStatsJob = null;
+          return;
+        }
         try {
           const pollStarted = performance.now();
           const st = await api(
@@ -244,7 +250,10 @@ export class SheetConditionalStats {
             { activity: false },
             decodeConditionalStatsStatusResponse,
           );
-          if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) return;
+          if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) {
+            if (seq === S.conditionalStatsSeq) S.conditionalStatsJob = null;
+            return;
+          }
           if (st.status === 'done') {
             S.conditionalStatsJob = null;
             this.updateConditionalStatsUI('done');
@@ -284,7 +293,10 @@ export class SheetConditionalStats {
             void poll();
           }, delay);
         } catch (error: unknown) {
-          if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) return;
+          if (seq !== S.conditionalStatsSeq || epoch !== S.sheetEpoch || !this.d.S.showStyles) {
+            if (seq === S.conditionalStatsSeq) S.conditionalStatsJob = null;
+            return;
+          }
           S.conditionalStatsJob = null;
           this.updateConditionalStatsUI(
             'error',

@@ -415,9 +415,9 @@ func businessDateFunction(e *formulaEval, name string, vals []FormulaValue, star
 			return FormulaValue{}, err
 		}
 	}
-	working := func(t time.Time) bool {
-		day := e.dateSerial(t).Num().Int64()
-		return !weekend[int(t.Weekday())] && !holidays[day]
+	working := func(day int64) bool {
+		_, _, _, wd := excelformula.DateParts(day, e.date1904)
+		return !weekend[int(wd)] && !holidays[day]
 	}
 	if strings.HasPrefix(name, "NETWORKDAYS") {
 		_, endSerial, err := e.serialTime(vals[1])
@@ -428,21 +428,16 @@ func businessDateFunction(e *formulaEval, name string, vals []FormulaValue, star
 		if endSerial < startSerial {
 			startSerial, endSerial = endSerial, startSerial
 			sign = -1
-			t, _, err := e.serialTime(NumberValue(big.NewRat(startSerial, 1)))
-			if err != nil {
-				return FormulaValue{}, err
-			}
-			start = t
 		}
 		if endSerial-startSerial > 1000000 {
 			return FormulaValue{}, errors.New("#NUM! 工作日区间过长")
 		}
 		count := int64(0)
-		for i := int64(0); i <= endSerial-startSerial; i++ {
+		for day := startSerial; day <= endSerial; day++ {
 			if err := e.ctx.Err(); err != nil {
 				return FormulaValue{}, err
 			}
-			if working(start.AddDate(0, 0, int(i))) {
+			if working(day) {
 				count++
 			}
 		}
@@ -452,26 +447,26 @@ func businessDateFunction(e *formulaEval, name string, vals []FormulaValue, star
 	if err != nil || amount < -100000 || amount > 100000 {
 		return FormulaValue{}, errors.New("#NUM! 工作日偏移超限")
 	}
-	step := 1
+	step := int64(1)
 	if amount < 0 {
 		step = -1
 		amount = -amount
 	}
-	t := start
+	day := startSerial
+	maxSerial := excelformula.MaxSerial(e.date1904)
 	for amount > 0 {
 		if err := e.ctx.Err(); err != nil {
 			return FormulaValue{}, err
 		}
-		t = t.AddDate(0, 0, step)
-		if working(t) {
+		day += step
+		if day < 0 || day > maxSerial {
+			return FormulaValue{}, errors.New("#NUM! 日期越界")
+		}
+		if working(day) {
 			amount--
 		}
 	}
-	out := e.dateSerial(t)
-	if s := out.Num().Int64(); s < 0 || s > excelformula.MaxSerial(e.date1904) {
-		return FormulaValue{}, errors.New("#NUM! 日期越界")
-	}
-	return numberResult(out)
+	return integerResult(day)
 }
 
 func asciiLowerMask(s string) string {
@@ -491,6 +486,9 @@ func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, er
 	if err != nil {
 		return "", err
 	}
+	yearPart, monthPart, dayPart, wdPart := excelformula.DateParts(serial, e.date1904)
+	shortMonths := [13]string{"", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	longMonths := [13]string{"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
 	lower := asciiLowerMask(mask)
 	var b strings.Builder
 	quoted := false
@@ -524,21 +522,18 @@ func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, er
 		value := 0
 		switch ch {
 		case 'y':
-			value = t.Year()
+			value = yearPart
 			if length == 2 {
 				value %= 100
 			}
 		case 'd':
-			value = t.Day()
-			if !e.date1904 && serial == 60 {
-				value = 29
-			}
+			value = dayPart
 			if length >= 3 {
 				names := []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 				if length >= 4 {
 					names = []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 				}
-				b.WriteString(names[t.Weekday()])
+				b.WriteString(names[wdPart])
 				i = j
 				continue
 			}
@@ -547,13 +542,13 @@ func formatDateMask(e *formulaEval, value FormulaValue, mask string) (string, er
 			if minutes {
 				value = t.Minute()
 			} else {
-				value = int(t.Month())
-				if length >= 3 {
-					format := "Jan"
+				value = monthPart
+				if length >= 3 && monthPart >= 1 && monthPart <= 12 {
 					if length >= 4 {
-						format = "January"
+						b.WriteString(longMonths[monthPart])
+					} else {
+						b.WriteString(shortMonths[monthPart])
 					}
-					b.WriteString(t.Format(format))
 					i = j
 					continue
 				}

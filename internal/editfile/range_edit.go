@@ -315,6 +315,10 @@ func (p *xlsxPackage) rewriteMerge(ctx context.Context, dst io.Writer, src *work
 				return opc.Receipt{}, err
 			}
 			s.data = next
+			s.owners, err = sheetOwners(ctx, next, op.Sheet)
+			if err != nil {
+				return opc.Receipt{}, err
+			}
 		}
 		var original string
 		if move {
@@ -322,9 +326,17 @@ func (p *xlsxPackage) rewriteMerge(ctx context.Context, dst io.Writer, src *work
 			// number format, and the original formula expression when relocated.
 			_, err = p.rangeCells(ctx, s, []editdoc.Address{first}, func(c cellTarget, src []byte) (string, bool, error) {
 				cell := src[c.original.from:c.original.to]
-				ps, e := setXMLAttribute(cell, 0, c.original.tagEnd-c.original.from, "r", addressRef(anchor))
+				tagEnd := c.original.tagEnd - c.original.from
+				ps, e := setXMLAttribute(cell, 0, tagEnd, "r", addressRef(anchor))
 				if e != nil {
 					return "", false, e
+				}
+				if first.Row != anchor.Row {
+					ns, nsErr := transferredBindings(cell, tagEnd, s.owners.namespaces.at(first.Row), s.owners.namespaces.at(anchor.Row))
+					if nsErr != nil {
+						return "", false, nsErr
+					}
+					ps = append(ps, ns...)
 				}
 				b, e := applyXML(ctx, cell, ps)
 				original = string(b)

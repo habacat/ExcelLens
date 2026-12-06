@@ -319,7 +319,11 @@ func (a *App) compositionScratch(ctx context.Context, wb *workbook.Workbook, ref
 				if column <= len(row) {
 					_, typ, exists := sheet.SourceValue(position, column-1)
 					if exists {
-						cells = append(cells, workbook.CellData{Ref: workbook.ColumnName(column) + strconv.Itoa(position+1), Col: column, Raw: row[column-1], Display: row[column-1], Type: typ})
+						srcType := ""
+						if sheet.SQLResult {
+							srcType = "sql:" + string(sheet.Kinds[position][column-1])
+						}
+						cells = append(cells, workbook.CellData{Ref: workbook.ColumnName(column) + strconv.Itoa(position+1), Col: column, Raw: row[column-1], Display: row[column-1], Type: typ, SourceType: srcType})
 					}
 				}
 			}

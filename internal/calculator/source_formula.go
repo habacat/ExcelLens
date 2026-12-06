@@ -136,6 +136,23 @@ func localFormulaScalar(node *formulaNode) bool {
 				return false
 			}
 			args = args[2:]
+		case "OFFSET":
+			if len(args) < 3 {
+				return false
+			}
+			if !localFormulaScalar(args[1]) || !localFormulaScalar(args[2]) {
+				return false
+			}
+			r0, c0 := singleFormulaAxes(args[0])
+			oneRow := r0
+			if len(args) >= 4 {
+				oneRow = args[3].kind == "value" && args[3].value.Kind == "number" && args[3].value.Number.IsInt() && args[3].value.Number.Num().IsInt64() && args[3].value.Number.Num().Int64() == 1
+			}
+			oneCol := c0
+			if len(args) >= 5 {
+				oneCol = args[4].kind == "value" && args[4].value.Kind == "number" && args[4].value.Number.IsInt() && args[4].value.Number.Num().IsInt64() && args[4].value.Number.Num().Int64() == 1
+			}
+			return oneRow && oneCol
 		}
 	case "namedRange":
 		return false

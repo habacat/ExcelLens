@@ -146,17 +146,34 @@ func (a *App) parkUnattended(force bool, only string) {
 			continue
 		}
 		if !keep {
+			old := s.app
 			a.sessionsMu.Lock()
+			if old != nil {
+				a.retiring[old] = struct{}{}
+			}
 			delete(a.sessions, o.id)
 			a.sessionsMu.Unlock()
 			s.close()
+			if old != nil {
+				a.sessionsMu.Lock()
+				delete(a.retiring, old)
+				a.sessionsMu.Unlock()
+			}
 		} else if s.saved == nil {
 			old := s.app
 			saved := old.takeResults()
 			a.sessionsMu.Lock()
+			if old != nil {
+				a.retiring[old] = struct{}{}
+			}
 			s.saved, s.app, s.routes = saved, nil, nil
 			a.sessionsMu.Unlock()
 			old.Close()
+			if old != nil {
+				a.sessionsMu.Lock()
+				delete(a.retiring, old)
+				a.sessionsMu.Unlock()
+			}
 		}
 	}
 }

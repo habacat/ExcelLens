@@ -646,6 +646,10 @@ export class SQLPanel {
     this.headerInput.value = String(tab.header);
     this.resultFilter.value = tab.filterText;
     this.editorPane.restoreSQL(tab.sql);
+    if (tab.preview && !this.current(tab.resultSource)) {
+      tab.preview = null;
+    }
+    this.syncTabCapabilities(tab);
 
     if (tab.data) {
       this.renderResultGridForTab(tab);
@@ -1090,7 +1094,10 @@ export class SQLPanel {
           ? this.tabs.find((item) => item.id === this.activeTabRunningId)
           : undefined;
       this.active.abort();
-      if (prevRunning) this.syncTabCapabilities(prevRunning);
+      if (prevRunning) {
+        this.syncTabCapabilities(prevRunning);
+        this.setStatus(t('ui.common.cancel'), 'idle', prevRunning);
+      }
     }
     const controller = new AbortController();
     this.active = controller;
@@ -1128,14 +1135,26 @@ export class SQLPanel {
         decodeSheetSQLResponse,
       );
 
-      if (this.active !== controller || !this.tabs.includes(tab)) return;
+      const releaseOrphanSnapshot = (): void => {
+        if (data.snapshot && data.snapshot !== tab.data?.snapshot) {
+          this.releaseSnapshot(data.snapshot);
+        }
+      };
+      if (this.active !== controller || !this.tabs.includes(tab)) {
+        releaseOrphanSnapshot();
+        return;
+      }
       if (controller.signal.aborted) {
+        releaseOrphanSnapshot();
         this.syncTabCapabilities(tab);
         this.setStatus(t('ui.common.cancel'), 'idle', tab);
         this.activityLog.pushMessage('idle', t('ui.common.cancel'), queryText);
         return;
       }
-      if (!this.current()) throw new Error(t('ui.sql.changed'));
+      if (!this.current()) {
+        releaseOrphanSnapshot();
+        throw new Error(t('ui.sql.changed'));
+      }
 
       const elapsed = Math.round(performance.now() - started);
       const prevDirty = tab.dirty;
@@ -1427,13 +1446,25 @@ export class SQLPanel {
       tab.data = null;
       tab.reusable = false;
       tab.dirty = false;
-      this.grid.clear();
-      this.setStatus(t('ui.sql.applied'), 'ok');
+      for (const item of this.tabs) {
+        if (item !== tab) {
+          item.preview = null;
+          this.syncTabCapabilities(item);
+        }
+      }
+      this.objectExplorer.refresh();
+      if (this.currentTab() === tab) {
+        this.grid.clear();
+        this.renderCellInspector(null);
+        this.renderPlanForTab(tab);
+        this.syncOutputBadges();
+      }
+      this.setStatus(t('ui.sql.applied'), 'ok', tab);
       this.activityLog.pushMessage('ok', t('ui.sql.applied'));
     } catch (error: unknown) {
       if (generation === this.generation) {
         const msg = errorMessage(error);
-        this.setStatus(msg, 'error');
+        this.setStatus(msg, 'error', tab);
         this.activityLog.pushMessage('error', msg);
       }
     } finally {

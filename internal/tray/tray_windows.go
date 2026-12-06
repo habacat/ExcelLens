@@ -248,13 +248,13 @@ func cleanAction(hwnd uintptr, locale i18n.Locale, prompt string, fn func() (str
 	}()
 }
 
-func chooseWorkbook(locale i18n.Locale) (string, error) {
+func chooseWorkbook(hwnd uintptr, locale i18n.Locale) (string, error) {
 	var filename [32768]uint16
 	// Windows common-dialog filter strings are pairs separated by NUL and
 	// terminated by two NULs, not a single ordinary UTF-16 C string.
 	filter := utf16.Encode([]rune(formats.DialogFilter(locale.Text("native.dialog.supportedFiles"), locale.Text("native.dialog.allFiles"))))
 	ofn := openFileName{
-		Size: uint32(unsafe.Sizeof(openFileName{})), Filter: &filter[0], FilterIndex: 1,
+		Size: uint32(unsafe.Sizeof(openFileName{})), Owner: hwnd, Filter: &filter[0], FilterIndex: 1,
 		File: &filename[0], MaxFile: uint32(len(filename)), Title: utf16ptr(locale.Text("native.dialog.openDataFile")),
 		Flags: ofnExplorer | ofnPathMustExist | ofnFileMustExist,
 	}
@@ -392,6 +392,15 @@ func showMenu(hwnd uintptr) {
 	pSetForegroundWindow.Call(hwnd)
 	command, _, _ := pTrackPopupMenu.Call(menu, tpmRightButton|tpmNonotify|tpmReturnCmd,
 		uintptr(int64(cursor.X)), uintptr(int64(cursor.Y)), 0, hwnd, 0)
+	if activeTray != nil {
+		activeTray.menuOpen = false
+		if activeTray.pendingClose {
+			activeTray.pendingClose = false
+			pPostMessage.Call(hwnd, wmNull, 0, 0)
+			pDestroyWindow.Call(hwnd)
+			return
+		}
+	}
 	if choice, ok := languageCommand(command); ok && options.SetLanguageChoice != nil {
 		alertErr(locale, options.SetLanguageChoice(choice))
 		pPostMessage.Call(hwnd, wmNull, 0, 0)
@@ -403,7 +412,7 @@ func showMenu(hwnd uintptr) {
 			options.OnOpen()
 		}
 	case menuChoose:
-		path, err := chooseWorkbook(locale)
+		path, err := chooseWorkbook(hwnd, locale)
 		if err != nil {
 			alertErr(locale, err)
 		} else if path != "" && options.OnChooseFile != nil {

@@ -105,6 +105,9 @@ func (a axisEdit) insertedFormats(ctx context.Context, data []byte) ([]byte, err
 	var patches []xmlPatch
 	var row, firstCell, nextRow int
 	var rowStyle, colStyle string
+	var dimEvent xmlEvent
+	var dimRef string
+	var maxInsertedRow, maxInsertedCol int
 	type cellStyle struct {
 		col   int
 		style string
@@ -114,6 +117,10 @@ func (a axisEdit) insertedFormats(ctx context.Context, data []byte) ([]byte, err
 	err := walkXML(ctx, data, func(e xmlEvent) error {
 		switch t := e.token.(type) {
 		case xml.StartElement:
+			if e.local() == "dimension" && e.parent() == "worksheet" {
+				dimEvent = e
+				dimRef = attribute(t, "", "ref")
+			}
 			if e.local() == "row" && e.parent() == "sheetData" {
 				row, _ = strconv.Atoi(attribute(t, "", "r"))
 				firstCell = 0
@@ -163,6 +170,8 @@ func (a axisEdit) insertedFormats(ctx context.Context, data []byte) ([]byte, err
 					cellXML(&b, editdoc.Address{Row: row, Col: a.At + i}, colStyle, editdoc.Value{Kind: "blank"})
 				}
 				total += a.Count
+				maxInsertedRow = max(maxInsertedRow, row)
+				maxInsertedCol = max(maxInsertedCol, a.At+a.Count-1)
 				patches = append(patches, xmlPatch{firstCell, firstCell, b.String()})
 			}
 		}
@@ -184,10 +193,30 @@ func (a axisEdit) insertedFormats(ctx context.Context, data []byte) ([]byte, err
 			fmt.Fprintf(&b, `<row xmlns="%s" r="%d"%s>`, mainNS, row, rowStyle)
 			for _, c := range styles {
 				cellXML(&b, editdoc.Address{Row: row, Col: c.col}, c.style, editdoc.Value{Kind: "blank"})
+				maxInsertedCol = max(maxInsertedCol, c.col)
 			}
 			b.WriteString("</row>")
+			maxInsertedRow = max(maxInsertedRow, row)
 		}
 		patches = append(patches, xmlPatch{nextRow, nextRow, b.String()})
+	}
+	if len(patches) > 0 && dimEvent.to > 0 && dimRef != "" {
+		if rect, ok := parseRect(dimRef); ok {
+			expanded := rect
+			if maxInsertedRow > expanded.lastRow {
+				expanded.lastRow = maxInsertedRow
+			}
+			if maxInsertedCol > expanded.lastCol {
+				expanded.lastCol = maxInsertedCol
+			}
+			if expanded != rect {
+				dimPatches, err := setXMLAttribute(data, dimEvent.from, dimEvent.to, "ref", pivotRectRef(expanded))
+				if err != nil {
+					return nil, err
+				}
+				patches = append(patches, dimPatches...)
+			}
+		}
 	}
 	return applyXML(ctx, data, patches)
 }

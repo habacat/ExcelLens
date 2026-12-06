@@ -322,10 +322,19 @@ func (a *App) OpenPathForLaunch(path string) (string, error) {
 	}
 	defer a.releaseSession(session)
 	if err := session.app.OpenPath(path); err != nil {
+		old := session.app
 		a.sessionsMu.Lock()
+		if old != nil {
+			a.retiring[old] = struct{}{}
+		}
 		delete(a.sessions, id)
 		a.sessionsMu.Unlock()
-		session.app.Close()
+		session.close()
+		if old != nil {
+			a.sessionsMu.Lock()
+			delete(a.retiring, old)
+			a.sessionsMu.Unlock()
+		}
 		return "", err
 	}
 	return id, nil

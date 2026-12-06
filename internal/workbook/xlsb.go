@@ -262,12 +262,12 @@ func (w *Workbook) readXLSBBook(file *zip.File, relations map[string]relationshi
 			id := f.u32()
 			relID := f.wide(true, 255)
 			name := f.wide(false, 31)
-			lower := strings.ToLower(name)
-			if f.err != nil || state > 2 || id == 0 || id > math.MaxUint16 || seenIDs[id] || name == "" || seenNames[lower] || len(b.sheetNames) >= math.MaxUint16 {
+			folded := foldWorkbookNameKey(name)
+			if f.err != nil || state > 2 || id == 0 || id > math.MaxUint16 || seenIDs[id] || name == "" || seenNames[folded] || len(b.sheetNames) >= math.MaxUint16 {
 				return errors.New("XLSB 工作表名称、标识或可见性无效")
 			}
 			seenIDs[id] = true
-			seenNames[lower] = true
+			seenNames[folded] = true
 			b.sheetNames = append(b.sheetNames, name)
 			rel := relations[relID]
 			if !strings.HasSuffix(rel.Type, "/worksheet") {

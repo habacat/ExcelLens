@@ -143,8 +143,18 @@ func (p *xlsxPackage) resizeTable(ctx context.Context, dst io.Writer, src *workb
 			}
 		}
 		if input != nil {
+			var headerEdits []editdoc.Change
 			for _, change := range input.changes {
-				if change.Row == next.firstRow && !m.old.colsSpan().has(change.Col) {
+				if change.Row == next.firstRow && !m.old.colsSpan().has(change.Col) && next.colsSpan().has(change.Col) {
+					headerEdits = append(headerEdits, change)
+				}
+			}
+			if len(headerEdits) > 0 {
+				plan, err := (Layout{XLSX: &p.layout}).prepareChanges(ctx, src, headerEdits, &editdoc.Document{}, input.infer, input.anchor)
+				if err != nil {
+					return none, err
+				}
+				for _, change := range plan.Changes {
 					v := change.Value
 					if v.Style == "" {
 						v.Style = headers[change.Col].Style

@@ -6,10 +6,31 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 
 	"excellens/internal/editdoc"
 )
+
+func foldTableKey(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			var b strings.Builder
+			b.Grow(len(s))
+			for _, r := range s {
+				minR := r
+				for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+					if f < minR {
+						minR = f
+					}
+				}
+				b.WriteRune(minR)
+			}
+			return b.String()
+		}
+	}
+	return strings.ToUpper(s)
+}
 
 // Column IDs belong to the original fields even when their physical offsets
 // change. Keep the producer's whole XML element for every retained field.
@@ -21,7 +42,7 @@ func resizedColumns(t xlsxTable, next cellRect, headers map[int]editdoc.Value) (
 		id, _ := strconv.ParseUint(c.ID, 10, 32)
 		maxID = max(maxID, id)
 		if col := old.firstCol + i; col >= next.firstCol && col <= next.lastCol {
-			used[strings.ToUpper(c.Name)] = true
+			used[foldTableKey(c.Name)] = true
 		}
 	}
 	columns := make([]xlsxTableColumn, 0, next.lastCol-next.firstCol+1)
@@ -45,16 +66,16 @@ func resizedColumns(t xlsxTable, next cellRect, headers map[int]editdoc.Value) (
 			for {
 				name = "列" + strconv.Itoa(blank)
 				blank++
-				if !used[strings.ToUpper(name)] {
+				if !used[foldTableKey(name)] {
 					break
 				}
 			}
 		}
-		if len(utf16.Encode([]rune(name))) > 255 || xlsxTextEscapes.MatchString(name) {
+		if len(utf16.Encode([]rune(name))) > 255 || xlsxTextEscapes.MatchString(name) || validateXLSXText(name) != nil {
 			return nil, fmt.Errorf("表格字段标题过长或含有无法保存的转义")
 		}
 		base := name
-		for suffix := 2; used[strings.ToUpper(name)]; suffix++ {
+		for suffix := 2; used[foldTableKey(name)]; suffix++ {
 			name = base + strconv.Itoa(suffix)
 		}
 		previousDuplicate = ""
@@ -64,7 +85,7 @@ func resizedColumns(t xlsxTable, next cellRect, headers map[int]editdoc.Value) (
 		if len(utf16.Encode([]rune(name))) > 255 {
 			return nil, fmt.Errorf("重复的表格字段标题过长")
 		}
-		used[strings.ToUpper(name)] = true
+		used[foldTableKey(name)] = true
 		maxID++
 		if maxID > 1<<32-1 {
 			return nil, ErrXLSX
@@ -76,6 +97,19 @@ func resizedColumns(t xlsxTable, next cellRect, headers map[int]editdoc.Value) (
 
 func tableXMLArea(data []byte, e xmlEvent, r cellRect) ([]xmlPatch, error) {
 	return setXMLAttribute(data, e.from, e.to, "ref", pivotRectRef(r))
+}
+
+func intersectTableSortRect(a, body cellRect) (cellRect, bool) {
+	out := cellRect{
+		firstRow: max(a.firstRow, body.firstRow),
+		lastRow:  min(a.lastRow, body.lastRow),
+		firstCol: max(a.firstCol, body.firstCol),
+		lastCol:  min(a.lastCol, body.lastCol),
+	}
+	if out.firstRow > out.lastRow || out.firstCol > out.lastCol {
+		return cellRect{}, false
+	}
+	return out, true
 }
 
 func (p *xlsxPackage) resizeDefinition(ctx context.Context, t xlsxTable, next cellRect, columns []xlsxTableColumn) ([]byte, error) {
@@ -91,6 +125,44 @@ func (p *xlsxPackage) resizeDefinition(ctx context.Context, t xlsxTable, next ce
 	var patches []xmlPatch
 	filter := next
 	filter.lastRow -= t.Totals
+	body := filter
+	body.firstRow += t.Headers
+	var parsedSort struct {
+		TableSort *struct {
+			Ref   string `xml:"ref,attr"`
+			Conds []struct {
+				Ref string `xml:"ref,attr"`
+			} `xml:"sortCondition"`
+		} `xml:"sortState"`
+		FilterSort *struct {
+			Ref   string `xml:"ref,attr"`
+			Conds []struct {
+				Ref string `xml:"ref,attr"`
+			} `xml:"sortCondition"`
+		} `xml:"autoFilter>sortState"`
+	}
+	_ = xml.Unmarshal(raw, &parsedSort)
+	sortHasSurvivingConds := func(parent string) bool {
+		st := parsedSort.TableSort
+		if parent == "autoFilter" {
+			st = parsedSort.FilterSort
+		}
+		if st == nil || len(st.Conds) == 0 {
+			return true
+		}
+		for _, c := range st.Conds {
+			cr, ok := parseRect(c.Ref)
+			if !ok {
+				continue
+			}
+			if cr.firstCol >= body.firstCol && cr.lastCol <= body.lastCol {
+				if _, valid := intersectTableSortRect(cr, body); valid {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	var cutDepth, cutStart, fieldsStart int
 	err = walkXML(ctx, raw, func(e xmlEvent) error {
 		if cutDepth != 0 {
@@ -112,6 +184,38 @@ func (p *xlsxPackage) resizeDefinition(ctx context.Context, t xlsxTable, next ce
 				more, err = tableXMLArea(raw, e, next)
 			case "autoFilter":
 				more, err = tableXMLArea(raw, e, filter)
+			case "sortState":
+				sr, ok := parseRect(attribute(el, "", "ref"))
+				if !ok {
+					return ErrXLSX
+				}
+				clipped, valid := intersectTableSortRect(sr, body)
+				if !valid || !sortHasSurvivingConds(e.parent()) {
+					if e.to >= 2 && raw[e.to-2] == '/' {
+						more = []xmlPatch{{e.from, e.to, ""}}
+					} else {
+						cutDepth, cutStart = len(e.stack), e.from
+					}
+				} else if clipped != sr {
+					more, err = tableXMLArea(raw, e, clipped)
+				}
+			case "sortCondition":
+				if ref := attribute(el, "", "ref"); ref != "" {
+					condRect, ok := parseRect(ref)
+					if !ok {
+						return ErrXLSX
+					}
+					clipped, valid := intersectTableSortRect(condRect, body)
+					if !valid || condRect.firstCol < body.firstCol || condRect.lastCol > body.lastCol {
+						if e.to >= 2 && raw[e.to-2] == '/' {
+							more = []xmlPatch{{e.from, e.to, ""}}
+						} else {
+							cutDepth, cutStart = len(e.stack), e.from
+						}
+					} else if clipped != condRect {
+						more, err = tableXMLArea(raw, e, clipped)
+					}
+				}
 			case "filterColumn":
 				id, ok := nonnegativeInt(attribute(el, "", "colId"))
 				if !ok {

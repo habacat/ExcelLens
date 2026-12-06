@@ -550,6 +550,9 @@ func parseFilterNumber(value string) (float64, bool) {
 		s = strings.ReplaceAll(s, "人民币", "")
 	}
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "%"))
+	if !isPlainASCIINumber(s) {
+		return 0, false
+	}
 	n, err := strconv.ParseFloat(s, 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0, false

@@ -1012,6 +1012,7 @@ function bootstrap(): void {
     colLeft: (col) => pipeline.colLeft(col),
     headerHeight: () => pipeline.headerHeight(),
     frozen: () => frozenPanes.effective(),
+    getVirtualScrollTop: () => pipeline.getVirtualScrollTop(),
   });
   picturesRef = pictures;
 
@@ -1397,7 +1398,7 @@ function bootstrap(): void {
     editBinding: () => {
       if (!editCopy?.grid.active || !editCopy.data?.document) return undefined;
       const { id, binding, revision } = editCopy.data.document;
-      return { document: { id, binding }, revision: Number(revision), book: S.book };
+      return { document: { id, binding }, revision, book: S.book };
     },
   });
   selectionStatsRef = selectionStats;

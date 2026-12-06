@@ -24,7 +24,7 @@ func (a *Archive) unchanged() error {
 	if err != nil {
 		return err
 	}
-	if st.Size() != a.stat.Size() || !st.ModTime().Equal(a.stat.ModTime()) {
+	if !os.SameFile(a.stat, st) || st.Size() != a.stat.Size() || !st.ModTime().Equal(a.stat.ModTime()) {
 		return errors.New("压缩包已改变，请重新打开")
 	}
 	return nil
@@ -367,7 +367,11 @@ func (a *Archive) attachSQLiteWAL(ctx context.Context, member Member, path strin
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if st, e := os.Stat(target); e == nil && matches[0].Size >= 0 && st.Size() == matches[0].Size {
+	walStat, err := os.Stat(wal)
+	if err != nil {
+		return err
+	}
+	if st, e := os.Stat(target); e == nil && st.Mode().IsRegular() && st.Size() == walStat.Size() {
 		return nil
 	}
 	if err := os.Link(wal, target); err == nil {

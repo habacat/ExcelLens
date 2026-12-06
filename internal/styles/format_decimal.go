@@ -5,6 +5,7 @@ package styles
 // source display keeps its existing fast path; dates retain serial semantics.
 import (
 	"strings"
+	"unicode/utf8"
 
 	"excellens/internal/excelformula"
 	"excellens/internal/formats"
@@ -31,21 +32,38 @@ func ambiguousFixedLiterals(section string) bool {
 			if strings.ContainsRune("0#?.,%", rune(c)) {
 				return true
 			}
+			_, size := utf8.DecodeRuneInString(section[i:])
+			if size > 1 {
+				i += size - 1
+			}
 			escaped = false
 			continue
 		}
-		if c == '\\' || c == '_' || c == '*' {
-			escaped = true
+		if quoted {
+			if c == '"' {
+				quoted = false
+			} else if strings.ContainsRune("0#?.,%", rune(c)) {
+				return true
+			}
 			continue
 		}
 		if c == '"' {
-			quoted = !quoted
+			quoted = true
 			continue
 		}
-		if quoted && strings.ContainsRune("0#?.,%", rune(c)) {
-			return true
+		if c == '\\' {
+			escaped = true
+			continue
 		}
-		if !quoted && c == '[' {
+		if c == '_' || c == '*' {
+			if i+1 >= len(section) {
+				return true
+			}
+			_, size := utf8.DecodeRuneInString(section[i+1:])
+			i += size
+			continue
+		}
+		if c == '[' {
 			at := strings.IndexByte(section[i+1:], ']')
 			if at < 0 || strings.ContainsAny(section[i+1:i+1+at], "<>=") {
 				return true

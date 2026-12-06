@@ -49,6 +49,7 @@ export interface PicturesOptions {
   readonly colLeft: (col: number) => number;
   readonly headerHeight: () => number;
   readonly frozen: () => { readonly rows: number; readonly cols: number };
+  readonly getVirtualScrollTop?: () => number;
 }
 
 /** @httpResponse ImagesApiResponse */
@@ -214,6 +215,7 @@ export class Pictures {
     const top = hh + this.o.rowTop(pin.rows + 1);
     const width = grid.clientWidth;
     const height = grid.clientHeight;
+    const scrollTop = this.o.getVirtualScrollTop ? this.o.getVirtualScrollTop() : grid.scrollTop;
     return {
       normal: {
         x: pin.cols ? left : lh,
@@ -221,7 +223,7 @@ export class Pictures {
         w: width - (pin.cols ? left : lh),
         h: height - (pin.rows ? top : hh),
         dx: -grid.scrollLeft,
-        dy: -grid.scrollTop,
+        dy: -scrollTop,
       },
       top: {
         x: pin.cols ? left : lh,
@@ -237,7 +239,7 @@ export class Pictures {
         w: left - lh,
         h: height - (pin.rows ? top : hh),
         dx: 0,
-        dy: -grid.scrollTop,
+        dy: -scrollTop,
       },
       corner: { x: lh, y: hh, w: left - lh, h: top - hh, dx: 0, dy: 0 },
     };

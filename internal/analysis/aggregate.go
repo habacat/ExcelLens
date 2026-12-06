@@ -320,13 +320,16 @@ func (a *accumulator) addDistinct(value string, used *int, memory *queryMemory) 
 		a.lastDistinct = value
 		return nil
 	}
+	if *used >= MaxDistinct {
+		return errDistinctLimit
+	}
 	if err := memory.reserve(int64(len(value)) + 64); err != nil {
 		return err
 	}
-	*used++
-	if *used > MaxDistinct {
-		return errDistinctLimit
+	if err := memory.admitDistinct(); err != nil {
+		return err
 	}
+	*used++
 	if a.distinct == nil {
 		a.distinct = make(map[string]struct{})
 	}

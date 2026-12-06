@@ -121,13 +121,15 @@ func (a *App) recipeTargetSchema(ctx context.Context, wb *workbook.Workbook, ref
 			return out, i18n.Error("service.recipesPreview.targetEditTableChangedWhen")
 		}
 		out.Stamp = stamp
-		for _, row := range sheet.Rows[:min(len(sheet.Rows), 8)] {
+		for r, row := range sheet.Rows[:min(len(sheet.Rows), 8)] {
 			if err := ctx.Err(); err != nil {
 				return out, err
 			}
 			out.Sampled++
-			for col, value := range row[:min(len(row), len(out.Fields))] {
-				observe("scratch", workbook.CellData{Col: col + 1, Raw: value, Type: "s"}, analysis.IsNumericLiteral(value))
+			for col := range row[:min(len(row), len(out.Fields))] {
+				if v, typ, exists := sheet.SourceValue(r, col); exists {
+					observe("scratch", workbook.CellData{Col: col + 1, Raw: v.Text, Display: v.Display, Type: typ}, v.Numeric)
+				}
 			}
 		}
 	} else if scoped.lease != nil {

@@ -133,9 +133,11 @@ func (w *Workbook) scanSearch(ctx context.Context, idx *SheetIndex, sheet, query
 			return SearchCheckpoint{}, errors.New("结果数量限制无效")
 		}
 	} else {
-		query = strings.ToLower(query)
 		if mode != "value" && mode != "reference" {
 			mode = "formula"
+		}
+		if mode != "reference" {
+			query = strings.ToLower(query)
 		}
 		if limit <= 0 || limit > 5000 {
 			limit = 500

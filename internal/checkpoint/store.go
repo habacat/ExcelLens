@@ -102,6 +102,36 @@ func (s *Store) lock(name string) (*os.File, error) {
 	return f, nil
 }
 
+// lockGate acquires the transient global admission lock (.store.lock) with a
+// bounded retry so brief cross-goroutine/cross-process metadata steps do not
+// fail spuriously with ErrBusy, while per-task .lease locks stay non-blocking.
+func (s *Store) lockGate(ctx context.Context) (*os.File, error) {
+	deadline := time.Now().Add(time.Second)
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		gate, err := s.lock(".store.lock")
+		if errors.Is(err, ErrBusy) && time.Now().Before(deadline) {
+			timer := time.NewTimer(5 * time.Millisecond)
+			if ctx != nil {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
+					continue
+				}
+			}
+			<-timer.C
+			continue
+		}
+		return gate, err
+	}
+}
+
 func releaseLock(f *os.File) error { return errors.Join(unlockFile(f), f.Close()) }
 
 func (s *Store) directory(id string) error {
@@ -312,7 +342,7 @@ func (s *Store) Create(ctx context.Context, definition Definition, stage string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	gate, err := s.lock(".store.lock")
+	gate, err := s.lockGate(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +433,7 @@ func (s *Store) acquire(ctx context.Context, id, binding string, allowBackup boo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	gate, err := s.lock(".store.lock")
+	gate, err := s.lockGate(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +507,7 @@ func (s *Store) List() ([]Entry, error) {
 	if s.root == nil {
 		return nil, ErrClosed
 	}
-	gate, err := s.lock(".store.lock")
+	gate, err := s.lockGate(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +566,7 @@ func (s *Store) discard(id string, revision *uint64) error {
 	if s.root == nil {
 		return ErrClosed
 	}
-	gate, err := s.lock(".store.lock")
+	gate, err := s.lockGate(context.Background())
 	if err != nil {
 		return err
 	}

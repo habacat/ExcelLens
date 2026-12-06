@@ -2,6 +2,7 @@ package server
 
 import (
 	"strconv"
+	"strings"
 
 	"excellens/internal/analysis"
 	"excellens/internal/workbook"
@@ -17,7 +18,15 @@ type sqlCell struct {
 }
 
 func sqlCellFromWorkbook(c workbook.CellData) sqlCell {
-	return sqlCell{raw: c.Raw, typ: c.Type, sourceType: c.SourceType, cacheMissing: c.CacheMissing}
+	raw := c.Raw
+	if c.Type == "b" {
+		if raw == "1" || strings.EqualFold(raw, "true") {
+			raw = "TRUE"
+		} else if raw == "0" || strings.EqualFold(raw, "false") {
+			raw = "FALSE"
+		}
+	}
+	return sqlCell{raw: raw, typ: c.Type, sourceType: c.SourceType, cacheMissing: c.CacheMissing}
 }
 
 var emptySQLCell sqlCell

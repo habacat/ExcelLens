@@ -375,7 +375,7 @@ func (w *Workbook) decodeODS(data []byte, number, first, last int, selected map[
 				}
 			}
 			display := run.Raw
-			if formatted {
+			if formatted || (run.Type != "" && run.Type != "n") {
 				display = run.Display
 			}
 			cell := CellData{Col: c, Ref: nativeColumnNames[c] + suffix, Raw: run.Raw, Display: display, Type: run.Type, SourceType: run.Kind, Currency: run.Currency, HasFormula: run.Formula != "", CacheMissing: run.Missing}

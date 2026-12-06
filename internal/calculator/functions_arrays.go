@@ -9,6 +9,9 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"excellens/internal/excelformula"
 )
 
 func clampAbs64(n int64, limit int) int {
@@ -338,15 +341,37 @@ func arrayFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 				return []string{text}
 			}
 			if insensitive {
-				// Match literal delimiters while preserving source byte offsets.
+				// Match literal delimiters rune-by-rune with Excel 1-to-1 case folding
+				// so multi-byte folded runes (e.g. 'K' == 'k') slice on valid UTF-8 boundaries.
+				delimRunes := []rune(delimiter)
+				for k, dr := range delimRunes {
+					delimRunes[k] = excelformula.FoldRune(dr)
+				}
 				pieces := []string{}
 				from := 0
-				for i := 0; i+len(delimiter) <= len(text); i++ {
-					if strings.EqualFold(text[i:i+len(delimiter)], delimiter) {
-						pieces = append(pieces, text[from:i])
-						i += len(delimiter) - 1
-						from = i + 1
+				for i := 0; i < len(text); {
+					pos := i
+					matched := true
+					for _, dr := range delimRunes {
+						if pos >= len(text) {
+							matched = false
+							break
+						}
+						tr, sz := utf8.DecodeRuneInString(text[pos:])
+						if excelformula.FoldRune(tr) != dr {
+							matched = false
+							break
+						}
+						pos += sz
 					}
+					if matched {
+						pieces = append(pieces, text[from:i])
+						from = pos
+						i = pos
+						continue
+					}
+					_, sz := utf8.DecodeRuneInString(text[i:])
+					i += sz
 				}
 				return append(pieces, text[from:])
 			}
@@ -659,11 +684,17 @@ func arrayFunction(e *formulaEval, n *formulaNode) (FormulaValue, error) {
 				var key strings.Builder
 				for j := 0; j < width; j++ {
 					x := at(i, j)
-					text, _ := formulaText(x)
-					if x.Kind == "error" {
-						text = x.Text
+					var canon string
+					switch x.Kind {
+					case "error":
+						canon = formulaErrorCode(x.Text)
+					case "number":
+						canon = x.Number.RatString()
+					default:
+						text, _ := formulaText(x)
+						canon = excelformula.FoldString(text)
 					}
-					fmt.Fprintf(&key, "%d:%s:%d:%s;", len(x.Kind), x.Kind, len(strings.ToUpper(text)), strings.ToUpper(text))
+					fmt.Fprintf(&key, "%d:%s:%d:%s;", len(x.Kind), x.Kind, len(canon), canon)
 				}
 				keys[i] = key.String()
 				counts[keys[i]]++

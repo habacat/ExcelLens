@@ -266,6 +266,12 @@ func worksheetRangeArgument(op string, i int) bool {
 		return i == 0 || i%2 == 1
 	case "COUNTIFS":
 		return i%2 == 0
+	case "UNIQUE", "SORT", "TRANSPOSE", "TAKE", "DROP", "CHOOSECOLS", "CHOOSEROWS", "TOCOL", "TOROW":
+		return i == 0
+	case "FILTER":
+		return i == 0 || i == 1
+	case "HSTACK", "VSTACK":
+		return true
 	}
 	return false
 }

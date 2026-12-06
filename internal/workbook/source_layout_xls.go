@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"excellens/internal/formats"
 )
@@ -116,31 +115,23 @@ func (w *Workbook) readBIFFSourceLayout(ctx context.Context, meta SheetMeta) (So
 	if err := w.checkExternalUnchanged(); err != nil {
 		return layout, err
 	}
-	var sheet *xlsSheet
-	for i := range w.source.xlsSheets {
-		if meta.Path == fmt.Sprintf("external/xls/%d", i) {
-			sheet = &w.source.xlsSheets[i]
-			break
+	resolved := meta
+	if resolved.Name == "" && w.source != nil {
+		for i := range w.source.xlsSheets {
+			if meta.Path == fmt.Sprintf("external/xls/%d", i) {
+				resolved.Name = w.source.xlsSheets[i].name
+				break
+			}
 		}
 	}
-	if sheet == nil {
-		return layout, errors.New("XLS 工作表不存在")
-	}
-	cf, err := openCFB(w.Path)
+	sheet, err := w.openBIFFWorksheet(resolved)
 	if err != nil {
 		return layout, err
 	}
-	defer cf.Close()
-	reader := newBIFFReader(cf.workbook, sheet.offset, cf.workbook.size)
+	defer sheet.cf.Close()
+	sheet.ctx = ctx
 	for {
-		if err := ctx.Err(); err != nil {
-			return SourceLayout{}, err
-		}
-		id, data, err := reader.next()
-		if err == io.EOF {
-			layout.finishMetadataCapture()
-			return layout, nil
-		}
+		id, data, err := sheet.next()
 		if err != nil {
 			return layout, err
 		}

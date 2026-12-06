@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"excellens/internal/formats"
 	"excellens/internal/workbook"
@@ -490,7 +491,10 @@ func withoutNumberFormatColors(code string) (string, bool) {
 	for i := 0; i < len(code); i++ {
 		switch code[i] {
 		case '\\', '_', '*':
-			i++
+			if !quoted && i+1 < len(code) {
+				_, size := utf8.DecodeRuneInString(code[i+1:])
+				i += size
+			}
 		case '"':
 			quoted = !quoted
 		case '[':

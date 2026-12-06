@@ -680,6 +680,11 @@ func (b *CalculationBook) calculatePass(ctx context.Context, patches map[editdoc
 				changed = append(changed, a)
 			}
 		}
+		for a := range s.dirty {
+			if programs[a].Volatile || (patches[a].Kind == "" && b.formulas[a].Volatile) {
+				changed = append(changed, a)
+			}
+		}
 		_, invalid, _, err := b.dependents(ctx, changed, overlay)
 		if err != nil {
 			return nil, err

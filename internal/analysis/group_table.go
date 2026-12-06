@@ -13,17 +13,19 @@ const queryMemoryLimit = 256 << 20
 var errQueryMemory = errors.New("分析结果和聚合状态超过 256 MB 内存预算，请缩小分析范围")
 
 type sharedBudget struct {
-	used    atomic.Int64
-	samples atomic.Int64
-	shards  int64
+	used     atomic.Int64
+	samples  atomic.Int64
+	distinct atomic.Int64
+	shards   int64
 }
 
 type queryMemory struct {
-	used         int64
-	samples      int
-	shared       *sharedBudget
-	byteCredit   int64
-	sampleCredit int64
+	used           int64
+	samples        int
+	shared         *sharedBudget
+	byteCredit     int64
+	sampleCredit   int64
+	distinctCredit int64
 }
 
 func (m *queryMemory) reserve(size int64) error {
@@ -100,6 +102,28 @@ func (m *queryMemory) admitSample(size int64) error {
 	return nil
 }
 
+func (m *queryMemory) admitDistinct() error {
+	if m == nil || m.shared == nil {
+		return nil
+	}
+	if m.distinctCredit == 0 {
+		for {
+			cur := m.shared.distinct.Load()
+			avail := int64(MaxDistinct) - cur
+			if avail <= 0 {
+				return errDistinctLimit
+			}
+			take := min(int64(256), max(int64(1), avail/max(int64(1), m.shared.shards*4)))
+			if m.shared.distinct.CompareAndSwap(cur, cur+take) {
+				m.distinctCredit = take
+				break
+			}
+		}
+	}
+	m.distinctCredit--
+	return nil
+}
+
 func (m *queryMemory) releaseCredits() {
 	if m.shared == nil {
 		return
@@ -111,6 +135,10 @@ func (m *queryMemory) releaseCredits() {
 	if m.sampleCredit > 0 {
 		m.shared.samples.Add(-m.sampleCredit)
 		m.sampleCredit = 0
+	}
+	if m.distinctCredit > 0 {
+		m.shared.distinct.Add(-m.distinctCredit)
+		m.distinctCredit = 0
 	}
 }
 

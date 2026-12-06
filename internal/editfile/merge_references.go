@@ -153,17 +153,5 @@ func (p *xlsxPackage) finishMergedValues(ctx context.Context, dst io.Writer, src
 			}
 		}
 	}
-	values, err := newObjectValues(ctx, src, p.layout)
-	if err != nil {
-		return opc.Receipt{}, err
-	}
-	values.overlay = changes
-	values.calculation, err = values.book.Calculate(ctx, changes, nil)
-	if err != nil {
-		return opc.Receipt{}, err
-	}
-	if err = p.refreshDependents(ctx, values, updates); err != nil {
-		return opc.Receipt{}, err
-	}
-	return p.writeValueStructure(ctx, dst, updates)
+	return p.finishCellStructure(ctx, dst, src, updates, changes)
 }

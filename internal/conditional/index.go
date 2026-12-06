@@ -121,17 +121,14 @@ func isDamagedBoltError(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func openRead(file, key string, plans int) (*Index, error) {
-	pinReader(file)
+func openReadPinned(file, key string, plans int) (*Index, error) {
 	db, err := bolt.Open(file, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
-		unpinReader(file)
 		return nil, err
 	}
 	tx, err := db.Begin(false)
 	if err != nil {
 		_ = db.Close()
-		unpinReader(file)
 		return nil, err
 	}
 	idx := &Index{path: file, db: db, tx: tx}
@@ -216,6 +213,13 @@ func openRead(file, key string, plans int) (*Index, error) {
 // a rebuild. Foreground viewport reads use this so damaged or absent caches never
 // stall scrolling.
 func OpenExisting(file, key string, plans int) (*Index, error) {
+	pinReader(file)
+	pinned := true
+	defer func() {
+		if pinned {
+			unpinReader(file)
+		}
+	}()
 	st, err := os.Stat(file)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -232,13 +236,17 @@ func OpenExisting(file, key string, plans int) (*Index, error) {
 	if st.Size() > formats.ConditionalStatsDiskBytes {
 		return nil, ErrDiskLimit
 	}
-	idx, err := openRead(file, key, plans)
+	idx, err := openReadPinned(file, key, plans)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrMissing
+		}
 		if isDamagedBoltError(err) {
 			return nil, ErrDamaged
 		}
 		return nil, err
 	}
+	pinned = false // ownership transferred to idx.Close()
 	touchAccess(file, st)
 	return idx, nil
 }

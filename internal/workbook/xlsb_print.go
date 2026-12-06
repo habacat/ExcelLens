@@ -8,6 +8,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"excellens/internal/formats"
 )
 
 func (w *Workbook) readXLSBPrintSettings(ctx context.Context, meta SheetMeta, b *printMetadataBuilder) error {
@@ -182,45 +184,59 @@ func (w *Workbook) readXLSBPrintGeometry(ctx context.Context, meta SheetMeta, b 
 			return err
 		}
 	}
-	var height, state int
-	end := 0
-	if list := data.Layout.Rows; len(list) > 0 {
-		end = list[len(list)-1].Max
+	pkg, parts, err := openXLSBParts(w.Path)
+	if err != nil {
+		return err
 	}
-	if list := data.Layout.RowStates; len(list) > 0 {
-		end = max(end, list[len(list)-1].Max)
-	}
-	for row := 1; row <= end; row++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		for height < len(data.Layout.Rows) && data.Layout.Rows[height].Max < row {
-			height++
-		}
-		for state < len(data.Layout.RowStates) && data.Layout.RowStates[state].Max < row {
-			state++
-		}
-		var attributes map[string]string
-		if height < len(data.Layout.Rows) && data.Layout.Rows[height].Min <= row {
-			attributes = map[string]string{"height": fmt.Sprint(int(math.Round(data.Layout.Rows[height].Size * 15)))}
-		}
-		if state < len(data.Layout.RowStates) && data.Layout.RowStates[state].Min <= row {
-			item := data.Layout.RowStates[state]
-			if item.HiddenSet || item.ZeroSize {
-				if attributes == nil {
-					attributes = make(map[string]string, 2)
-				}
-				attributes["hidden"] = strconv.FormatBool(item.Hidden)
-				if item.ZeroSize {
-					attributes["height"] = "0"
-				}
-			}
-		}
-		if attributes != nil {
-			if err := b.addRow(row, b.specification(attributes, "height", "twip", "hidden")); err != nil {
+	defer pkg.Close()
+	var ended bool
+	records := 0
+	err = readXLSBPart(parts[meta.Path], uint64(maxSheetXMLSize), func(kind uint16, payload []byte) error {
+		records++
+		if records&16383 == 0 {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
+		if kind == brtEndSheet {
+			ended = true
+			return nil
+		}
+		if kind != brtRowHdr {
+			return nil
+		}
+		f := xlsbFields{data: payload}
+		row := int(f.u32()) + 1
+		f.u32() // row style index
+		height := f.u16()
+		f.u8()
+		flags := f.u8()
+		if f.err != nil {
+			return f.err
+		}
+		if row <= 0 || row > formats.ExcelRows {
+			return errors.New("XLSB 行坐标无效")
+		}
+		hidden := flags&16 != 0
+		custom := flags&32 != 0
+		attrs := map[string]string{
+			"hidden":       strconv.FormatBool(hidden),
+			"customHeight": strconv.FormatBool(custom),
+		}
+		if height > 0 || custom {
+			attrs["height"] = strconv.Itoa(int(height))
+		}
+		spec := b.specification(attrs, "height", "twip", "hidden")
+		if height > 8192 {
+			spec.status, spec.reason = "invalid", "XLSB行高超出源格式范围，未把高位当作可靠默认高度"
+		}
+		return b.addRow(row, spec)
+	})
+	if err != nil {
+		return err
 	}
-	return nil
+	if !ended {
+		return errors.New("XLSB 工作表打印几何未完整读出")
+	}
+	return w.checkExternalUnchanged()
 }

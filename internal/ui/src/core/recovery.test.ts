@@ -333,3 +333,51 @@ test('deleted input remains a tombstone until a durable acknowledgement, and ove
     h.restore();
   }
 });
+
+test('failed importCopy fork rolls back inflight transaction and keeps imported records pending for retry', async () => {
+  let failNextPost = false;
+  const h = setup(
+    (path, opts, body) => {
+      if (path.includes('previous-owner')) {
+        return { revision: 3, records: { '1': data('imported-row') } };
+      }
+      if (opts && failNextPost) {
+        failNextPost = false;
+        throw new Error('temporary network drop');
+      }
+      if (opts) return { revision: Number(body?.revision ?? 0) + 1 };
+      return undefined;
+    },
+    { kind: 'analysis' },
+  );
+  try {
+    await h.journal.ready;
+    h.journal.set('0', data('existing-row'));
+    assert.equal(await h.journal.flush(), true);
+    const originalOwner = h.journal.owner;
+    const originalRevision = h.journal.revision;
+
+    failNextPost = true;
+    const res = await h.journal.importCopy({
+      owner: 'previous-owner-00000002',
+      updated: '',
+      bytes: 0,
+    });
+    assert.equal(res.saved, false);
+    assert.equal(res.count, 1);
+    assert.equal(h.journal.owner, originalOwner);
+    assert.equal(h.journal.revision, originalRevision);
+    assert.equal(h.journal.dirty, true);
+
+    assert.equal(await h.journal.flush(), true);
+    const retryBody = h.calls.at(-1)?.body;
+    assert.ok(retryBody);
+    assert.equal(retryBody.owner, originalOwner);
+    assert.equal(retryBody.revision, originalRevision);
+    const retryChanges = (retryBody.changes ?? []) as { key: string; data: RowDraft }[];
+    assert.ok(retryChanges.some((item) => item.key === '1' && item.data.text === 'imported-row'));
+    assert.equal(h.journal.dirty, false);
+  } finally {
+    h.restore();
+  }
+});
