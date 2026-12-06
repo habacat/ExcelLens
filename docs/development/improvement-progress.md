@@ -4,7 +4,7 @@
 
 ### 1.25.7 全仓深度代码审计与边界加固
 
-本轮对全仓后端 Go 包、前端 TypeScript 模块与 Windows 系统托盘执行零信任深度代码审计，完成工作簿与样式解析、SQL Server `UNION ALL` 分页与工作表 SQL 布尔语义、精确聚合 `HAVING`/分片去重预算、OPC ZIP64 与表格/合并格结构编辑、动态数组/日期/文本公式函数、检查点原子恢复、前端异步代次守卫及托盘退出响应等五组根因修复与回归单测，并随源码标签直接附带全仓标准七步与竞态八步门禁收据。实测范围及边界见[版本说明](../releases/1.25.7.md)。
+本轮对全仓后端 Go 包、前端 TypeScript 模块与 Windows 系统托盘执行零信任深度代码审计，完成工作簿与样式解析、SQL Server `UNION ALL` 分页与工作表 SQL 布尔语义、精确聚合 `HAVING`/分片去重预算、OPC ZIP64 与表格/合并格结构编辑、动态数组/日期/文本公式函数、检查点原子恢复、前端异步代次守卫及托盘退出响应等五组根因修复与回归单测，并随源码标签直接附带全仓标准七步与竞态八步门禁收据。标签 `fd88bbe` 已正式发布，Windows 完整包、标签源码包、空缓存离线复建、双平台 CI 与四件公开附件匿名下载均已核验通过。实测范围及边界见[版本说明](../releases/1.25.7.md)。[发行及下载](https://github.com/habacat/ExcelLens/releases/tag/v1.25.7) · [公开交付收据](https://github.com/habacat/ExcelLens/blob/main/validation/1.25.7/github-release.json)
 
 ### 1.25.6 审阅项 R25–R27 修复与完整发行门禁
 
