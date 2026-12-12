@@ -30,6 +30,15 @@ export class AutoFilterDropdown {
   private readonly onApply: (options: AutoFilterApplyOptions) => Promise<void>;
   private readonly panel: HTMLElement;
   private records: DistinctValue[] = [];
+  private visible: DistinctValue[] = [];
+  private lower: string[] | null = null;
+  private baseTruncated = false;
+  private beforeSearch: Set<string> | null = null;
+  private advanced = false;
+  private ready = false;
+  private timer: number | null = null;
+  private workbookKey = '';
+  private epoch = 0;
   private selected = new Set<string>();
   private initialSelected: Set<string> | null = null;
   private sheet = '';
@@ -104,29 +113,41 @@ export class AutoFilterDropdown {
     requireButton('autoFilterSortDesc').addEventListener('click', () => {
       void this.sort(true);
     });
-    requireInput('autoFilterFind').addEventListener('input', () => {
-      const q = this.needle();
-      if (q) {
-        this.selected = new Set(
-          this.records
-            .filter((v) => v.value.toLocaleLowerCase().includes(q))
-            .map((v) => v.value),
-        );
-      }
-      this.renderOptions();
+    const find = requireInput('autoFilterFind');
+    find.addEventListener('input', (e) => {
+      if ('isComposing' in e && e.isComposing) return;
+      this.search();
+    });
+    find.addEventListener('compositionstart', () => {
+      this.cancelRequest();
+      this.setReady(false);
+    });
+    find.addEventListener('compositionend', () => this.search());
+    requireButton('autoFilterAdvanced').addEventListener('click', () => {
+      this.setAdvanced(!this.advanced);
+      this.search();
+      find.focus({ preventScroll: true });
+    });
+    requireEl('autoFilterSyntax').addEventListener('click', (event) => {
+      if (!(event.target instanceof HTMLButtonElement)) return;
+      find.value = event.target.textContent;
+      requireEl('autoFilterSyntax').removeAttribute('open');
+      this.search();
+      find.focus({ preventScroll: true });
     });
     requireInput('autoFilterAll').addEventListener('change', (e: Event) => {
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
-      if (!target.checked && !this.needle()) this.selected.clear();
-      for (const item of this.filteredRecords()) {
+      if (!this.ready || target.disabled) return;
+      if (!target.checked && !find.value.trim()) this.selected.clear();
+      for (const item of this.visible) {
         if (target.checked) this.selected.add(item.value);
         else this.selected.delete(item.value);
       }
       this.renderOptions();
     });
     requireButton('autoFilterMore').addEventListener('click', () => {
-      this.displayLimit = Math.min(this.records.length, this.displayLimit + 200);
+      this.displayLimit = Math.min(this.visible.length, this.displayLimit + 200);
       this.renderOptions();
     });
     document.addEventListener(
@@ -140,10 +161,12 @@ export class AutoFilterDropdown {
         if (
           e.key === 'Enter' &&
           this.panel.contains(document.activeElement) &&
-          !(document.activeElement instanceof HTMLButtonElement)
+          !(document.activeElement instanceof HTMLButtonElement) &&
+          document.activeElement?.tagName !== 'SUMMARY'
         ) {
           e.preventDefault();
-          void this.apply();
+          if (this.timer !== null) this.runPending();
+          else void this.apply();
         }
       },
       true,
@@ -153,30 +176,99 @@ export class AutoFilterDropdown {
   }
 
   hide(): void {
-    if (this.pending) {
-      this.pending.abort();
-      this.pending = null;
-    }
+    this.cancelRequest();
     this.panel.hidden = true;
     this.column = 0;
     this.configAtOpen = null;
     this.records = [];
+    this.visible = [];
+    this.lower = null;
+    this.initialSelected = null;
+    this.beforeSearch = null;
+    this.selected = new Set();
+    this.ready = false;
+    requireEl('autoFilterOptions').replaceChildren();
+  }
+
+  private cancelRequest(): void {
     ++this.request;
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+    this.pending?.abort();
+    this.pending = null;
   }
 
-  private needle(): string {
-    return requireInput('autoFilterFind').value.trim().toLocaleLowerCase();
+  private current(): boolean {
+    return !this.panel.hidden && this.configAtOpen !== null && this.configAtOpen === this.config &&
+      this.s.sheet === this.sheet && this.s.sheetEpoch === this.epoch && this.s.workbookKey === this.workbookKey;
   }
 
-  private filteredRecords(): DistinctValue[] {
-    const q = this.needle();
-    return q ? this.records.filter((v) => v.value.toLocaleLowerCase().includes(q)) : this.records;
+  private setAdvanced(enabled: boolean): void {
+    this.advanced = enabled;
+    requireButton('autoFilterAdvanced').setAttribute('aria-pressed', String(enabled));
+    const syntax = requireEl('autoFilterSyntax');
+    syntax.hidden = !enabled;
+    syntax.removeAttribute('open');
+    const find = requireInput('autoFilterFind');
+    find.placeholder = enabled ? localize('ui.autofilter.exampleQuery') : (find.dataset.plain ?? '');
+  }
+
+  private setReady(ready: boolean): void {
+    this.ready = ready;
+    requireButton('autoFilterApply').disabled = !ready || !this.selected.size;
+    requireInput('autoFilterAll').disabled = !ready || !this.visible.length ||
+      (this.truncated && this.beforeSearch !== null);
+  }
+
+  private search(): void {
+    if (!this.current() || !this.initialSelected) return;
+    this.cancelRequest();
+    const find = requireInput('autoFilterFind');
+    find.removeAttribute('aria-invalid');
+    const text = find.value.trim();
+    this.displayLimit = 180;
+    if (!text) {
+      this.visible = this.records;
+      this.truncated = this.baseTruncated;
+      if (this.beforeSearch) this.selected = this.beforeSearch;
+      this.beforeSearch = null;
+      this.renderOptions();
+      return;
+    }
+    this.beforeSearch ??= this.selected;
+    if (!this.advanced && !this.baseTruncated) {
+      const lower = this.lower ??= this.records.map((item) => item.value.toLowerCase());
+      const needle = text.toLowerCase();
+      this.showMatches(this.records.filter((_, i) => lower[i]?.includes(needle)), false);
+      return;
+    }
+    this.visible = [];
+    this.setReady(false);
+    requireEl('autoFilterOptions').replaceChildren();
+    requireButton('autoFilterMore').hidden = true;
+    requireEl('autoFilterSummary').textContent = localize('ui.common.searching39739fa');
+    this.timer = window.setTimeout(() => this.runPending(), 220);
+  }
+
+  private runPending(): void {
+    if (this.timer === null) return;
+    window.clearTimeout(this.timer);
+    this.timer = null;
+    if (this.current()) void this.load(requireInput('autoFilterFind').value.trim());
+  }
+
+  private showMatches(items: DistinctValue[], truncated: boolean): void {
+    this.visible = items;
+    this.truncated = truncated;
+    // Never imply that the first bounded subset represents all matches.
+    this.selected = new Set(truncated ? [] : items.map((item) => item.value));
+    this.renderOptions();
   }
 
   private position(anchor: Element): void {
     const r = anchor.getBoundingClientRect();
-    const width = 300;
-    const height = 430;
+    const width = this.panel.offsetWidth || 332;
+    const height = Math.min(window.innerHeight - 14, 500);
     this.panel.style.left = `${Math.max(6, Math.min(window.innerWidth - width - 8, r.left))}px`;
     this.panel.style.top = `${Math.max(6, Math.min(window.innerHeight - height - 8, r.bottom + 4))}px`;
   }
@@ -187,63 +279,81 @@ export class AutoFilterDropdown {
     this.hide();
     this.column = col;
     this.sheet = this.s.sheet;
+    this.workbookKey = this.s.workbookKey;
+    this.epoch = this.s.sheetEpoch;
     this.configAtOpen = c;
     this.displayLimit = 180;
-    const ticket = ++this.request;
     this.panel.hidden = false;
     this.position(anchor);
     requireEl('autoFilterTitle').textContent =
       c.table && c.names?.[col - 1] ? (c.names[col - 1] ?? '') : localize('ui.autofilter.columnFiltering', { colName: this.colName(col) });
-    requireInput('autoFilterFind').value = '';
-    requireEl('autoFilterOptions').replaceChildren();
+    const find = requireInput('autoFilterFind');
+    find.dataset.plain ??= find.placeholder;
+    find.value = '';
+    find.disabled = true;
+    find.removeAttribute('aria-invalid');
+    this.setAdvanced(false);
+    requireButton('autoFilterAdvanced').disabled = true;
+    requireInput('autoFilterAll').checked = false;
+    requireInput('autoFilterAll').indeterminate = false;
     requireEl('autoFilterSummary').textContent = localize('ui.autofilter.readingColumnOptions');
-    requireButton('autoFilterApply').disabled = true;
+    this.setReady(false);
     requireButton('autoFilterMore').hidden = true;
+    await this.load('');
+  }
+
+  private async load(text: string): Promise<void> {
+    const c = this.configAtOpen;
+    if (!c || !this.current()) return;
+    const ticket = ++this.request;
     const abort = new AbortController();
     this.pending = abort;
     try {
       const query = new URLSearchParams({
         sheet: this.sheet,
-        column: String(col),
+        column: String(this.column),
         headerRow: String(c.row),
+        workbookKey: this.workbookKey,
       });
+      if (text) query.set('q', text);
+      if (text && this.advanced) query.set('advanced', '1');
       const response = await this.api(
         `/api/filter/distinct?${query.toString()}`,
         { signal: abort.signal },
         decodeFilterDistinctResponse,
       );
-      if (
-        ticket !== this.request ||
-        abort.signal.aborted ||
-        this.sheet !== this.s.sheet ||
-        c !== this.config
-      ) {
+      if (ticket !== this.request || abort.signal.aborted || !this.current()) return;
+      this.pending = null;
+      const collator = new Intl.Collator(interfaceLocale(), { numeric: true });
+      const sorted = [...(response.values ?? [])].sort((a, b) => collator.compare(a.value, b.value));
+      if (text) {
+        this.showMatches(sorted, response.truncated);
         return;
       }
-      this.pending = null;
-      this.records = [...(response.values ?? [])].sort((a, b) =>
-        a.value.localeCompare(b.value, interfaceLocale(), { numeric: true }),
-      );
-      this.truncated = response.truncated;
-      const active = c.rules.get(col);
+      this.records = this.visible = sorted;
+      this.baseTruncated = this.truncated = response.truncated;
+      const active = c.rules.get(this.column);
       this.selected =
-        active?.operator === 'in'
+        active?.operator === 'in' || active?.operator === 'inExact'
           ? new Set(active.values ?? [])
           : new Set(this.records.map((v) => v.value));
       this.initialSelected = new Set(this.selected);
       this.renderOptions();
-      requireButton('autoFilterApply').disabled = false;
+      requireButton('autoFilterAdvanced').disabled = false;
+      requireInput('autoFilterFind').disabled = false;
       requireInput('autoFilterFind').focus({ preventScroll: true });
     } catch (err: unknown) {
-      if (abort.signal.aborted) return;
+      if (ticket !== this.request || abort.signal.aborted || !this.current()) return;
       this.pending = null;
-      requireEl('autoFilterSummary').textContent = localize('ui.autofilter.readingFailed', { detail: errorMessage(err) });
-      requireButton('autoFilterApply').disabled = true;
+      if (text) requireInput('autoFilterFind').setAttribute('aria-invalid', 'true');
+      requireEl('autoFilterSummary').textContent = text ? errorMessage(err) :
+        localize('ui.autofilter.readingFailed', { detail: errorMessage(err) });
+      this.setReady(false);
     }
   }
 
   private renderOptions(): void {
-    const visible = this.filteredRecords();
+    const visible = this.visible;
     const holder = requireEl('autoFilterOptions');
     const frag = document.createDocumentFragment();
     for (const item of visible.slice(0, this.displayLimit)) {
@@ -253,6 +363,7 @@ export class AutoFilterDropdown {
       check.type = 'checkbox';
       check.checked = this.selected.has(item.value);
       check.addEventListener('change', () => {
+        if (!this.ready || !this.current()) return;
         if (check.checked) this.selected.add(item.value);
         else this.selected.delete(item.value);
         this.updateAllCheckbox();
@@ -271,24 +382,31 @@ export class AutoFilterDropdown {
     const more = requireButton('autoFilterMore');
     more.hidden = visible.length <= this.displayLimit;
     more.textContent = localize('ui.autofilter.showMoreItemsRemainingItems', { value: Math.max(0, visible.length - this.displayLimit) });
-    requireEl('autoFilterSummary').textContent = this.truncated
-      ? localize('ui.autofilter.notAllOptionsListedUse')
-      : localize('ui.autofilter.optionsSelected', { count: visible.length.toLocaleString(interfaceLocale()), size: this.selected.size.toLocaleString(interfaceLocale()) });
     this.updateAllCheckbox();
   }
 
   private updateAllCheckbox(): void {
-    const rows = this.filteredRecords();
-    const count = rows.filter((v) => this.selected.has(v.value)).length;
+    const rows = this.visible;
+    let count = 0;
+    for (const row of rows) if (this.selected.has(row.value)) count++;
     const all = requireInput('autoFilterAll');
     all.checked = rows.length > 0 && count === rows.length;
     all.indeterminate = count > 0 && count < rows.length;
+    this.setReady(true);
+    requireEl('autoFilterSummary').textContent = this.truncated
+      ? localize('ui.autofilter.partial')
+      : !rows.length ? localize('ui.searchPanel.noMatchingItemsFound')
+      : localize('ui.autofilter.optionsSelected', { count: rows.length.toLocaleString(interfaceLocale()), size: this.selected.size.toLocaleString(interfaceLocale()) });
   }
 
   async apply(): Promise<void> {
-    if (!this.config || this.config !== this.configAtOpen || this.sheet !== this.s.sheet) return;
+    if (!this.config || !this.current() || !this.ready) return;
     const col = this.column;
+    const active = this.config.rules.get(col);
+    const exact = active?.operator === 'inExact' || (this.advanced && this.beforeSearch !== null);
     const unchanged =
+      !(this.baseTruncated && this.beforeSearch !== null && !active) &&
+      !(exact && active?.operator === 'in') &&
       this.initialSelected !== null &&
       this.selected.size === this.initialSelected.size &&
       [...this.selected].every((value) => this.initialSelected?.has(value));
@@ -305,27 +423,27 @@ export class AutoFilterDropdown {
       return;
     }
     const full =
-      !this.truncated &&
+      !this.baseTruncated &&
       this.selected.size === this.records.length &&
       this.records.every((item) => this.selected.has(item.value));
     if (full) {
       this.config.rules.delete(col);
     } else {
-      this.config.rules.set(col, { column: col, operator: 'in', values: [...this.selected] });
+      this.config.rules.set(col, { column: col, operator: exact ? 'inExact' : 'in', values: [...this.selected] });
     }
     this.hide();
     await this.onApply({ recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
   }
 
   async clearColumn(): Promise<void> {
-    if (!this.config || this.config !== this.configAtOpen || this.sheet !== this.s.sheet) return;
+    if (!this.config || !this.current()) return;
     this.config.rules.delete(this.column);
     this.hide();
     await this.onApply({ recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
   }
 
   async sort(descending: boolean): Promise<void> {
-    if (!this.config || this.config !== this.configAtOpen || this.sheet !== this.s.sheet) return;
+    if (!this.config || !this.current()) return;
     if (this.s.sheet) {
       this.s.sortKeysBySheet.delete(this.s.sheet);
       this.s.sortHeaderBySheet.delete(this.s.sheet);

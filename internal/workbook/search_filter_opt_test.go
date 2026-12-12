@@ -12,64 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"excellens/internal/formats"
 )
-
-func TestSearchTextQueryMatchesUnicodeToLowerExhaustive(t *testing.T) {
-	needles := []string{"", "a", "i", "k", "s", "z", "-", "0", "ik", "audit-tail-end", "needle-xyz", "σ", "审计", "000123"}
-	queries := make([]searchTextQuery, len(needles))
-	for i, n := range needles {
-		queries[i] = newSearchTextQuery(n)
-	}
-	// Verify every Unicode code point r in [0, MaxRune] embedded in ASCII padding.
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if r >= 0xD800 && r <= 0xDFFF {
-			continue
-		}
-		s := "x" + string(r) + "y"
-		b := []byte(s)
-		lowerS := strings.ToLower(s)
-		for idx, q := range queries {
-			if idx > 8 {
-				continue
-			}
-			want := strings.Contains(lowerS, q.needle)
-			if got := q.contains(s); got != want {
-				t.Fatalf("U+%04X needle=%q contains=%v want=%v", r, q.needle, got, want)
-			}
-			if got := q.containsBytes(b); got != want {
-				t.Fatalf("U+%04X needle=%q containsBytes=%v want=%v", r, q.needle, got, want)
-			}
-		}
-	}
-	// Verify rich mixed Chinese/ASCII/Unicode/invalid UTF-8 haystacks.
-	haystacks := []string{
-		"费用报销 Ledger entry with mixed CASE and a quoted field",
-		"审计 AuDiT-TaIl-EnD 完成",
-		"温度 Kelvin 和 İstanbul 测试",
-		"İK",
-		"Kİ",
-		"Greek ΑΣΣς",
-		"\xff\xfeInvalid\x80UTF8-Needle-XYZ",
-		"short",
-		"",
-	}
-	for _, h := range haystacks {
-		b := []byte(h)
-		lowerH := strings.ToLower(h)
-		for _, q := range queries {
-			want := strings.Contains(lowerH, q.needle)
-			if got := q.contains(h); got != want {
-				t.Fatalf("haystack=%q needle=%q contains=%v want=%v", h, q.needle, got, want)
-			}
-			if got := q.containsBytes(b); got != want {
-				t.Fatalf("haystack=%q needle=%q containsBytes=%v want=%v", h, q.needle, got, want)
-			}
-		}
-	}
-}
 
 func TestFilterOperatorsZeroAllocMatchesReference(t *testing.T) {
 	refMatch := func(cell CellData, exists bool, rule FilterRule) bool {
@@ -189,11 +134,11 @@ func TestFilterOperatorsZeroAllocMatchesReference(t *testing.T) {
 		compiled := compileFilterRule(rule, 0)
 		for _, tc := range cells {
 			want := refMatch(tc.cell, tc.exists, rule)
-			if got := matchCompiledFilter(tc.cell, tc.exists, compiled); got != want {
+			if got := compiled.matches(tc.cell, tc.exists); got != want {
 				t.Fatalf("matchCompiledFilter op=%s val=%q cell=%+v exists=%v: got=%v want=%v", rule.Operator, rule.Value, tc.cell, tc.exists, got, want)
 			}
 			rawBytes := []byte(filterValue(tc.cell))
-			if got := matchCompiledFilterBytes(rawBytes, isTextCell(tc.cell), tc.exists, compiled); got != want {
+			if got := compiled.matchesBytes(rawBytes, isTextCell(tc.cell), tc.exists); got != want {
 				t.Fatalf("matchCompiledFilterBytes op=%s val=%q cell=%+v exists=%v: got=%v want=%v", rule.Operator, rule.Value, tc.cell, tc.exists, got, want)
 			}
 		}

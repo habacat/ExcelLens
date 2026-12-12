@@ -633,7 +633,10 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 	}
 	options = prepareRichRead(options)
 	res := RowData{Number: number}
-	p := 0
+	count, p, err := externalRowHeader(data)
+	if err != nil {
+		return res, err
+	}
 	get := func() (uint64, error) {
 		if p >= len(data) {
 			return 0, io.ErrUnexpectedEOF
@@ -649,10 +652,6 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 		p += n
 		return v, nil
 	}
-	count, err := get()
-	if err != nil {
-		return res, err
-	}
 	rowSuffix := ""
 	if !options.OmitRef && options.nativeValueQuery == nil {
 		rowSuffix = strconv.Itoa(number)
@@ -660,9 +659,6 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 	colFilter := options.colFilter
 	if count&denseTextRowFlag != 0 {
 		cols := count &^ denseTextRowFlag
-		if cols == 0 || cols > formats.ExcelColumns {
-			return res, errors.New("外部行缓存列数损坏")
-		}
 		capacity := min(int(cols), max(0, last-first+1), 32)
 		if colFilter != nil {
 			capacity = min(capacity, colFilter.count)
@@ -672,27 +668,12 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 		res.Cells = options.cells(capacity)
 		isDB := w.Format == "db-online"
 		for col := 1; col <= int(cols); col++ {
-			if p >= len(data) {
-				return res, io.ErrUnexpectedEOF
+			rawStart, end, err := denseCellBounds(data, p)
+			if err != nil {
+				return res, err
 			}
-			var size uint64
-			if b := data[p]; b < 0x80 {
-				size = uint64(b)
-				p++
-			} else {
-				v, n := binary.Uvarint(data[p:])
-				if n <= 0 {
-					return res, errors.New("外部行缓存的整数编码损坏")
-				}
-				size = v
-				p += n
-			}
-			if size > maxExternalCell || size > uint64(len(data)-p) {
-				return res, errors.New("外部行缓存单元格长度损坏")
-			}
-			rawStart := p
-			p += int(size)
-			if size == 0 || col < first || col > last {
+			p = end
+			if end == rawStart || col < first || col > last {
 				continue
 			}
 			if colFilter != nil {
@@ -704,8 +685,8 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 					continue
 				}
 			}
-			rawBytes := data[rawStart : rawStart+int(size)]
-			if options.nativeValueQuery != nil && !options.nativeValueQuery.contains(string(rawBytes)) {
+			rawBytes := data[rawStart:end]
+			if options.nativeValueQuery != nil && !options.nativeValueQuery.ContainsBytes(rawBytes) {
 				continue
 			}
 			raw := internFastBytesState(options.internState, options.stringIntern, rawBytes)
@@ -824,7 +805,7 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 			}
 		}
 		rawBytes := data[rawStart : rawStart+int(size)]
-		if kind == 's' && options.nativeValueQuery != nil && !options.nativeValueQuery.contains(string(rawBytes)) {
+		if kind == 's' && options.nativeValueQuery != nil && !options.nativeValueQuery.ContainsBytes(rawBytes) {
 			continue
 		}
 		var raw string
@@ -842,7 +823,7 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 			HasFormula: flags&1 != 0, Formula: formula, CacheMissing: flags&2 != 0, SharedFormula: flags&8 != 0,
 			ArrayFormula: array, ArrayFormulaMember: flags&16 != 0}, options.FormatValue)
 		if kind != 's' && options.nativeValueQuery != nil {
-			if !options.nativeValueQuery.matchesCell(c) {
+			if !matchesCell(options.nativeValueQuery, c) {
 				continue
 			}
 			if !options.OmitRef && c.Ref == "" {

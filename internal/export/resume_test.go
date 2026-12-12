@@ -109,3 +109,31 @@ func TestResumeStateRejectsSkippedBoundaryAndInconsistentCursor(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeExcludesUnverifiedValuePartsButKeepsUnchangedEncodings(t *testing.T) {
+	selection := []Selection{{FirstRow: 1, LastRow: 1, FirstCol: 1, LastCol: 1}}
+	for _, tc := range []struct {
+		format, mode string
+		compatible   bool
+	}{
+		{"csv", "values", false}, {"html", "display", false}, {"xlsx", "formula", false},
+		{"jsonl", "values", true}, {"csv", "formula", true},
+	} {
+		opts := Options{Format: tc.format, Mode: tc.mode}
+		old := InitialResumeState(opts)
+		old.Version = 1
+		old.Phase = "done"
+		old.Commits = 1
+		old.Row = 1
+		if tc.format == "xlsx" {
+			old.Row = 0
+			old.Sheet = 1
+		}
+		if tc.format == "html" {
+			old.Commits = 3
+		}
+		if err := ValidateResumeState(old, opts, selection); (err == nil) != tc.compatible {
+			t.Errorf("%s/%s: %v", tc.format, tc.mode, err)
+		}
+	}
+}

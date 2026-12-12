@@ -117,12 +117,18 @@ func (a *App) handleOpenAuditReport(w http.ResponseWriter, r *http.Request) {
 	}
 	job.mu.RLock()
 	ready := job.auditReport && job.Status == "done"
-	path := job.FilePath
+	path, info := job.FilePath, job.fileInfo
 	job.mu.RUnlock()
 	if !ready {
 		writeMessage(w, 409, "service.auditReport.reportNotGeneratedYet")
 		return
 	}
+	file, err := openPublishedExport(path, info)
+	if err != nil {
+		writeMessage(w, http.StatusConflict, "service.export.fileChanged")
+		return
+	}
+	defer func() { _ = file.Close() }()
 	id, err := a.rootApp().OpenPathForLaunch(path)
 	if err != nil {
 		writeFailure(w, 409, err)

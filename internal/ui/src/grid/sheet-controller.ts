@@ -31,7 +31,7 @@ import type {
 } from '../contracts/workbook.ts';
 import { beginActivity } from '../core/activity.ts';
 import { errorMessage, icon } from '../core/display-format.ts';
-import { requireButton, requireEl, requireInput, requireSelect } from '../core/dom.ts';
+import { requireButton, requireEl, requireInput, requireSelect, requireTextArea } from '../core/dom.ts';
 import type { AutoFilterDropdown } from './autofilter.ts';
 import { estimateConditionalBytes } from './conditional.ts';
 import { readGridClientSize } from './freeze.ts';
@@ -246,6 +246,10 @@ const delay = (ms: number, signal?: AbortSignal): Promise<void> =>
     }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
+
+function searchEditor(mode: string): HTMLInputElement | HTMLTextAreaElement {
+  return mode === 'advanced' ? requireTextArea('searchAdvancedInput') : requireInput('searchInput');
+}
 
 export function searchKey(mode: string, scope: string, query: string, sheet: string): string {
   const text = query.trim();
@@ -953,7 +957,7 @@ export class SheetController {
     const { S, api, panels } = this.d;
     const modeEl = requireSelect('searchMode');
     const mode = modeEl.value;
-    const inputEl = requireInput(mode === 'advanced' ? 'searchAdvancedInput' : 'searchInput');
+    const inputEl = searchEditor(mode);
     const input = inputEl.value.trim();
     const currentSheet = preferredSheet || S.sheet || '';
     if (!input || !currentSheet) {
@@ -1109,7 +1113,7 @@ export class SheetController {
       const request = ++S.searchRequestID;
       requireSelect('searchMode').value = mode;
       requireSelect('searchScope').value = scope;
-      requireInput(mode === 'advanced' ? 'searchAdvancedInput' : 'searchInput').value = query;
+      searchEditor(mode).value = query;
       panels.searchPanel.syncMode();
       requireInput('searchFull').checked = Boolean(item.full);
       this.beginSearchSession({
@@ -1255,7 +1259,7 @@ export class SheetController {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'remove-rule';
-    remove.textContent = '×';
+    remove.innerHTML = icon('x');
     remove.title = localize('ui.sheetController.deletionConditions');
     remove.setAttribute('aria-label', localize('ui.sheetController.deletionConditions'));
     remove.addEventListener('click', () => row.remove());
@@ -1272,6 +1276,7 @@ export class SheetController {
       const label = document.createElement('label');
       const text = document.createElement('span');
       text.textContent = caption;
+      control.setAttribute('aria-label', caption);
       label.append(text, control);
       row.appendChild(label);
     }

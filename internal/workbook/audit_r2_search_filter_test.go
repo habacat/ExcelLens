@@ -668,26 +668,7 @@ func TestAuditR2ConditionalStatsParallelErrorPrecedenceAndParity(t *testing.T) {
 	}
 }
 
-func TestAuditR2SearchAnchorScoringAndExternalDenseBlockWalk(t *testing.T) {
-	// Anchor scoring demotes common tabular delimiters ('-', '_', '/', ':', '.', ',').
-	q1 := newSearchTextQuery("audit-tail-end-marker")
-	if q1.anchorLower == '-' {
-		t.Fatalf("expected rare letter anchor instead of '-', got %q", q1.anchorLower)
-	}
-	q2 := newSearchTextQuery("audit-tail-end")
-	if q2.anchorLower != 'u' {
-		t.Fatalf("expected anchor 'u' for audit-tail-end, got %q", q2.anchorLower)
-	}
-	// Verify O(N) uppercase-only haystack correctness for containsASCIIBytes / containsASCIIStr.
-	bigUpper := bytes.Repeat([]byte("UUUUUUUUUU"), 1000)
-	if q2.containsBytes(bigUpper) || q2.contains(string(bigUpper)) {
-		t.Fatal("unexpected match in repeated U buffer")
-	}
-	bigHit := append(append([]byte(nil), bigUpper...), []byte("AUDIT-TAIL-END")...)
-	if !q2.containsBytes(bigHit) || !q2.contains(string(bigHit)) {
-		t.Fatal("missed match at tail of repeated U buffer")
-	}
-
+func TestAuditR2ExternalDenseBlockWalk(t *testing.T) {
 	// Verify search_external dense block walk still rejects malformed framing in a no-match block.
 	dir := t.TempDir()
 	rowsPath := filepath.Join(dir, "bad_dense_search.rows")
@@ -705,7 +686,7 @@ func TestAuditR2SearchAnchorScoringAndExternalDenseBlockWalk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Inject a row with 1 extra trailing byte inside the same 1 MiB no-match block.
+	// The malformed record precedes a literal hit in the same read-ahead block.
 	badStart := ew.count
 	trailing := append(binary.AppendUvarint(nil, denseTextRowFlag|1), 1, 'a', 0)
 	if err := ew.writeDirect(trailing); err != nil {
@@ -713,6 +694,9 @@ func TestAuditR2SearchAnchorScoringAndExternalDenseBlockWalk(t *testing.T) {
 	}
 	ew.rows++
 	if err := ew.complete(badStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := ew.row([]string{"末尾命中", "00042"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ew.finish(); err != nil {
@@ -733,8 +717,10 @@ func TestAuditR2SearchAnchorScoringAndExternalDenseBlockWalk(t *testing.T) {
 	t.Cleanup(loaded.ReleaseMapping)
 	wb := &Workbook{CacheDir: t.TempDir(), Sheets: []SheetMeta{{Name: "CSV"}}}
 
-	if _, _, err := wb.SearchSheet(loaded, "CSV", "absent-needle-xyz", "value", 10, nil, nil); err == nil {
-		t.Fatal("expected framing error for trailing byte inside no-match dense block")
+	for _, needle := range []string{"absent-needle-xyz", "末尾命中", "00042"} {
+		if _, _, err := wb.SearchSheet(loaded, "CSV", needle, "value", 10, nil, nil); err == nil {
+			t.Fatalf("%q: expected framing error before end of block", needle)
+		}
 	}
 }
 

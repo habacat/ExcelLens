@@ -334,11 +334,12 @@ func (p *parallelFilterPlan) scanDenseExternalChunk(
 				}
 
 				if rowMatched && !allDecided {
-					for _, rule := range prepared {
+					for ri := range prepared {
+						rule := &prepared[ri]
 						slot := rule.slot
 						if view := views[slot]; view != nil {
 							c, ex := cacheCell(view, pos)
-							if !matchCompiledFilter(c, ex, rule) {
+							if !rule.matches(c, ex) {
 								rowMatched = false
 								break
 							}
@@ -358,7 +359,7 @@ func (p *parallelFilterPlan) scanDenseExternalChunk(
 						if ok {
 							raw = data[dStarts[slot]:dEnds[slot]]
 						}
-						if !matchCompiledFilterBytes(raw, true, ok, rule) {
+						if !rule.matchesBytes(raw, true, ok) {
 							rowMatched = false
 							break
 						}

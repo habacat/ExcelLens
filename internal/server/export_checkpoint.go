@@ -188,6 +188,11 @@ func exportCheckpointCursor(m checkpoint.Manifest, spec exportCheckpointSpec) (e
 		return cursor, checkpoint.ErrCorrupt
 	}
 	if cursor.Output != nil {
+		// The stored output may predate the current writer's value checks.
+		// Keep the checkpoint intact and distinguish it from damaged data.
+		if cursor.Output.Version != excelExport.InitialResumeState(spec.Options).Version {
+			return cursor, checkpoint.ErrBinding
+		}
 		shape := make([]excelExport.ResumeSheet, len(spec.Sheets))
 		for i, sheet := range spec.Sheets {
 			shape[i] = excelExport.ResumeSheet{Rows: int64(sheet.Rows), Columns: sheet.LastCol - sheet.FirstCol + 1}

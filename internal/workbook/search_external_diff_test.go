@@ -7,24 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
-)
 
-func TestLiteralSearchAgreesWithUnicodeLower(t *testing.T) {
-	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if lower := unicode.ToLower(r); r != lower && (literalSearchRune(lower) || literalSearchRune(r)) {
-			t.Fatalf("case mapping %U -> %U crosses a literal search rune", r, lower)
-		}
-	}
-	for _, value := range []string{"审计 00012.30 Kİ", "审核编號２０５", "ΑΣΣς", "\xff原文\xfe", "AZ[\\]az"} {
-		for _, input := range []string{"", "审计", "00012.30", " 0", "K", "i", "ς", "原文", "�", "[\\]", "２０５"} {
-			needle := strings.ToLower(input)
-			if newSearchTextQuery(needle).contains(value) != strings.Contains(strings.ToLower(value), needle) {
-				t.Fatalf("query %q value %q", input, value)
-			}
-		}
-	}
-}
+	"excellens/internal/searchtext"
+)
 
 func TestExternalValueSearchMatchesDecodedRows(t *testing.T) {
 	file, err := os.Create(filepath.Join(t.TempDir(), "search.rows"))
@@ -80,7 +65,7 @@ func TestExternalValueSearchMatchesDecodedRows(t *testing.T) {
 	// An early text miss must not hide an invalid field later in the row.
 	bad := []byte{2, 1, 's', 0, 0, 1, 'x', 2, 's', 0, 0}
 	bad = binary.AppendUvarint(bad, maxExternalCell+1)
-	query := newSearchTextQuery("absent")
+	query := searchtext.CompileLower("absent")
 	for _, opts := range []RowReadOptions{{}, {nativeValueQuery: &query}} {
 		if _, err := w.decodeExternalRow(bad, 1, 1, 72, nil, opts); err == nil {
 			t.Fatal("accepted corrupt row")

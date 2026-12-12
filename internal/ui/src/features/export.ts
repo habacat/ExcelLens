@@ -36,8 +36,6 @@ const CONTROL_IDS = [
   'exportRecoverable',
 ] as const;
 
-type ExportControlId = (typeof CONTROL_IDS)[number];
-
 interface GeneratedExportSpec {
   readonly path: string;
   readonly payload: Record<string, unknown> | FormData;
@@ -98,11 +96,24 @@ function getHttpStatus(error: unknown): number | undefined {
   return undefined;
 }
 
-function setControlDisabled(id: ExportControlId, disabled: boolean): void {
-  const node = requireEl(id);
-  if (node instanceof HTMLSelectElement || node instanceof HTMLInputElement) {
-    node.disabled = disabled;
+function selectedOption(id: string): boolean {
+  const option = requireInput(id);
+  return !option.disabled && option.checked;
+}
+
+function exportAdvisory(scope: string, format: string, mode: string, excludesSheets: boolean): string {
+  const notes: string[] = [];
+  if (scope === 'filtered') notes.push(localize('ui.export.exportAllFilteredMatchingRows'));
+  if (scope === 'visible') notes.push(localize('ui.export.exportCurrentlyVisibleRowsIncluding'));
+  if (format === 'xlsx') {
+    if (scope !== 'sheet' && scope !== 'all') {
+      notes.push(localize('ui.export.avoidFormulaReferenceErrorsThis'));
+    } else if (mode === 'formula' && excludesSheets) {
+      notes.push(localize('ui.export.whenExportingOnlySingleWorksheet'));
+    }
   }
+  if (format === 'html') notes.push(localize('ui.export.htmlContainsOnlyBasicStyles'));
+  return notes.join(' ');
 }
 
 export class ExportCenter implements ExportCenterClipboardBridge {
@@ -244,107 +255,93 @@ export class ExportCenter implements ExportCenterClipboardBridge {
     if (!this.running && !this.busy) {
       this.generated = null;
       this.copySelection = selection;
+      requireSelect('exportScope').value = scope || (hasRange ? 'selection' : 'sheet');
     }
-    const scopeEl = requireSelect('exportScope');
-    if (scope && !this.running && !this.busy) scopeEl.value = scope;
-    else if (!this.running) scopeEl.value = hasRange ? 'selection' : 'sheet';
     this.refresh();
     this.openDialog('exportDialog');
   }
 
+  private rangeLabel(scope: string, sheetCount: number): string {
+    const sheet = this.s.sheet ?? '';
+    switch (scope) {
+      case 'all':
+        return localize('ui.export.worksheet', { count: sheetCount });
+      case 'filtered': {
+        const filteredRows = this.s.filterTotalsBySheet.get(sheet) ?? this.s.filterTotal;
+        return localize('ui.export.filtersAppliedRows', { filteredRows });
+      }
+      case 'visible':
+        return localize('ui.export.currentlyVisibleRows', { sheet });
+      case 'selection': {
+        const { start, end } = this.range();
+        return `${sheet} · ${start === end ? start : `${start}:${end}`}`;
+      }
+      default:
+        return `${sheet} · ${this.s.dimension || localize('ui.export.usedAreas')}`;
+    }
+  }
+
   refresh(): void {
+    const locked = this.running || this.busy;
+    const snapshotOnly = locked || Boolean(this.generated);
+    const start = requireButton('exportStartBtn');
+    start.disabled = locked;
+    start.hidden = locked;
+    start.textContent = this.generated ? localize('ui.export.reExport') : localize('ui.export.startingExportProcess');
+    requireEl('exportFields').hidden = snapshotOnly;
+    requireEl('exportProgressChoice').hidden = snapshotOnly;
+    for (const id of CONTROL_IDS) {
+      const control = requireEl(id);
+      if (control instanceof HTMLSelectElement || control instanceof HTMLInputElement) {
+        control.disabled = snapshotOnly;
+      }
+    }
+    if (snapshotOnly) {
+      requireEl('exportRangeLabel').textContent = this.snapshot;
+      requireEl('exportOptions').hidden = true;
+      requireEl('exportAdvisory').textContent = '';
+      return;
+    }
+
     const scopeEl = requireSelect('exportScope');
     const formatEl = requireSelect('exportFormat');
     const modeEl = requireSelect('exportMode');
-    const stylesEl = requireInput('exportStyles');
-    const bomEl = requireInput('exportBOM');
-    const csvGuardEl = requireInput('exportCSVGuard');
-    const hiddenEl = requireInput('exportHidden');
-
+    for (const option of scopeEl.options) {
+      option.disabled = (option.value === 'filtered' && !(this.s.filtered && this.s.filterId)) ||
+        (option.value === 'visible' && !this.s.rowView);
+      if (option.disabled && option.value === scopeEl.value) scopeEl.value = 'sheet';
+    }
     const scope = scopeEl.value;
-    const filtered = Boolean(this.s.filtered && this.s.filterId);
-    const filteredOption = scopeEl.querySelector('[value="filtered"]');
-    const visibleOption = scopeEl.querySelector('[value="visible"]');
-    if (visibleOption instanceof HTMLOptionElement) visibleOption.disabled = !this.s.rowView;
-    if (filteredOption instanceof HTMLOptionElement) filteredOption.disabled = !filtered;
-    if (scope === 'filtered' && !filtered) scopeEl.value = 'sheet';
-    if (scope === 'visible' && !this.s.rowView) scopeEl.value = 'sheet';
-
-    const activeScope = scopeEl.value;
-    if (activeScope === 'all' && !['xlsx', 'zipcsv'].includes(formatEl.value)) {
-      formatEl.value = 'zipcsv';
+    const all = scope === 'all';
+    for (const option of formatEl.options) {
+      option.disabled = all && option.value !== 'xlsx' && option.value !== 'zipcsv';
+      if (option.disabled && option.value === formatEl.value) formatEl.value = 'zipcsv';
     }
-    if (!this.generated && activeScope !== 'all' && formatEl.value === 'zipcsv') {
-      formatEl.value = 'csv';
+    const format = formatEl.value;
+    const formulaUnsafe = format === 'xlsx' && scope !== 'sheet' && !all;
+    for (const option of modeEl.options) {
+      if (option.value === 'formula') option.disabled = formulaUnsafe;
     }
-    const fmt = formatEl.value;
-    const range = this.range();
-    const sheet = this.s.sheet ?? '';
-    const filteredRows = this.s.filterTotalsBySheet.get(sheet) ?? this.s.filterTotal;
-    const rangeLabel = requireEl('exportRangeLabel');
-    rangeLabel.textContent =
-      activeScope === 'all'
-        ? localize('ui.export.worksheet', { count: this.s.sheets.length })
-        : activeScope === 'filtered'
-          ? localize('ui.export.filtersAppliedRows', { filteredRows })
-          : activeScope === 'visible'
-            ? localize('ui.export.currentlyVisibleRows', { sheet })
-            : activeScope === 'selection'
-              ? `${sheet} · ${range.start}:${range.end}`
-              : `${sheet} · ${this.s.dimension || localize('ui.export.usedAreas')}`;
-
-    const styleOK = (fmt === 'xlsx' || fmt === 'html') && this.sourceCapabilities().styled;
-    stylesEl.disabled = !styleOK;
-    if (!styleOK) stylesEl.checked = false;
-    bomEl.disabled = !['csv', 'zipcsv'].includes(fmt);
-    csvGuardEl.disabled = !['csv', 'tsv', 'zipcsv'].includes(fmt);
-    hiddenEl.disabled = activeScope !== 'all';
-
-    const formulaUnsafe =
-      fmt === 'xlsx' && ['selection', 'filtered', 'visible'].includes(activeScope);
-    const formulaOption = modeEl.querySelector('[value="formula"]');
-    if (formulaOption instanceof HTMLOptionElement) formulaOption.disabled = formulaUnsafe;
     if (formulaUnsafe && modeEl.value === 'formula') modeEl.value = 'values';
 
-    let advisory = '';
-    if (activeScope === 'all') {
-      advisory = localize('ui.export.exportingEntireWorkbookWillCreate');
-    } else if (activeScope === 'filtered') {
-      advisory = localize('ui.export.exportAllFilteredMatchingRows');
-    } else if (activeScope === 'visible') {
-      advisory = localize('ui.export.exportCurrentlyVisibleRowsIncluding');
+    const total = this.s.sheets.length;
+    const visible = all ? this.s.sheets.filter((sheet) => !sheet.state || sheet.state === 'visible').length : total;
+    const csv = format === 'csv' || format === 'zipcsv';
+    const available = {
+      exportStyles: (format === 'xlsx' || format === 'html') && this.sourceCapabilities().styled,
+      exportBOM: csv,
+      exportCSVGuard: csv || format === 'tsv',
+      exportHidden: all && visible < total,
+    };
+    for (const [id, enabled] of Object.entries(available)) {
+      const option = requireInput(id);
+      option.disabled = !enabled;
+      option.hidden = !enabled;
     }
-    if (formulaUnsafe) {
-      advisory += ` ${localize('ui.export.avoidFormulaReferenceErrorsThis')}`;
-    }
-    if (fmt === 'html') {
-      advisory += ` ${localize('ui.export.htmlContainsOnlyBasicStyles')}`;
-    }
-    if (fmt === 'jsonl') {
-      advisory += ` ${localize('ui.export.oneJsonRecordOutputEach')}`;
-    }
-    if (modeEl.value === 'formula' && fmt === 'xlsx') {
-      advisory += ` ${localize('ui.export.whenExportingOnlySingleWorksheet')}`;
-    }
-    requireEl('exportAdvisory').textContent = this.generated ? '' : advisory.trim();
-
-    const locked = this.running || this.busy;
-    for (const id of CONTROL_IDS) {
-      const disabled =
-        locked ||
-        Boolean(this.generated) ||
-        (id === 'exportStyles' && !styleOK) ||
-        (id === 'exportBOM' && !['csv', 'zipcsv'].includes(fmt)) ||
-        (id === 'exportCSVGuard' && !['csv', 'tsv', 'zipcsv'].includes(fmt)) ||
-        (id === 'exportHidden' && activeScope !== 'all');
-      setControlDisabled(id, disabled);
-    }
-    if ((locked || this.generated) && this.snapshot) {
-      rangeLabel.textContent = this.snapshot;
-    }
-    const startBtn = requireButton('exportStartBtn');
-    startBtn.disabled = locked;
-    startBtn.textContent = this.generated ? localize('ui.export.reExport') : localize('ui.export.startingExportProcess');
+    requireEl('exportOptions').hidden = !Object.values(available).some(Boolean);
+    const count = all ? (selectedOption('exportHidden') ? total : visible) : 1;
+    requireEl('exportRangeLabel').textContent = this.rangeLabel(scope, count);
+    requireEl('exportAdvisory').textContent = exportAdvisory(scope, format, modeEl.value, count < total);
   }
 
   async start(): Promise<void> {
@@ -372,11 +369,11 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       excludeThroughRow: this.s.filtered || this.s.rowView ? this.excludeThroughRow() : 0,
       format: requireSelect('exportFormat').value,
       mode: requireSelect('exportMode').value,
-      styles: requireInput('exportStyles').checked,
-      recoverable: requireInput('exportRecoverable').checked,
-      bom: requireInput('exportBOM').checked,
-      protectCSV: requireInput('exportCSVGuard').checked,
-      includeHidden: requireInput('exportHidden').checked,
+      styles: selectedOption('exportStyles'),
+      recoverable: selectedOption('exportRecoverable'),
+      bom: selectedOption('exportBOM'),
+      protectCSV: selectedOption('exportCSVGuard'),
+      includeHidden: selectedOption('exportHidden'),
     };
     if (this.s.rowView && ['selection', 'filtered', 'visible'].includes(scope)) {
       payload.viewId = this.s.rowView.id;
@@ -419,6 +416,24 @@ export class ExportCenter implements ExportCenterClipboardBridge {
     return true;
   }
 
+  private prepareProgress(): void {
+    this.clearResult();
+    const progress = requireEl('exportProgress');
+    progress.hidden = false;
+    delete progress.dataset.failed;
+    requireEl('exportBar').style.width = '0%';
+    requireEl('exportPercent').textContent = '';
+    requireEl('exportDetails').textContent = '';
+    requireEl('exportStage').textContent = localize('ui.export.processing');
+    requireButton('exportRetryBtn').hidden = true;
+    requireButton('exportCancelBtn').hidden = true;
+  }
+
+  private showFailure(message: string): void {
+    requireEl('exportProgress').dataset.failed = 'true';
+    requireEl('exportStage').textContent = message;
+  }
+
   async begin(
     path: string,
     payload: Record<string, unknown> | FormData,
@@ -438,11 +453,13 @@ export class ExportCenter implements ExportCenterClipboardBridge {
     this.snapshot = label;
     this.failures = 0;
     this.busy = true;
-    this.clearResult();
+    this.prepareProgress();
     this.refresh();
-    const payloadSheet =
-      !(payload instanceof FormData) && typeof payload.sheet === 'string' ? payload.sheet : '';
-    this.resultSource = [this.s.fileName, payloadSheet, label].filter(Boolean).join(' · ');
+    // Sheet, visible-row and range labels already contain the source sheet.
+    // All-sheets output must never be attributed to the active sheet.
+    const includeSheet = !(payload instanceof FormData) && (this.generated !== null || payload.scope === 'filtered');
+    const sheet = includeSheet && typeof payload.sheet === 'string' ? payload.sheet : '';
+    this.resultSource = [this.s.fileName, sheet, label].filter(Boolean).join(' · ');
     try {
       const upload = payload instanceof FormData;
       const started = await this.api(
@@ -462,14 +479,11 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       }
       this.job = started.jobId;
       this.running = true;
-      requireEl('exportProgress').hidden = false;
       requireButton('exportCancelBtn').hidden = false;
       await this.poll();
     } catch (e: unknown) {
       if (current()) {
-        const msg = errorMessage(e);
-        this.toast(localize('ui.export.exportFailed', { msg }), 'error');
-        requireEl('exportStage').textContent = localize('ui.export.exportFailed', { msg });
+        this.showFailure(localize('ui.export.exportFailed', { msg: errorMessage(e) }));
       }
     } finally {
       if (!this.running || ticket !== this.serial) activity?.end();
@@ -519,8 +533,7 @@ export class ExportCenter implements ExportCenterClipboardBridge {
     if (item.mode) requireSelect('exportFormat').value = item.mode;
     if (item.scope) requireSelect('exportScope').value = item.scope;
     requireInput('exportRecoverable').checked = true;
-    this.clearResult();
-    requireEl('exportProgress').hidden = false;
+    this.prepareProgress();
     requireButton('exportCancelBtn').hidden = false;
     this.refresh();
     this.openDialog('exportDialog');
@@ -553,7 +566,12 @@ export class ExportCenter implements ExportCenterClipboardBridge {
         decodeExportStatusResponse,
       );
       if (!current()) return;
+      if (data.id !== job || (data.status === 'done' && !data.downloadUrl)) {
+        throw new Error(localize('ui.export.invalidStatus'));
+      }
+      const downloadUrl = data.status === 'done' ? safeSameOriginUrl(data.downloadUrl ?? '') : '';
       this.failures = 0;
+      delete requireEl('exportProgress').dataset.failed;
       requireButton('exportRetryBtn').hidden = true;
       this.activity ??= beginActivity(localize('ui.common.generatingExportFileProgress'), { slot: 'exportActivity' });
       this.activity?.job({
@@ -572,10 +590,11 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       if (data.status === 'done') {
         this.running = false;
         requireButton('exportCancelBtn').hidden = true;
+        requireEl('exportProgress').hidden = true;
         requireEl('exportResult').hidden = false;
         requireButton('exportViewReport').hidden = !data.auditReport;
         const download = requireAnchor('exportDownload');
-        if (data.downloadUrl) download.href = data.downloadUrl;
+        download.href = downloadUrl;
         download.setAttribute('download', data.fileName || 'ExcelLens-export');
         requireEl('exportFileDetails').textContent =
           `${data.fileName} · ${this.formatBytes(data.size)}`;
@@ -588,8 +607,11 @@ export class ExportCenter implements ExportCenterClipboardBridge {
       if (data.status === 'failed' || data.status === 'cancelled') {
         this.running = false;
         requireButton('exportCancelBtn').hidden = true;
-        requireEl('exportStage').textContent =
-          data.status === 'cancelled' ? localize('ui.export.exportCanceled') : localize('ui.export.exportFailed68a0afc', { detail: data.error || localize('ui.export.unknownError') });
+        if (data.status === 'cancelled') {
+          requireEl('exportStage').textContent = localize('ui.export.exportCanceled');
+        } else {
+          this.showFailure(localize('ui.export.exportFailed', { msg: data.error || localize('ui.export.unknownError') }));
+        }
         this.refresh();
         return;
       }
@@ -603,11 +625,11 @@ export class ExportCenter implements ExportCenterClipboardBridge {
         this.running = false;
         requireButton('exportCancelBtn').hidden = true;
         requireButton('exportRetryBtn').hidden = true;
-        requireEl('exportStage').textContent = localize('ui.export.exportTaskBecomeInvalidRe');
+        this.showFailure(localize('ui.export.exportTaskBecomeInvalidRe'));
         this.refresh();
         return;
       }
-      requireEl('exportStage').textContent = localize('ui.export.failedReadStatus', { detail: errorMessage(err) });
+      this.showFailure(localize('ui.export.failedReadStatus', { detail: errorMessage(err) }));
       requireButton('exportRetryBtn').hidden = false;
       // A transport failure says nothing about the server job's completion.
       // Keep cancellation and the task identity, with bounded automatic retries.
@@ -637,19 +659,20 @@ export class ExportCenter implements ExportCenterClipboardBridge {
     if (!this.job || !this.running) return;
     const ticket = this.serial;
     const job = this.job;
+    const active = (): boolean => ticket === this.serial && job === this.job && this.running;
     try {
       await this.api('/api/export/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: job }),
       });
-      if (ticket === this.serial && job === this.job) {
+      if (active()) {
         requireEl('exportStage').textContent = localize('ui.export.canceling');
         this.failures = 0;
         void this.poll();
       }
     } catch (e: unknown) {
-      if (ticket === this.serial && job === this.job) {
+      if (active()) {
         this.toast(errorMessage(e), 'error');
       }
     }

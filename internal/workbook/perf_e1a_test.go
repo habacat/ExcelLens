@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchtext"
 )
 
 func TestSourceLayoutV8CapturesFrozenPaneAndIgnoresNestedPanes(t *testing.T) {
@@ -200,7 +201,7 @@ func TestELNROW03DenseCompactnessBackwardCompatAndOmitRef(t *testing.T) {
 	}
 
 	// Verify corrupt ELNROW03 records are rejected even with nativeValueQuery.
-	q := newSearchTextQuery("absent")
+	q := searchtext.CompileLower("absent")
 	badDense := binary.AppendUvarint(nil, denseTextRowFlag|2)
 	badDense = append(badDense, 1, 'x')
 	badDense = binary.AppendUvarint(badDense, maxExternalCell+1)

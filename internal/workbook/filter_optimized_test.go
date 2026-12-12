@@ -74,6 +74,27 @@ func TestColumnCacheWholeViewAndHeaderAccuracy(t *testing.T) {
 	}
 }
 
+func TestExactChecklistPreservesCaseAcrossCache(t *testing.T) {
+	idx := syntheticIndex(t,
+		`<row r="1"><c r="A1" t="inlineStr"><is><t>name</t></is></c></row>`,
+		`<row r="2"><c r="A2" t="inlineStr"><is><t>ABC</t></is></c></row>`,
+		`<row r="3"><c r="A3" t="inlineStr"><is><t>abc</t></is></c></row>`,
+		`<row r="4"><c r="B4"><v>1</v></c></row>`,
+	)
+	w := &Workbook{}
+	rule := FilterRule{Column: 1, Operator: "inExact", Values: []string{"ABC", ""}}
+	for range 2 {
+		got, err := w.FilterSheetWithOptions(idx, []FilterRule{rule}, FilterOptions{HeaderRow: 1}, nil, nil)
+		if err != nil || !reflect.DeepEqual(got, []int{0, 1, 3}) {
+			t.Fatalf("exact set including blanks: %v, %v", got, err)
+		}
+	}
+	compiled := compileFilterRule(rule, 0)
+	if !compiled.matchesBytes([]byte("ABC"), true, true) || compiled.matchesBytes([]byte("abc"), true, true) || !compiled.matchesBytes(nil, true, false) {
+		t.Fatal("borrowed and decoded option sets disagree")
+	}
+}
+
 func TestFilterExactLongNumericAndStringIDs(t *testing.T) {
 	idx := syntheticIndex(t,
 		`<row r="1"><c r="A1"><v>9007199254740993</v></c></row>`,

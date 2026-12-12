@@ -8,9 +8,10 @@ import (
 )
 
 type parser struct {
-	tokens []token
-	at     int
-	depth  int
+	tokens    []token
+	at        int
+	depth     int
+	valueOnly bool
 }
 
 func (p *parser) cur() token { return p.tokens[p.at] }
@@ -105,10 +106,16 @@ func (p *parser) unary() (node, error) {
 
 func (p *parser) predicate() (node, error) {
 	field := p.cur()
-	if field.kind != "word" && field.kind != "field" {
+	if p.valueOnly && isValueOperator(field.kind) {
+		field = token{"word", "value", field.pos}
+	} else if field.kind != "word" && field.kind != "field" {
 		return nil, fmt.Errorf("语法位置 %d: 需要关键词或列名", field.pos+1)
+	} else {
+		p.at++
 	}
-	p.at++
+	if p.valueOnly && isValueOperator(p.cur().kind) && !strings.EqualFold(field.value, "value") {
+		return nil, fmt.Errorf("语法位置 %d: 列选项搜索只支持当前值 value", field.pos+1)
+	}
 	name := field.value
 	var op string
 	value := name
@@ -212,6 +219,10 @@ type Query struct {
 }
 
 func Parse(s string) (*Query, error) {
+	return parse(s, false)
+}
+
+func parse(s string, valueOnly bool) (*Query, error) {
 	if strings.TrimSpace(s) == "" {
 		return nil, fmt.Errorf("查询语句不能为空")
 	}
@@ -222,7 +233,7 @@ func Parse(s string) (*Query, error) {
 	if e != nil {
 		return nil, e
 	}
-	p := parser{tokens: toks}
+	p := parser{tokens: toks, valueOnly: valueOnly}
 	root, e := p.expression()
 	if e != nil {
 		return nil, e

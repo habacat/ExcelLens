@@ -8,6 +8,7 @@ import (
 
 	"excellens/internal/excelformula"
 	"excellens/internal/rowindex"
+	"excellens/internal/searchtext"
 )
 
 // filterFoldKey is canonically equivalent to strings.EqualFold, not merely
@@ -21,144 +22,6 @@ func isTextCell(cell CellData) bool {
 	switch cell.Type {
 	case "s", "str", "inlineStr":
 		return true
-	}
-	return false
-}
-
-func equalFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.ToLower(value) == lowerNeedle
-	}
-	if len(value) < len(lowerNeedle) {
-		return false
-	}
-	if len(value) == len(lowerNeedle) {
-		return matchFoldASCIIStr(value, lowerNeedle)
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	if (needDotI && strings.Contains(value, "\xc4\xb0")) || (needKelvin && strings.Contains(value, "\xe2\x84\xaa")) {
-		return strings.ToLower(value) == lowerNeedle
-	}
-	return false
-}
-
-func equalFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.ToLower(string(value)) == lowerStr
-	}
-	if len(value) < len(lowerNeedle) {
-		return false
-	}
-	if len(value) == len(lowerNeedle) {
-		return matchFoldASCIIBytes(value, lowerNeedle)
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	if (needDotI && bytes.Contains(value, utf8DotI)) || (needKelvin && bytes.Contains(value, utf8Kelvin)) {
-		return strings.ToLower(string(value)) == lowerStr
-	}
-	return false
-}
-
-func hasPrefixFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.HasPrefix(strings.ToLower(value), lowerNeedle)
-	}
-	n := len(lowerNeedle)
-	if n == 0 {
-		return true
-	}
-	if len(value) < n {
-		return false
-	}
-	if matchFoldASCIIStr(value[:n], lowerNeedle) {
-		return true
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	w := min(len(value), n*3)
-	sub := value[:w]
-	if (needDotI && strings.Contains(sub, "\xc4\xb0")) || (needKelvin && strings.Contains(sub, "\xe2\x84\xaa")) {
-		return strings.HasPrefix(strings.ToLower(value), lowerNeedle)
-	}
-	return false
-}
-
-func hasPrefixFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.HasPrefix(strings.ToLower(string(value)), lowerStr)
-	}
-	n := len(lowerNeedle)
-	if n == 0 {
-		return true
-	}
-	if len(value) < n {
-		return false
-	}
-	if matchFoldASCIIBytes(value[:n], lowerNeedle) {
-		return true
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	w := min(len(value), n*3)
-	sub := value[:w]
-	if (needDotI && bytes.Contains(sub, utf8DotI)) || (needKelvin && bytes.Contains(sub, utf8Kelvin)) {
-		return strings.HasPrefix(strings.ToLower(string(value)), lowerStr)
-	}
-	return false
-}
-
-func hasSuffixFoldLowerStr(value, lowerNeedle string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.HasSuffix(strings.ToLower(value), lowerNeedle)
-	}
-	n := len(lowerNeedle)
-	if n == 0 {
-		return true
-	}
-	if len(value) < n {
-		return false
-	}
-	if matchFoldASCIIStr(value[len(value)-n:], lowerNeedle) {
-		return true
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	start := max(0, len(value)-n*3)
-	sub := value[start:]
-	if (needDotI && strings.Contains(sub, "\xc4\xb0")) || (needKelvin && strings.Contains(sub, "\xe2\x84\xaa")) {
-		return strings.HasSuffix(strings.ToLower(value), lowerNeedle)
-	}
-	return false
-}
-
-func hasSuffixFoldLowerBytes(value, lowerNeedle []byte, lowerStr string, ascii, needDotI, needKelvin bool) bool {
-	if !ascii {
-		return strings.HasSuffix(strings.ToLower(string(value)), lowerStr)
-	}
-	n := len(lowerNeedle)
-	if n == 0 {
-		return true
-	}
-	if len(value) < n {
-		return false
-	}
-	if matchFoldASCIIBytes(value[len(value)-n:], lowerNeedle) {
-		return true
-	}
-	if !needDotI && !needKelvin {
-		return false
-	}
-	start := max(0, len(value)-n*3)
-	sub := value[start:]
-	if (needDotI && bytes.Contains(sub, utf8DotI)) || (needKelvin && bytes.Contains(sub, utf8Kelvin)) {
-		return strings.HasSuffix(strings.ToLower(string(value)), lowerStr)
 	}
 	return false
 }
@@ -243,12 +106,17 @@ func isBlankBytes(b []byte) bool {
 	return true
 }
 
-func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bool {
+// Prepared rules (including their query plan and dictionary) are immutable
+// throughout a scan. Workers borrow the rule rather than copying it per cell.
+func (rule *compiledFilterRule) matches(cell CellData, exists bool) bool {
 	value := ""
 	if exists {
 		value = filterValue(cell)
 	}
 	switch rule.Operator {
+	case "inExact":
+		_, ok := rule.allowedExact[value]
+		return ok
 	case "in":
 		return matchInFoldStr(value, rule.allowedExact, rule.allowed)
 	case "blank":
@@ -256,13 +124,13 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 	case "notBlank":
 		return exists && !isBlankStr(value)
 	case "contains":
-		return rule.query.contains(value)
+		return rule.query.Contains(value)
 	case "notContains":
-		return !rule.query.contains(value)
+		return !rule.query.Contains(value)
 	case "startsWith":
-		return hasPrefixFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+		return searchtext.HasPrefix(&rule.query, value)
 	case "endsWith":
-		return hasSuffixFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+		return searchtext.HasSuffix(&rule.query, value)
 	case "equals", "notEquals", "gt", "gte", "lt", "lte":
 		var left float64
 		var numeric bool
@@ -274,7 +142,7 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 			if numeric {
 				equal = compareFilterNumeric(value, rule.Value, left, rule.numericValue) == 0
 			} else {
-				equal = equalFoldLowerStr(value, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+				equal = searchtext.Equal(&rule.query, value)
 			}
 			if rule.Operator == "equals" {
 				return equal
@@ -299,13 +167,16 @@ func matchCompiledFilter(cell CellData, exists bool, rule compiledFilterRule) bo
 	return false
 }
 
-// matchCompiledFilterBytes evaluates a compiled filter rule directly on borrowed
+// matchesBytes evaluates a compiled filter rule directly on borrowed
 // display bytes without heap allocations for text and plain-ASCII numeric cells.
-func matchCompiledFilterBytes(raw []byte, isText, exists bool, rule compiledFilterRule) bool {
+func (rule *compiledFilterRule) matchesBytes(raw []byte, isText, exists bool) bool {
 	if !exists {
 		raw = nil
 	}
 	switch rule.Operator {
+	case "inExact":
+		_, ok := rule.allowedExact[string(raw)]
+		return ok
 	case "in":
 		return matchInFoldBytes(raw, rule.allowedExact, rule.allowed)
 	case "blank":
@@ -313,13 +184,13 @@ func matchCompiledFilterBytes(raw []byte, isText, exists bool, rule compiledFilt
 	case "notBlank":
 		return exists && !isBlankBytes(raw)
 	case "contains":
-		return rule.query.containsBytes(raw)
+		return rule.query.ContainsBytes(raw)
 	case "notContains":
-		return !rule.query.containsBytes(raw)
+		return !rule.query.ContainsBytes(raw)
 	case "startsWith":
-		return hasPrefixFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+		return searchtext.HasPrefix(&rule.query, raw)
 	case "endsWith":
-		return hasSuffixFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+		return searchtext.HasSuffix(&rule.query, raw)
 	case "equals", "notEquals", "gt", "gte", "lt", "lte":
 		var left float64
 		var numeric bool
@@ -335,7 +206,7 @@ func matchCompiledFilterBytes(raw []byte, isText, exists bool, rule compiledFilt
 					equal = compareFilterNumeric(string(raw), rule.Value, left, rule.numericValue) == 0
 				}
 			} else {
-				equal = equalFoldLowerBytes(raw, rule.needleBytes, rule.needle, rule.asciiNeedle, rule.needDotI, rule.needKelvin)
+				equal = searchtext.Equal(&rule.query, raw)
 			}
 			if rule.Operator == "equals" {
 				return equal
@@ -390,7 +261,8 @@ func compareFilterNumeric(a, b string, af, bf float64) int {
 }
 
 func matchFilter(cell CellData, exists bool, rule FilterRule) bool {
-	return matchCompiledFilter(cell, exists, compileFilterRule(rule, 0))
+	compiled := compileFilterRule(rule, 0)
+	return compiled.matches(cell, exists)
 }
 
 func filterValue(cell CellData) string {

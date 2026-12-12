@@ -300,10 +300,10 @@ func newFilterScanner(w *Workbook, idx *SheetIndex, rules []FilterRule, keys []S
 				default:
 					sm := make([]bool, len(w.Shared))
 					for si, str := range w.Shared {
-						sm[si] = matchCompiledFilter(CellData{Display: str, Raw: str, Type: "s"}, true, *rule)
+						sm[si] = rule.matches(CellData{Display: str, Raw: str, Type: "s"}, true)
 					}
 					rule.sharedMatch = sm
-					rule.invalidSSTMatch = matchCompiledFilter(CellData{Display: "[共享字符串索引无效]", Raw: "[共享字符串索引无效]", Type: "s"}, true, *rule)
+					rule.invalidSSTMatch = rule.matches(CellData{Display: "[共享字符串索引无效]", Raw: "[共享字符串索引无效]", Type: "s"}, true)
 				}
 			}
 		}
@@ -419,8 +419,9 @@ func (s *filterScanner) readSortSlots(position int) error {
 }
 
 func (s *filterScanner) matches() bool {
-	for _, rule := range s.prepared {
-		if !matchCompiledFilter(s.cells[rule.slot], s.exists[rule.slot], rule) {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
+		if !rule.matches(s.cells[rule.slot], s.exists[rule.slot]) {
 			return false
 		}
 	}

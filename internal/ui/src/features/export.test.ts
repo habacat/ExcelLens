@@ -5,7 +5,7 @@ import { createInitialWorkbookState } from '../grid/state.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { ExportCenter } from './export.ts';
 
-function setupExport() {
+function setupExport(styled = false) {
   const dom = installDom({ fromIndexHtml: true });
   const timers = new Map<number, () => void>();
   let timerSeq = 0;
@@ -36,6 +36,7 @@ function setupExport() {
 
   const center = new ExportCenter({
     state,
+    sourceCapabilities: () => ({ styled }),
     openDialog: () => undefined,
     api: async <T = unknown>(path: string, options?: ApiRequestOptions): Promise<T> =>
       (await apiImpl(path, options)) as T,
@@ -343,6 +344,89 @@ test('a completed download keeps its original source after filters clear and the
     h.center.resetBook();
     assert.equal(document.getElementById('exportSnapshot')?.textContent, '');
     assert.equal(h.center.resultSource, '');
+  } finally {
+    h.restore();
+  }
+});
+
+test('format switches preserve preferences but only submit applicable options', async () => {
+  const h = setupExport(true);
+  try {
+    const styles = document.getElementById('exportStyles') as HTMLInputElement;
+    const format = document.getElementById('exportFormat') as HTMLSelectElement;
+    const scope = document.getElementById('exportScope') as HTMLSelectElement;
+    const hidden = document.getElementById('exportHidden') as HTMLInputElement;
+    styles.checked = true;
+    format.value = 'csv';
+    h.refresh();
+    assert.equal(styles.hidden, true);
+    assert.equal(hidden.disabled, true);
+    format.value = 'xlsx';
+    h.refresh();
+    assert.equal(styles.checked, true);
+    assert.equal(styles.disabled, false);
+    assert.equal(styles.hidden, false);
+    h.state.sheets = [{ name: 'Data' }, { name: 'Hidden', state: 'veryHidden' }];
+    scope.value = 'all';
+    hidden.checked = false;
+    h.refresh();
+    assert.equal(hidden.hidden, false);
+    assert.match(document.getElementById('exportRangeLabel')?.textContent ?? '', /^1/);
+    hidden.checked = true;
+    h.refresh();
+    assert.match(document.getElementById('exportRangeLabel')?.textContent ?? '', /^2/);
+    scope.value = 'sheet';
+    h.state.dimension = 'A1:C8';
+    format.value = 'csv';
+    h.refresh();
+    await h.center.start();
+    assert.equal(h.calls[0]?.payload.styles, false);
+    assert.equal(h.calls[0].payload.includeHidden, false);
+    assert.equal(h.center.resultSource, 'Data · A1:C8');
+  } finally {
+    h.restore();
+  }
+});
+
+test('a completed status without an owned download cannot display success', async () => {
+  const h = setupExport();
+  try {
+    h.center.running = true;
+    h.center.job = 'owned';
+    h.center.clearResult();
+    for (const status of [
+      { id: 'another', downloadUrl: '/another' },
+      { id: 'owned', downloadUrl: '' },
+      { id: 'owned', downloadUrl: 'https://example.invalid/file' },
+    ]) {
+      h.setApi(async () => ({ ...status, status: 'done' }));
+      await h.poll();
+      assert.equal(h.center.running, true);
+      assert.equal(document.getElementById('exportResult')?.hidden, true);
+      assert.equal(document.getElementById('exportDownload')?.getAttribute('href'), null);
+      assert.equal(document.getElementById('exportRetryBtn')?.hidden, false);
+    }
+  } finally {
+    h.restore();
+  }
+});
+
+test('a late cancellation response cannot replace completed export status', async () => {
+  const h = setupExport();
+  try {
+    h.center.job = 'job';
+    h.center.running = true;
+    const cancellation = Promise.withResolvers<unknown>();
+    h.setApi((path) => path.endsWith('/cancel') ? cancellation.promise : Promise.resolve({
+      id: 'job', status: 'done', downloadUrl: '/file', stage: '已完成', fileName: 'out.csv', size: 5,
+      progress: 100, doneRows: 1, totalRows: 1, elapsedMs: 10, error: '',
+    }));
+    const pending = h.center.cancel();
+    await h.poll();
+    cancellation.resolve({});
+    await pending;
+    assert.equal(document.getElementById('exportStage')?.textContent, '已完成');
+    assert.equal(document.getElementById('exportResult')?.hidden, false);
   } finally {
     h.restore();
   }

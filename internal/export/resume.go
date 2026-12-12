@@ -3,7 +3,7 @@ package export
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"io"
 
@@ -87,7 +87,7 @@ func Resume(ctx context.Context, wb *workbook.Workbook, selections []Selection, 
 			case "zipcsv-sheet":
 				csv := opts
 				csv.Format = "csv"
-				err = writeSeparated(ctx, dst, wb, s, csv, tick)
+				err = writeText(ctx, dst, wb, s, csv, tick)
 			default:
 				err = ErrResumeState
 			}
@@ -111,31 +111,13 @@ func Resume(ctx context.Context, wb *workbook.Workbook, selections []Selection, 
 
 func writeResumeWindow(ctx context.Context, dst io.Writer, wb *workbook.Workbook, s Selection, offset, count int64, opts Options) (int64, error) {
 	out := bufio.NewWriterSize(dst, 256<<10)
-	var emit func(int, int, workbook.RowData) error
+	opts.BOM = opts.BOM && offset == 0
 	var notices int64
-	read := exportReadOptions(opts)
-	switch opts.Format {
-	case "csv", "tsv":
-		head := opts
-		head.BOM = opts.BOM && offset == 0
-		if err := writeSeparatedHead(out, head); err != nil {
-			return 0, err
-		}
-		emit = separatedRowWriter(out, s, opts)
-	case "jsonl":
-		enc := json.NewEncoder(out)
-		enc.SetEscapeHTML(false)
-		emit = jsonlRowWriter(enc, s, opts)
-	case "html":
-		emit = func(_ int, output int, row workbook.RowData) error {
-			n, err := writeHTMLRow(out, wb, s, opts, output, row)
-			notices += int64(n)
-			return err
-		}
-	default:
-		return 0, ErrResumeState
+	emit, err := textRowWriter(out, wb, s, opts, &notices)
+	if err != nil {
+		return 0, err
 	}
-	if err := forEachRowWindow(ctx, wb, s, offset, count, read, emit); err != nil {
+	if err := forEachRowWindow(ctx, wb, s, offset, count, exportReadOptions(opts), emit); err != nil {
 		return 0, err
 	}
 	return notices, out.Flush()

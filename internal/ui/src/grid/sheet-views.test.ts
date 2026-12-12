@@ -674,3 +674,36 @@ test('pictures.load is skipped when !pictureMetadata and deferred after loadView
     dom.restore();
   }
 });
+
+test('advanced search uses the multiline expression for both start and recovery', async () => {
+  const h = setupSheetViews((path) => path === '/api/search/start' ? { jobId: 'first' } : undefined);
+  try {
+    h.S.sheet = 'Data';
+    h.S.book = 'book';
+    const editor = document.querySelector('#searchAdvancedInput');
+    const mode = document.querySelector('#searchMode');
+    assert.ok(editor instanceof HTMLTextAreaElement && mode instanceof HTMLSelectElement);
+    mode.value = 'advanced';
+    editor.value = 'B:"上海"\nAND C>=500';
+    await h.controller.runSearch();
+    assert.equal(h.S.searchJob, 'first');
+    assert.equal(h.S.searchSession?.query, editor.value);
+
+    h.S.searchJob = null;
+    const query = 'A~"^BX[0-9]+$"';
+    const adopted = await h.controller.adoptRecoveredTask(
+      { operation: 'search', jobId: 'second' },
+      {
+        id: 'snapshot', revision: '1', kind: 'search', driver: 'search', title: '', file: '账目.xlsx',
+        path: '', book: h.S.book, workbookKey: h.S.workbookKey, sheet: 'Data', query,
+        mode: 'advanced', scope: 'current', updated: '', complete: false, busy: false, backup: false, error: '',
+      },
+    );
+    assert.equal(adopted, true);
+    assert.equal(editor.value, query);
+    assert.equal(h.S.searchJob, 'second');
+    assert.equal(h.S.searchSession.query, query);
+  } finally {
+    h.restore();
+  }
+});

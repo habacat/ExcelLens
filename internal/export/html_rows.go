@@ -1,10 +1,12 @@
 package export
 
 import (
-	"excellens/internal/workbook"
 	"fmt"
 	"html"
 	"io"
+	"strings"
+
+	"excellens/internal/workbook"
 )
 
 func writeHTMLHead(out io.Writer, wb *workbook.Workbook, s Selection, opts Options) error {
@@ -45,6 +47,9 @@ func writeHTMLRow(out io.Writer, wb *workbook.Workbook, s Selection, opts Option
 	}
 	cells := make(map[int]workbook.CellData, len(row.Cells))
 	for _, c := range row.Cells {
+		if err := checkFormulaResult(&c, opts.Mode, s.Sheet.Name, row.Number); err != nil {
+			return 0, err
+		}
 		cells[c.Col] = c
 	}
 	for col := s.FirstCol; col <= s.LastCol; col++ {
@@ -114,4 +119,16 @@ func writeHTMLRow(out io.Writer, wb *workbook.Workbook, s Selection, opts Option
 	_, err := io.WriteString(out, "</tr>\n")
 	return incomplete, err
 
+}
+
+func cssColor(s string) string {
+	if len(s) == 7 && s[0] == '#' {
+		for _, c := range s[1:] {
+			if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+				return ""
+			}
+		}
+		return s
+	}
+	return ""
 }

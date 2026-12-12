@@ -1,12 +1,8 @@
 package workbook
 
 import (
-	"encoding/binary"
 	"errors"
-	"io"
 	"os"
-
-	"excellens/internal/formats"
 )
 
 // filterWorkerState holds per-worker scratch used by both serial and parallel
@@ -137,13 +133,14 @@ func (ws *filterWorkerState) evalRow(pos int, header, needSortKeys bool) (bool, 
 		if header {
 			return false, nil
 		}
-		for _, rule := range s.prepared {
+		for ri := range s.prepared {
+			rule := &s.prepared[ri]
 			slot := rule.slot
 			if !ws.hasCell[slot] {
 				ws.cells[slot], ws.exists[slot] = cacheCell(s.views[slot], pos)
 				ws.hasCell[slot] = true
 			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+			if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 				return false, nil
 			}
 		}
@@ -162,7 +159,8 @@ func (ws *filterWorkerState) evalRow(pos int, header, needSortKeys bool) (bool, 
 	// builders need this row (zero I/O decoding on rejected rows!).
 	needBuilders := ws.hasAnyActiveBuilder()
 	if !header && !needBuilders && len(s.prepared) > 0 {
-		for _, rule := range s.prepared {
+		for ri := range s.prepared {
+			rule := &s.prepared[ri]
 			view := s.views[rule.slot]
 			if view == nil {
 				continue
@@ -172,7 +170,7 @@ func (ws *filterWorkerState) evalRow(pos int, header, needSortKeys bool) (bool, 
 				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
 				ws.hasCell[slot] = true
 			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+			if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 				return false, nil
 			}
 		}
@@ -209,62 +207,29 @@ func (ws *filterWorkerState) evalRow(pos int, header, needSortKeys bool) (bool, 
 }
 
 func (ws *filterWorkerState) evalDenseExternalRow(pos int, header, needSortKeys bool, data []byte) (matched, handled bool, err error) {
-	if len(data) == 0 {
-		return false, true, io.ErrUnexpectedEOF
-	}
-	var count uint64
-	p := 0
-	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
-		count = denseTextRowFlag | uint64(data[0]&0x7f)
-		p = 3
-	} else if b := data[0]; b < 0x80 {
-		count = uint64(b)
-		p = 1
-	} else {
-		v, n := binary.Uvarint(data)
-		if n <= 0 {
-			return false, true, errors.New("外部行缓存的整数编码损坏")
-		}
-		count = v
-		p = n
+	count, p, err := externalRowHeader(data)
+	if err != nil {
+		return false, true, err
 	}
 	if count&denseTextRowFlag == 0 {
 		return false, false, nil
 	}
 	cols := count &^ denseTextRowFlag
-	if cols == 0 || cols > formats.ExcelColumns {
-		return false, true, errors.New("外部行缓存列数损坏")
-	}
-
 	s := ws.s
 	maxNeeded := s.last
 	for col := 1; col <= int(cols); col++ {
-		if p >= len(data) {
-			return false, true, io.ErrUnexpectedEOF
+		start, end, err := denseCellBounds(data, p)
+		if err != nil {
+			return false, true, err
 		}
-		var size uint64
-		if b := data[p]; b < 0x80 {
-			size = uint64(b)
-			p++
-		} else {
-			v, n := binary.Uvarint(data[p:])
-			if n <= 0 {
-				return false, true, errors.New("外部行缓存的整数编码损坏")
-			}
-			size = v
-			p += n
-		}
-		if size > maxExternalCell || size > uint64(len(data)-p) {
-			return false, true, errors.New("外部行缓存单元格长度损坏")
-		}
-		if col <= maxNeeded && size > 0 {
+		if col <= maxNeeded && end > start {
 			if slot := s.slotOf(col); slot >= 0 && s.views[slot] == nil {
-				ws.dStarts[slot] = p
-				ws.dEnds[slot] = p + int(size)
+				ws.dStarts[slot] = start
+				ws.dEnds[slot] = end
 				ws.exists[slot] = true
 			}
 		}
-		p += int(size)
+		p = end
 	}
 	if p != len(data) {
 		return false, true, errors.New("外部行缓存存在多余字节")
@@ -303,14 +268,15 @@ func (ws *filterWorkerState) evalDenseExternalRow(pos int, header, needSortKeys 
 	}
 
 	// Evaluate all filter rules (O(1) chunkDict cache or zero-alloc bytes).
-	for _, rule := range s.prepared {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
 		slot := rule.slot
 		if view := s.views[slot]; view != nil {
 			if !ws.hasCell[slot] {
 				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
 				ws.hasCell[slot] = true
 			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+			if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 				return false, true, nil
 			}
 			continue
@@ -326,7 +292,7 @@ func (ws *filterWorkerState) evalDenseExternalRow(pos int, header, needSortKeys 
 		if ok {
 			raw = data[ws.dStarts[slot]:ws.dEnds[slot]]
 		}
-		if !matchCompiledFilterBytes(raw, true, ok, rule) {
+		if !rule.matchesBytes(raw, true, ok) {
 			return false, true, nil
 		}
 	}
@@ -405,7 +371,8 @@ func (ws *filterWorkerState) evalGenericRow(pos int, header, needSortKeys bool, 
 		return false, nil
 	}
 
-	for _, rule := range s.prepared {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
 		slot := rule.slot
 		if view := s.views[slot]; view != nil {
 			if !ws.hasCell[slot] {
@@ -413,7 +380,7 @@ func (ws *filterWorkerState) evalGenericRow(pos int, header, needSortKeys bool, 
 				ws.hasCell[slot] = true
 			}
 		}
-		if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+		if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 			return false, nil
 		}
 	}

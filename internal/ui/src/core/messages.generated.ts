@@ -49,10 +49,15 @@ export interface MessageArguments {
   'ui.asyncJobs.taskIdentifierInvalidTryAgain': [values: { label: unknown }];
   'ui.asyncJobs.taskStatusResponseInvalidTry': [values: { label: unknown }];
   'ui.asyncJobs.timeoutOccurredNarrowRangeTry': [values: { label: unknown }];
+  'ui.autofilter.advanced': [];
   'ui.autofilter.columnFiltering': [values: { colName: unknown }];
+  'ui.autofilter.exactSet': [];
+  'ui.autofilter.exampleQuery': [];
+  'ui.autofilter.examples': [];
   'ui.autofilter.ifThereMoreThanSelected': [];
   'ui.autofilter.notAllOptionsListedUse': [];
   'ui.autofilter.optionsSelected': [values: { count: unknown; size: unknown }];
+  'ui.autofilter.partial': [];
   'ui.autofilter.readingColumnOptions': [];
   'ui.autofilter.readingFailed': [values: { detail: unknown }];
   'ui.autofilter.selectAtLeastOneValue': [];
@@ -1087,14 +1092,12 @@ export interface MessageArguments {
   'ui.export.exportCanceled': [];
   'ui.export.exportCurrentlyVisibleRowsIncluding': [];
   'ui.export.exportFailed': [values: { msg: unknown }];
-  'ui.export.exportFailed68a0afc': [values: { detail: unknown }];
   'ui.export.exportTaskBecomeInvalidRe': [];
-  'ui.export.exportingEntireWorkbookWillCreate': [];
   'ui.export.failedReadStatus': [values: { detail: unknown }];
   'ui.export.filtersAppliedRows': [values: { filteredRows: number }];
   'ui.export.htmlContainsOnlyBasicStyles': [];
+  'ui.export.invalidStatus': [];
   'ui.export.keepContiguousAreaWhenExporting': [];
-  'ui.export.oneJsonRecordOutputEach': [];
   'ui.export.openWorkbookFirst': [];
   'ui.export.processing': [];
   'ui.export.reExport': [];
@@ -2257,7 +2260,6 @@ export interface MessageArguments {
   'ui.searchPanel.displayResults': [values: { count: unknown; count2: number }];
   'ui.searchPanel.displayUpItems': [];
   'ui.searchPanel.enterContentSearch': [];
-  'ui.searchPanel.enterExpressionOrSelectExample': [];
   'ui.searchPanel.excellensSearchResultsCsv': [];
   'ui.searchPanel.exclude': [];
   'ui.searchPanel.fullSearchCanceled': [];
@@ -2290,7 +2292,6 @@ export interface MessageArguments {
   'ui.searchPanel.searching': [];
   'ui.searchPanel.seconds': [values: { durationMs: unknown }];
   'ui.searchPanel.stageMatchCount': [values: { count: unknown; stage: unknown }];
-  'ui.searchPanel.syntaxCorrectCombinedJudgmentWill': [];
   'ui.searchPanel.thereTotalMatches': [values: { count: number }];
   'ui.searchPanel.worksheet': [];
   'ui.selection.rangeCount': [values: { count: number }];

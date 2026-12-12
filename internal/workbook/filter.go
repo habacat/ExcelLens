@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchtext"
 	"excellens/internal/sourceview"
 )
 
@@ -41,12 +42,7 @@ func (w *Workbook) FilterSheet(idx *SheetIndex, rules []FilterRule, cancel <-cha
 type compiledFilterRule struct {
 	FilterRule
 	slot              int
-	needle            string
-	needleBytes       []byte
-	query             searchTextQuery
-	asciiNeedle       bool
-	needDotI          bool
-	needKelvin        bool
+	query             searchtext.Query
 	allowed           map[string]struct{}
 	allowedExact      map[string]struct{} // frequent case-sensitive hit avoids folding allocation
 	numericValue      float64
@@ -58,24 +54,21 @@ type compiledFilterRule struct {
 
 func compileFilterRule(rule FilterRule, slot int) compiledFilterRule {
 	trimmed := strings.TrimSpace(rule.Value)
-	needle := strings.ToLower(trimmed)
-	q := newSearchTextQuery(needle)
 	compiled := compiledFilterRule{
-		FilterRule:  rule,
-		slot:        slot,
-		needle:      needle,
-		needleBytes: q.needleBytes,
-		query:       q,
-		asciiNeedle: q.asciiNeedle,
-		needDotI:    q.asciiNeedle && strings.IndexByte(needle, 'i') >= 0,
-		needKelvin:  q.asciiNeedle && strings.IndexByte(needle, 'k') >= 0,
+		FilterRule: rule,
+		slot:       slot,
+		query:      searchtext.CompileLower(strings.ToLower(trimmed)),
 	}
-	if rule.Operator == "in" {
-		compiled.allowed = make(map[string]struct{}, len(rule.Values))
+	if rule.Operator == "in" || rule.Operator == "inExact" {
+		if rule.Operator == "in" {
+			compiled.allowed = make(map[string]struct{}, len(rule.Values))
+		}
 		compiled.allowedExact = make(map[string]struct{}, len(rule.Values))
 		for _, value := range rule.Values {
 			compiled.allowedExact[value] = struct{}{}
-			compiled.allowed[filterFoldKey(value)] = struct{}{}
+			if compiled.allowed != nil {
+				compiled.allowed[filterFoldKey(value)] = struct{}{}
+			}
 		}
 	}
 	if compiled.Operator == "equals" || compiled.Operator == "notEquals" || compiled.Operator == "gt" || compiled.Operator == "gte" || compiled.Operator == "lt" || compiled.Operator == "lte" {
@@ -159,10 +152,11 @@ func validatedFilterKeys(idx *SheetIndex, rules []FilterRule, opts FilterOptions
 		if !validFilterOperator(rule.Operator) {
 			return nil, errors.New("不支持的筛选条件")
 		}
-		if rule.Operator == "in" && (len(rule.Values) == 0 || len(rule.Values) > formats.FilterSetValues) {
+		set := rule.Operator == "in" || rule.Operator == "inExact"
+		if set && (len(rule.Values) == 0 || len(rule.Values) > formats.FilterSetValues) {
 			return nil, errors.New("筛选值清单为空或过长")
 		}
-		if rule.Operator != "in" && rule.Operator != "blank" && rule.Operator != "notBlank" && strings.TrimSpace(rule.Value) == "" {
+		if !set && rule.Operator != "blank" && rule.Operator != "notBlank" && strings.TrimSpace(rule.Value) == "" {
 			return nil, errors.New("筛选值不能为空")
 		}
 	}
@@ -218,7 +212,7 @@ func makeSortValue(cell CellData, mode string) sortValue {
 
 func validFilterOperator(operator string) bool {
 	switch operator {
-	case "contains", "notContains", "equals", "notEquals", "startsWith", "endsWith", "gt", "gte", "lt", "lte", "blank", "notBlank", "in":
+	case "contains", "notContains", "equals", "notEquals", "startsWith", "endsWith", "gt", "gte", "lt", "lte", "blank", "notBlank", "in", "inExact":
 		return true
 	default:
 		return false

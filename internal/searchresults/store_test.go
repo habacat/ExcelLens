@@ -35,9 +35,16 @@ func (m *memBacking) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func newMemStore() (*Store, *memBacking) {
+func newMemStore(t testing.TB) (*Store, *memBacking) {
+	t.Helper()
 	mb := &memBacking{}
-	return New(mb, mb, func() error { return nil }), mb
+	s := New(mb, mb, func() error { return nil })
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return s, mb
 }
 
 func TestAppendFramingByteParityWithJSON(t *testing.T) {
@@ -53,8 +60,7 @@ func TestAppendFramingByteParityWithJSON(t *testing.T) {
 		{Sheet: "BadUTF8", Ref: "D4", Row: 4, Col: 4, Value: string([]byte{'a', 0xff, 'b', 0xfe, 0x80})},
 	}
 
-	s, mb := newMemStore()
-	defer s.Close()
+	s, mb := newMemStore(t)
 	for _, h := range hits {
 		if err := s.Append(h); err != nil {
 			t.Fatalf("Append(%+v): %v", h, err)
@@ -170,8 +176,7 @@ func TestWalkFallbackCompatibility(t *testing.T) {
 }
 
 func TestSheetSpanSeekingAndPaginationParity(t *testing.T) {
-	s, _ := newMemStore()
-	defer s.Close()
+	s, _ := newMemStore(t)
 
 	var all []Hit
 	appendHit := func(h Hit) {
@@ -272,8 +277,7 @@ func TestSheetSpanSeekingAndPaginationParity(t *testing.T) {
 	}
 
 	// Verify span index cap (>256 distinct sheets) falls back cleanly to full scan.
-	sMany, _ := newMemStore()
-	defer sMany.Close()
+	sMany, _ := newMemStore(t)
 	for i := 1; i <= 300; i++ {
 		if err := sMany.Append(Hit{Sheet: fmt.Sprintf("S%03d", i), Ref: "A1", Row: 1, Col: 1, Value: strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)
@@ -290,8 +294,7 @@ func TestSheetSpanSeekingAndPaginationParity(t *testing.T) {
 
 func TestInvalidUTF8SheetSpanFallbackAndSealCleanup(t *testing.T) {
 	// Verify Seal clears scratch fields even when sheet span index stays active.
-	sValid, _ := newMemStore()
-	defer sValid.Close()
+	sValid, _ := newMemStore(t)
 	if err := sValid.Append(Hit{Sheet: "Sheet1", Ref: "A1", Row: 1, Col: 1, Value: "ok"}); err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +307,7 @@ func TestInvalidUTF8SheetSpanFallbackAndSealCleanup(t *testing.T) {
 
 	// Invalid UTF-8 in hit.Sheet is replaced with U+FFFD during JSON framing;
 	// the sheet span index must drop so filtered paging never misses decoded hits.
-	s, _ := newMemStore()
-	defer s.Close()
+	s, _ := newMemStore(t)
 	badSheet := string([]byte{'B', 'a', 'd', 0xff, 'S'})
 	decodedSheet := "Bad\uFFFDS"
 	hits := []Hit{
@@ -348,8 +350,7 @@ func TestInvalidUTF8SheetSpanFallbackAndSealCleanup(t *testing.T) {
 }
 
 func TestWalkAndWalkFilteredSubBatchCancellation(t *testing.T) {
-	s, mb := newMemStore()
-	defer s.Close()
+	s, mb := newMemStore(t)
 	for i := 1; i <= 10; i++ {
 		sheet := "Sheet1"
 		if i > 5 {
@@ -390,7 +391,7 @@ func TestWalkAndWalkFilteredSubBatchCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		seen := 0
-		err := walkFiltered(ctx, bytes.NewReader(raw), int64(len(raw)), "Sheet1", "", true, func(_ int64, _ Hit) error {
+		err := newHitScan(Filter{Sheet: "Sheet1"}).walk(ctx, bytes.NewReader(raw), 0, int64(len(raw)), func(_ int64, _ Hit) error {
 			seen++
 			if seen == 2 {
 				cancel()
@@ -464,7 +465,7 @@ func BenchmarkStoreAppend(b *testing.B) {
 
 func buildBenchStore(b *testing.B, sheets, perSheet int) (*Store, []byte) {
 	b.Helper()
-	s, mb := newMemStore()
+	s, mb := newMemStore(b)
 	for sh := 1; sh <= sheets; sh++ {
 		name := fmt.Sprintf("Sheet%d", sh)
 		for i := 1; i <= perSheet; i++ {
@@ -502,7 +503,6 @@ func BenchmarkStoreWalk(b *testing.B) {
 
 func BenchmarkStorePageSheetLast(b *testing.B) {
 	s, _ := buildBenchStore(b, 10, 1000)
-	defer s.Close()
 	f := Filter{Sheet: "Sheet10"}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -515,7 +515,6 @@ func BenchmarkStorePageSheetLast(b *testing.B) {
 
 func BenchmarkStorePageTextFilter(b *testing.B) {
 	s, _ := buildBenchStore(b, 10, 1000)
-	defer s.Close()
 	f := Filter{Text: "item-00999"}
 	b.ReportAllocs()
 	for b.Loop() {

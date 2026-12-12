@@ -20,63 +20,10 @@ import (
 	"testing"
 
 	"excellens/internal/fileidentity"
+	"excellens/internal/searchtext"
 )
 
 func TestSearchMixedCJKASCIIAndUnicodeFold(t *testing.T) {
-	queries := []string{
-		"北京abc",
-		"订单a001",
-		"i北京",
-		"北京i",
-		"ii北京",
-		"k北京",
-		"北京k",
-		"a北京kkk",
-		"北京a上海",
-		"café",
-	}
-	haystacks := []string{
-		"",
-		"北京",
-		"北京ABC",
-		"prefix-北京aBc-suffix",
-		"订单A001",
-		"订单a001",
-		"订单B001",
-		"\u0130北京", // İ北京
-		"北京\u0130", // 北京İ
-		"\u0130i北京",
-		"i\u0130北京",
-		"\u212a北京", // K北京
-		"北京\u212a", // 北京K
-		"a北京\u212a\u212a\u212a",
-		"A北京\u212akK",
-		"北京A上海",
-		"北京b上海",
-		"CAFÉ",
-		"café",
-	}
-
-	for _, rawQ := range queries {
-		q := newSearchTextQuery(rawQ)
-		if rawQ == "café" {
-			if q.mixedASCII || q.asciiNeedle || q.literal {
-				t.Fatalf("query %q unexpectedly enabled fast flags: %+v", rawQ, q)
-			}
-		} else if !q.mixedASCII || q.litAnchor == "" {
-			t.Fatalf("query %q expected mixedASCII with litAnchor, got %+v", rawQ, q)
-		}
-		for _, h := range haystacks {
-			want := strings.Contains(strings.ToLower(h), rawQ)
-			if got := q.contains(h); got != want {
-				t.Errorf("contains(%q, %q) = %v, want %v", rawQ, h, got, want)
-			}
-			if got := q.containsBytes([]byte(h)); got != want {
-				t.Errorf("containsBytes(%q, %q) = %v, want %v", rawQ, h, got, want)
-			}
-		}
-	}
-
 	// End-to-end CSV + XLSX mixed CJK+ASCII search (including custom number format guard).
 	isolateTestStorage(t)
 	dir := t.TempDir()
@@ -222,7 +169,7 @@ func TestHasSplitInlineTextAndBlockMayMatch(t *testing.T) {
 	}
 
 	// Cross-tile <is><r><t>...72KB...</t></r></is>: Tile 0 has <is>, Tile 1 has </t></r> without <is>.
-	q := newSearchTextQuery("needle-xyz")
+	q := searchtext.CompileLower("needle-xyz")
 	plan := xlsxSearchPlan{
 		matcher:          searchMatcher{query: q},
 		matchedSSTCount:  1,
@@ -514,7 +461,7 @@ func TestSearchUnicodeFoldTileOverlapBoundary(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			q := newSearchTextQuery(tc.query)
+			q := searchtext.CompileLower(tc.query)
 			plan := xlsxSearchPlan{
 				matcher:           searchMatcher{query: q},
 				sharedPrecomputed: true,

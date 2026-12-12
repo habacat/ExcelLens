@@ -44,29 +44,17 @@ func newXLSXSearchPlan(w *Workbook, idx *SheetIndex, sheetName, mode string, mat
 		singleMatchedSST: -1,
 	}
 	if mode == "value" {
-		p.canMatchZero = matcher.query.contains("0")
-		p.canMatchTrue = matcher.query.contains("TRUE")
-		p.canMatchFalse = matcher.query.contains("FALSE")
-		p.canMatchInvalidSST = matcher.query.contains("[共享字符串索引无效]")
-		hasNonASCII := false
-		for i := 0; i < len(matcher.query.needle); i++ {
-			if matcher.query.needle[i] >= 0x80 {
-				hasNonASCII = true
-				break
-			}
-		}
-		if hasNonASCII {
-			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchNonASCII() &&
-				p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
-		} else {
-			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
-		}
+		p.canMatchZero = matcher.query.Contains("0")
+		p.canMatchTrue = matcher.query.Contains("TRUE")
+		p.canMatchFalse = matcher.query.Contains("FALSE")
+		p.canMatchInvalidSST = matcher.query.Contains("[共享字符串索引无效]")
+		p.canMatchFormattedNum = matcher.canMatchNumericFormat(p.styleTable)
 		if len(w.Shared) == 0 {
 			p.sharedPrecomputed = true
 		} else if len(w.Shared) <= 8192 || int64(remaining)*16 >= int64(len(w.Shared)) {
 			p.sharedMatch = make([]bool, len(w.Shared))
 			for si, s := range w.Shared {
-				if matcher.query.contains(s) {
+				if matcher.query.Contains(s) {
 					p.sharedMatch[si] = true
 					p.matchedSSTCount++
 					p.singleMatchedSST = si
@@ -77,18 +65,18 @@ func newXLSXSearchPlan(w *Workbook, idx *SheetIndex, sheetName, mode string, mat
 				p.singleSSTDigits = []byte(strconv.Itoa(p.singleMatchedSST))
 			}
 		}
-		p.canFastRejectRow = (matcher.query.literal || matcher.query.asciiNeedle || matcher.query.mixedASCII) &&
+		p.canFastRejectRow = matcher.query.CanScanRaw() &&
 			!p.canMatchFormattedNum &&
 			!p.canMatchTrue && !p.canMatchFalse &&
 			!p.canMatchInvalidSST &&
 			p.sharedPrecomputed &&
 			p.matchedSSTCount <= 1 &&
-			strings.IndexByte(matcher.query.needle, '\n') < 0 &&
-			strings.IndexByte(matcher.query.needle, '\r') < 0
+			strings.IndexByte(matcher.query.Needle(), '\n') < 0 &&
+			strings.IndexByte(matcher.query.Needle(), '\r') < 0
 	} else if mode == "formula" && !matcher.relativeDependent {
 		p.anchorMatches = make(map[string]bool, len(idx.SharedAnchors))
 		for key, anchor := range idx.SharedAnchors {
-			p.anchorMatches[key] = matcher.query.contains(anchor.Formula)
+			p.anchorMatches[key] = matcher.query.Contains(anchor.Formula)
 		}
 	}
 	return p
@@ -482,7 +470,7 @@ func (p *xlsxSearchPlan) rowInnerMayMatch(rowInner []byte) bool {
 	if p.matchedSSTCount == 1 && hasSSTTypeAttr(rowInner) && hasSSTIndexBytes(rowInner, p.singleSSTDigits) {
 		return true
 	}
-	if p.matcher.query.containsBytes(rowInner) {
+	if p.matcher.query.ContainsBytes(rowInner) {
 		return true
 	}
 	if bytes.IndexByte(rowInner, '&') >= 0 ||
@@ -498,7 +486,7 @@ func (p *xlsxSearchPlan) rowInnerMayMatch(rowInner []byte) bool {
 }
 
 func (p *xlsxSearchPlan) blockTileMayMatch(tile []byte, isFinal, hasIs bool) bool {
-	if p.matcher.query.containsBytes(tile) {
+	if p.matcher.query.ContainsBytes(tile) {
 		return true
 	}
 	if bytes.IndexByte(tile, '&') >= 0 ||
@@ -528,8 +516,8 @@ func (p *xlsxSearchPlan) blockMayMatch(span []byte) bool {
 		}
 		return p.blockTileMayMatch(span, true, hasIs)
 	}
-	maxMatchBytes := len(p.matcher.query.needleBytes)
-	for _, b := range p.matcher.query.needleBytes {
+	maxMatchBytes := len(p.matcher.query.Needle())
+	for _, b := range p.matcher.query.Needle() {
 		switch b {
 		case 'i', 'I':
 			maxMatchBytes++ // U+0130 ('İ') is 2 UTF-8 bytes
@@ -639,7 +627,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 		for _, cell := range parsed.Cells {
 			matched := false
 			if p.mode == "value" {
-				matched = p.matcher.query.matchesCell(cell)
+				matched = matchesCell(&p.matcher.query, cell)
 			} else if cell.HasFormula && cell.Formula != "" {
 				matched = p.matcher.matchFormula(strings.TrimPrefix(cell.Formula, "="))
 			}
@@ -862,7 +850,7 @@ func (p *xlsxSearchPlan) matchValueBytes(typ, styleRaw []byte, rowStyle int, raw
 				return false, "", true
 			}
 			s := p.w.Shared[n]
-			if p.matcher.query.contains(s) {
+			if p.matcher.query.Contains(s) {
 				return true, s, true
 			}
 			return false, "", true
@@ -888,7 +876,7 @@ func (p *xlsxSearchPlan) matchValueBytes(typ, styleRaw []byte, rowStyle int, raw
 			case "0":
 				v = "FALSE"
 			}
-			if p.matcher.query.contains(v) {
+			if p.matcher.query.Contains(v) {
 				return true, v, true
 			}
 			return false, "", true
@@ -899,13 +887,13 @@ func (p *xlsxSearchPlan) matchValueBytes(typ, styleRaw []byte, rowStyle int, raw
 		return p.matchNumericValueBytes(styleRaw, rowStyle, rawBytes)
 	}
 	if bytes.IndexByte(rawBytes, '&') < 0 && bytes.IndexByte(rawBytes, '\r') < 0 {
-		if p.matcher.query.containsBytes(rawBytes) {
+		if p.matcher.query.ContainsBytes(rawBytes) {
 			return true, string(rawBytes), true
 		}
 		return false, "", true
 	}
 	v := xmlUnescape(rawBytes)
-	if p.matcher.query.contains(v) {
+	if p.matcher.query.Contains(v) {
 		return true, v, true
 	}
 	return false, "", true
@@ -916,10 +904,10 @@ func (p *xlsxSearchPlan) matchNumericValueBytes(styleRaw []byte, rowStyle int, r
 	var rawStr string
 	var rawMatched bool
 	if noEscape {
-		rawMatched = p.matcher.query.containsBytes(rawBytes)
+		rawMatched = p.matcher.query.ContainsBytes(rawBytes)
 	} else {
 		rawStr = xmlUnescape(rawBytes)
-		rawMatched = p.matcher.query.contains(rawStr)
+		rawMatched = p.matcher.query.Contains(rawStr)
 	}
 	if rawMatched {
 		if rawStr == "" {
@@ -945,19 +933,19 @@ func (p *xlsxSearchPlan) matchNumericValueBytes(styleRaw []byte, rowStyle int, r
 			return false, "", true
 		}
 		formatted := p.styleTable.FormatNumeric(rawStr, style, p.w.Date1904)
-		if formatted != rawStr && p.matcher.query.contains(formatted) {
+		if formatted != rawStr && p.matcher.query.Contains(formatted) {
 			return true, formatted, true
 		}
 		return false, "", true
 	}
-	if !p.styleTable.NumericFormatCanMatchASCII(style, p.matcher.query.needle) {
+	if !p.styleTable.NumericFormatCanMatchASCII(style, p.matcher.query.Needle()) {
 		return false, "", true
 	}
 	if rawStr == "" {
 		rawStr = xmlUnescape(rawBytes)
 	}
 	formatted := p.styleTable.FormatNumeric(rawStr, style, p.w.Date1904)
-	if formatted != rawStr && p.matcher.query.contains(formatted) {
+	if formatted != rawStr && p.matcher.query.Contains(formatted) {
 		return true, formatted, true
 	}
 	return false, "", true
@@ -970,14 +958,14 @@ func (p *xlsxSearchPlan) matchCellBodyValue(typ, styleRaw []byte, rowStyle int, 
 			bytes.HasSuffix(body, fastTCloseIsClose) {
 			inner := body[len(fastIsTOpen) : len(body)-len(fastTCloseIsClose)]
 			if bytes.IndexByte(inner, '<') < 0 && bytes.IndexByte(inner, '&') < 0 && bytes.IndexByte(inner, '\r') < 0 {
-				if p.matcher.query.containsBytes(inner) {
+				if p.matcher.query.ContainsBytes(inner) {
 					return true, string(inner), true
 				}
 				return false, "", true
 			}
 		}
 		if inline, found := inlineStringValue(body); found {
-			if p.matcher.query.contains(inline) {
+			if p.matcher.query.Contains(inline) {
 				return true, inline, true
 			}
 			return false, "", true

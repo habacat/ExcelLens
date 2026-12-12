@@ -7,10 +7,13 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"excellens/internal/formats"
 	"excellens/internal/i18n"
+	"excellens/internal/searchdsl"
+	"excellens/internal/searchtext"
 	"excellens/internal/workbook"
 )
 
@@ -92,24 +95,54 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusConflict, "service.filterHttp.noWorkbookOpen")
 		return
 	}
-	meta, ok := wb.FindSheet(r.URL.Query().Get("sheet"))
+	params := r.URL.Query()
+	if key := params.Get("workbookKey"); key != "" && key != wb.Fingerprint {
+		writeMessage(w, http.StatusConflict, "service.filterHttp.workbookSwitchedReadFilterOptions")
+		return
+	}
+	meta, ok := wb.FindSheet(params.Get("sheet"))
 	if !ok {
 		writeMessage(w, http.StatusNotFound, "service.filterHttp.unableFindWorksheet")
 		return
 	}
-	col := parseIntDefault(r.URL.Query().Get("column"), 0)
-	header := parseIntDefault(r.URL.Query().Get("headerRow"), 0)
+	col := parseIntDefault(params.Get("column"), 0)
+	header := parseIntDefault(params.Get("headerRow"), 0)
 	if col < 1 || col > formats.ExcelColumns || header < 0 || header > formats.ExternalRows {
 		writeMessage(w, http.StatusBadRequest, "service.filterHttp.filteringColumnsOrHeaderRows")
 		return
 	}
-	const maxDistinct = 2500
+	var match func(string) bool
+	if text := strings.TrimSpace(params.Get("q")); text != "" {
+		if params.Get("advanced") == "1" {
+			var err error
+			match, err = searchdsl.ParseValue(text)
+			if err != nil {
+				writeFailure(w, http.StatusBadRequest, err)
+				return
+			}
+		} else {
+			query := searchtext.CompileLower(strings.ToLower(text))
+			match = query.Contains
+		}
+	}
 	key := fmt.Sprintf("%s|%s|%d|%d", wb.Fingerprint, meta.Path, col, header)
 	a.mu.RLock()
 	cached, found := a.distinctCache[key]
 	a.mu.RUnlock()
-	if found {
-		writeJSON(w, map[string]any{"values": cached.Items, "truncated": cached.Truncated, "cached": true})
+	if found && (match == nil || !cached.Truncated) {
+		items := cached.Items
+		if match != nil {
+			items = make([]workbook.DistinctValue, 0, len(cached.Items))
+			for _, item := range cached.Items {
+				if r.Context().Err() != nil {
+					return
+				}
+				if match(item.Value) {
+					items = append(items, item)
+				}
+			}
+		}
+		writeJSON(w, map[string]any{"values": items, "truncated": cached.Truncated, "cached": true})
 		return
 	}
 	release, err := a.backgroundQuery(r.Context())
@@ -129,7 +162,7 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusConflict, "service.filterHttp.openWorksheetFirst")
 		return
 	}
-	items, truncated, err := wb.DistinctColumnValues(idx, col, header, maxDistinct, r.Context().Done())
+	items, truncated, err := wb.SearchColumnValues(idx, col, header, formats.FilterSetValues, r.Context().Done(), match)
 	a.cacheMu.RUnlock()
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
@@ -140,7 +173,7 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never let a previous workbook's scan contaminate the new workbook.
 	a.mu.Lock()
-	if a.wb == wb {
+	if a.wb == wb && match == nil {
 		if len(a.distinctCache) >= 64 {
 			a.distinctCache = make(map[string]DistinctCache)
 		}

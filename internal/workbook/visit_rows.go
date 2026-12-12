@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchtext"
 )
 
 // VisitRowsContext keeps a single file handle and a bounded read-ahead buffer
@@ -34,7 +35,7 @@ type RowReadOptions struct {
 	cellScratch *[]CellData
 	// Restrict native row decoding to value hits. Plain text can be checked
 	// on borrowed record bytes; typed cells need their normal presentation.
-	nativeValueQuery *searchTextQuery
+	nativeValueQuery *searchtext.Query
 	// Precompiled fast column filter avoiding map hashing per cell.
 	colFilter *columnFilter
 	// Stream-local bounded string intern cache (owned by a single goroutine).

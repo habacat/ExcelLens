@@ -41,6 +41,7 @@ internal/browserlease       单页租约、刷新代次、在途请求和回收�
 internal/transferjobs       传输准入、取消与提交仲裁、历史与确认重建
 internal/savedconfig        带摘要的本地 JSON 设置、读写与替换
 internal/searchservice      跨表搜索调度、源行扫描次序与检查点续做
+internal/searchtext         源表、筛选与结果共用的小写文本匹配；只处理字符串和借用字节，不解释单元格
 internal/searchresults      磁盘命中记录、有界分页、筛选与流式 CSV
 internal/taskmanager       进程内并发槽位准入、原子引用计数快照租约、资源固定集、字节预算与已退出任务历史淘汰
 internal/server            HTTP、会话、任务及业务装配
@@ -56,7 +57,8 @@ tools/qa                   专项回归、可选性能和私有样本检查
 
 | 包 | 可以依赖 |
 | --- | --- |
-| fileidentity / filelock / browserlease / formats / i18n / buildinfo / valueconv / searchdsl / branding / instance / recovery | 不依赖其他项目包 |
+| fileidentity / filelock / browserlease / formats / i18n / buildinfo / valueconv / branding / instance / recovery | 不依赖其他项目包 |
+| searchdsl | searchtext。行查询与筛选框的单值表达式共用语法解析；单值不解析其他列、公式或工作表。 |
 | sourceview | formats |
 | checkpoint | formats、filelock |
 | editdoc | checkpoint、formats |
@@ -70,12 +72,13 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | rowindex | formats、sourceview、excelformula |
 | styles | formats、excelformula |
 | taskmanager | Go 标准库（无内部依赖） |
-| workbook | zipread、conditional、excelformula、rowindex、styles、fileidentity、formats、localstore（快照暂存租约）、searchdsl、sourceview、searchresults |
+| workbook | zipread、conditional、excelformula、rowindex、styles、fileidentity、formats、localstore（快照暂存租约）、searchdsl、sourceview、searchresults、searchtext |
 | sheetsql | Go 标准库 |
 | onlinedb | formats、i18n、sheetsql |
 | savedconfig | Go 标准库 |
 | transferjobs | localstore、savedconfig、i18n |
-| searchresults | formats、separated |
+| searchresults | formats、separated、searchtext |
+| searchtext | Go 标准库。子串、等于和前后缀遵循 `strings.ToLower`；多选集合的 `SimpleFold`、公式引用和来源类型规则仍由调用方负责。 |
 | searchservice | workbook、checkpoint、formats、searchresults |
 | archives | formats、workbook |
 | calculator | excelformula、analysis、valueconv、formats（统一地址容量） |
@@ -89,7 +92,13 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | shellmenu | formats、i18n |
 | tray | branding、formats、workbook、buildinfo、i18n |
 | localstore | filelock、formats、i18n |
-| server | localstore、browserlease、transferjobs、savedconfig、searchservice、searchresults、taskmanager、格式、数据、声明式来源、归档、分析、公式、导出、转换、checkpoint、editdoc、editfile、i18n 和 UI；不反向依赖 tray/shellmenu |
+| server | localstore、browserlease、transferjobs、savedconfig、searchservice、searchresults、searchtext、searchdsl、taskmanager、格式、数据、声明式来源、归档、分析、公式、导出、转换、checkpoint、editdoc、editfile、i18n 和 UI；不反向依赖 tray/shellmenu |
+
+### 搜索和查询回放的缓冲区归属
+
+工作簿的读取、筛选、去重与外部行搜索共用 `external_framing.go` 对 ELNROW03 的字段边界判断。只取一列或排除一整行时仍验证后续字段。并行搜索共享只读计划，每个工作单元独立持有行缓冲和最近一个短命中值。`searchresults` 的遍历、翻页与 CSV 使用同一分帧读取器，按次复用跨工作表片段的缓冲，借用字段仅在当前记录有效；交给调用方的字符串可保留。不匹配的记录仍需解析，异常或旧布局回退标准 JSON 解码。
+
+在线 SQL 固化写入和生命周期由 `database_query_capture.go` 管理，`database_query_replay.go` 只接受完整索引页，统一检查范围、CRC32C、批次进度和结束位置。`database_query_capture_reader.go` 处理 ELCAP001 编码和内存预算。分页与分析可保有返回值，XLSX 流式回调不得保留借用切片。源行、搜索命中与固化文件的编码均未改变。
 
 ### 备份、来源与任务
 
@@ -296,7 +305,14 @@ F06的`server/record.go`消费已有可见行视图ID，复用`selectionSnapshot
 
 Windows 图标和应用清单由 `tools/icon` 生成同一个 COFF 资源，模板位于 `cmd/excellens/app.manifest`。模板版本由 `buildinfo` 注入，声明 PerMonitorV2（回退 PerMonitor）和 Windows Common Controls v6；托盘菜单与关于窗口继续调用系统原生控件。`build.ps1` 在 UPX 后通过同一工具读取 EXE 资源树，核对 Windows 实际加载的清单，避免只修改模板而遗漏打包资源。
 
-F21输出由`export.Resume`/`AssembleResume`依赖声明式`ResumeJournal`，共享原格式的行写入、XLSX部件和容器元数据；记录窗口直接读取确认序号，HTML保留累计呈现状态，XLSX保存样式XML/去重映射后按完整Sheet继续，不重新查询已确认Sheet。`checkpoint.AdvanceStream`独立负责共享配额中的增量预留和跨物理块事务，最后块计完整业务记录，整个部件Sync及清单原子安装后才确认；不确定安装不重放回调。`server/export_checkpoint_journal.go`拥有输入/输出游标、完整链及来源前后绑定，`export_checkpoint_tasks.go`只装配既有导出槽、取消、缓存/源租约和原子下载发布。完整部件传输采用固定大小分帧，不将传输边界当作CSV/XML业务确认点。输出完成确认与下载文件发布分开，完整任务可重建容器而不追加检查点修订；未增加运行依赖或源缓存编码。
+### 导出如何保持一致
+
+- `export/engine.go` 校验范围、容量和选项，再选择输出格式。`rows.go` 负责按原行号取数和映射输出坐标，`row_window.go` 可以直接跳到上次确认的位置。
+- 普通导出和断点续导共用 `text_rows.go` 的记录编码和 `xlsx_cells.go` 的工作表行编码。两条路径都由 `source_values.go` 检查公式结果。JSONL 单独记录缺失状态。旧输出如果可能已经丢失公式结果或写入超长 XLSX 文本，就不能拼到新文件里。此类输出游标使用 v2，JSONL 和非 XLSX 公式文字仍用 v1。输入快照与来源缓存编码不变。
+- `export.Resume` 按记录批次或完整工作表保存进度，`AssembleResume` 从已确认的内容重建文件。HTML 记录未完整呈现的数量，XLSX 还要恢复样式表和已分配的样式编号。`checkpoint.AdvanceStream` 负责配额和分块写入，只有数据同步到磁盘、清单提交成功才确认。提交结果不确定时不重放写入。
+- `server/export_checkpoint_journal.go` 在写入前后核对来源和进度。`export_checkpoint_tasks.go` 负责任务排队、取消和资源释放。完成的任务可以重新生成下载文件，无需追加进度。
+- `server/export_file.go` 先写临时文件，检查写入、同步和关闭结果，再通过 `localstore.PublishNewFile` 发布。Windows 使用不替换目标的移动操作，其他平台用同目录硬链接。下载时核对已打开文件的身份、长度和修改时间，再从同一文件句柄发送数据。此检查可以发现同名替换，不验证保持相同长度和修改时间的原地改写。
+
 F21恢复目录的原文件打开由`server/task_checkpoint_open.go`先验证预期修订、来源/规则绑定及内容，再通过共享安装生命周期原子拒绝迟到候选；列表不读来源。可选原文件显示名受清单校验但不计入绑定，旧定义哈希兼容。`task-recovery-model.js`保留字符串修订，控制器只显式启动并交还原搜索/筛选/导出拥有者；关闭、切档或新意图后的迟到启动仅取消自己返回的jobId，不丢弃持久确认点。集合/排序恢复使用进度视图，不伪装成简化单值规则编辑器。
 
 

@@ -575,10 +575,12 @@
         </div>
       </div>
       <div id="searchAdvanced" class="search-advanced" hidden>
-        <div class="search-advanced-head"><span>{{.T `html.main.queryExpression`}}</span><button type="button" id="searchSyntaxHelp" class="search-tool-button" title="{{.T `html.main.grammarExplanation`}}" aria-label="{{.T `html.main.grammarExplanation`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-help"/></svg></button></div>
-        <textarea id="searchAdvancedInput" class="field-control" spellcheck="false" rows="3" placeholder='[{{.T `html.searchExample.organization`}}]:"{{.T `html.searchExample.city`}}" AND [{{.T `html.searchExample.bookValue`}}]&gt;=1000000' aria-label="{{.T `html.main.advancedQueryExpression`}}"></textarea>
-        <div id="searchAdvancedFeedback" class="search-advanced-feedback" role="status">{{.T `html.main.multipleConditionsCanBeJudged`}}</div>
-        <div id="searchAdvancedSnippets" class="search-query-snippets" aria-label="{{.T `html.main.querySyntaxQuickExample`}}"></div>
+        <textarea id="searchAdvancedInput" class="field-control" aria-describedby="searchAdvancedFeedback" spellcheck="false" rows="2" placeholder='[{{.T `html.searchExample.organization`}}]:"{{.T `html.searchExample.city`}}" AND [{{.T `html.searchExample.bookValue`}}]&gt;=1000000' aria-label="{{.T `html.main.advancedQueryExpression`}}"></textarea>
+        <div id="searchAdvancedFeedback" class="search-advanced-feedback" role="status"></div>
+        <div class="search-operators">
+          <div id="searchAdvancedSnippets" class="search-query-snippets" aria-label="{{.T `html.main.querySyntaxQuickExample`}}"></div>
+          <button type="button" id="searchSyntaxHelp" class="icon-button" aria-expanded="false" aria-controls="searchAdvancedHelp" title="{{.T `html.main.grammarExplanation`}}" aria-label="{{.T `html.main.grammarExplanation`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-help"/></svg></button>
+        </div>
         <div id="searchAdvancedFields" class="search-query-fields" aria-label="{{.T `html.main.quickInsertionSourceWorksheetFields`}}"></div>
         <div id="searchAdvancedHelp" class="search-advanced-help" hidden>
           <p><code>AND / OR / NOT</code> {{.T `html.main.combinedConditionsCanAlsoBe`}}<code>[{{.T `html.searchExample.columnName`}}]:"{{.T `html.searchExample.keyword`}}"</code> {{.T `html.main.include`}}<code>C&gt;=100</code> {{.T `html.main.originalValueComparison`}}<code>[{{.T `html.searchExample.date`}}] BETWEEN 2026-01-01 AND 2026-12-31</code> {{.T `html.main.dateRange`}}</p>
@@ -587,11 +589,13 @@
       </div>
       <div class="search-entry">
         <input id="searchInput" class="field-control" placeholder="{{.T `html.main.enterContentBeFound`}}" autocomplete="off" aria-label="{{.T `html.main.searchContent`}}">
-        <button id="searchBtn" class="primary-button compact" type="button">{{.T `html.main.find`}}</button>
+        <div class="search-choices">
+          <label class="task-progress-choice"><input id="searchFull" type="checkbox">{{.T `html.main.fullTextSearch`}}</label>
+          <label class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="searchRecoverable" type="checkbox">{{.T `html.main.keepProgressUpdated`}}</label>
+        </div>
         <button id="searchHistoryBtn" class="search-tool-button" type="button" title="{{.T `html.main.searchHistory`}}" aria-label="{{.T `html.main.searchHistory`}}" aria-expanded="false"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-clock"/></svg></button>
+        <button id="searchBtn" class="primary-button compact" type="button">{{.T `html.main.find`}}</button>
       </div>
-      <label class="task-progress-choice"><input id="searchFull" type="checkbox">{{.T `html.main.fullTextSearch`}}</label>
-      <label class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="searchRecoverable" type="checkbox">{{.T `html.main.keepProgressUpdated`}}</label>
       <div id="searchHistoryPanel" class="history-panel" hidden>
         <div class="history-heading">{{.T `html.main.mostRecentSearch`}} <button id="searchHistoryRefreshBtn" type="button" class="mini-button history-refresh" title="{{.T `html.main.refreshSearchRecord`}}">{{.T `html.main.refresh`}}</button></div>
         <div id="searchHistoryList" class="history-list"></div>
@@ -738,9 +742,13 @@
     <div class="dialog-body">
       <label class="sort-header-row">{{.T `html.main.headerRow43fa5c0`}} <input id="sortHeaderRow" class="field-control" type="number" min="0" max="__MAX_SOURCE_ROWS__" value="1"></label>
       <div id="sortLevels" class="sort-levels"></div>
-      <button id="sortAddLevel" type="button" class="mini-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>{{.T `html.main.addConditions`}}</button>
-      <div class="dialog-actions"><button type="button" id="sortReset" class="mini-button">{{.T `html.main.restoreOriginalOrder`}}</button><label class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="sortRecoverable" type="checkbox">{{.T `html.main.keepProgressUpdated`}}</label><span class="status-spacer"></span><button type="button" id="sortApply" class="primary-button compact">{{.T `html.main.applySorting`}}</button></div>
+      <button id="sortAddLevel" type="button" class="add-rule-button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg>{{.T `html.main.addConditions`}}</button>
     </div>
+    <footer class="tool-footer">
+      <label class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="sortRecoverable" type="checkbox">{{.T `html.main.keepProgressUpdated`}}</label>
+      <button type="button" id="sortReset" class="mini-button">{{.T `html.main.restoreOriginalOrder`}}</button>
+      <button type="button" id="sortApply" class="primary-button compact">{{.T `html.main.applySorting`}}</button>
+    </footer>
   </dialog>
 
   <dialog id="textHeaderDialog" class="float-dialog text-header-dialog" aria-label="{{.T `html.main.txtHeaderSettings`}}">
@@ -770,7 +778,7 @@
         <div class="activity-line progress-label"><span id="filterActivity" class="activity-slot"></span><span id="filterProgressText">{{.T `html.main.filtering`}}</span></div>
       </div>
     </div>
-    <footer class="filter-footer">
+    <footer class="tool-footer filter-footer">
       <label id="filterProgressChoice" class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="filterRecoverable" type="checkbox">{{.T `html.main.keepProgressUpdated`}}</label>
       <button id="cancelFilterJobBtn" type="button" class="mini-button" hidden>{{.T `html.main.cancelTask`}}</button>
       <button id="applyFilterBtn" type="button" class="primary-button compact">{{.T `html.main.applicationFiltering`}}</button>
@@ -814,28 +822,33 @@
   <dialog id="exportDialog" class="float-dialog export-dialog" aria-label="{{.T `html.main.export`}}">
     <form method="dialog" class="dialog-head"><div class="dialog-title">{{.T `html.main.export`}}</div><button class="dialog-close" value="cancel" aria-label="{{.T `html.main.close`}}">×</button></form>
     <div class="dialog-body export-body">
-      <div class="export-field-grid">
+      <div class="export-range"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-range"/></svg><span id="exportRangeLabel"></span></div>
+      <div id="exportFields" class="export-field-grid">
         <label class="export-field"><span>{{.T `html.main.exportRange`}}</span><select id="exportScope" class="field-control"><option value="sheet">{{.T `html.main.currentWorksheet`}}</option><option value="selection">{{.T `html.main.currentSelection`}}</option><option value="visible">{{.T `html.main.currentlyVisibleRows`}}</option><option value="filtered">{{.T `html.main.completeFilteringResults`}}</option><option value="all">{{.T `html.main.entireWorkbook`}}</option></select></label>
         <label class="export-field"><span>{{.T `html.main.fileFormat`}}</span><select id="exportFormat" class="field-control"><option value="xlsx">{{.T `html.main.excelWorkbookXlsx`}}</option><option value="csv">{{.T `html.main.csvExcelCompatible`}}</option><option value="tsv">{{.T `html.main.tabSeparatedFileTsv`}}</option><option value="jsonl">{{.T `html.main.structuredDataJsonl`}}</option><option value="html">{{.T `html.main.formattedHtmlHtml`}}</option><option value="zipcsv">{{.T `html.main.csvPackageFileZip`}}</option></select></label>
         <label class="export-field"><span>{{.T `html.main.contentMode`}}</span><select id="exportMode" class="field-control"><option value="values">{{.T `html.main.originalCacheValueRecommended`}}</option><option value="display">{{.T `html.main.valuesBasedOnScreenDisplay`}}</option><option value="formula">{{.T `html.main.preservedFormulaText`}}</option></select></label>
-        <div class="export-field"><span>{{.T `html.main.currentSelection`}}</span><div id="exportRangeLabel" class="export-range-value">{{.T `html.main.notSelectedYet`}}</div></div>
       </div>
-      <div class="export-options">
+      <div id="exportOptions" class="export-options">
         <label><input id="exportStyles" type="checkbox" checked> {{.T `html.main.retainingCellFormatting`}}</label>
         <label><input id="exportBOM" type="checkbox" checked> {{.T `html.main.csvUsesUtfBom`}}</label>
         <label><input id="exportCSVGuard" type="checkbox" checked> {{.T `html.main.preventTextFromBeingExecuted`}}</label>
         <label><input id="exportHidden" type="checkbox" checked> {{.T `html.main.includesHiddenWorksheets`}}</label>
-        <label title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="exportRecoverable" type="checkbox"> {{.T `html.main.keepProgressUpdated`}}</label>
       </div>
       <div id="exportAdvisory" class="export-advisory" aria-live="polite"></div>
-      <div id="exportProgress" class="export-progress" hidden>
+      <div id="exportProgress" class="export-progress" role="status" hidden>
         <div class="export-task-line"><span class="activity-line"><span id="exportActivity" class="activity-slot" data-native-percent></span><strong id="exportStage">{{.T `html.main.prepareExport`}}</strong></span><span id="exportPercent">0%</span></div>
         <div class="progress-track"><div id="exportBar" class="progress-fill"></div></div>
         <div id="exportDetails" class="dialog-summary">{{.T `html.main.preparingData`}}</div>
       </div>
-      <div id="exportResult" class="export-result" hidden><span class="export-success">{{.T `html.main.fileGenerated`}}</span><a id="exportDownload" class="export-download" href="#">{{.T `html.main.downloadExportFile`}}</a><button id="exportViewReport" class="mini-button" type="button" hidden>{{.T `html.main.viewDifferenceDetails`}}</button><span id="exportFileDetails"></span><span id="exportSnapshot" class="export-source"></span></div>
-        <div class="export-actions"><button id="exportFolderBtn" class="mini-button" type="button">{{.T `html.main.invalidOpenExportDirectory`}}</button><span class="status-spacer"></span><button id="exportRetryBtn" class="mini-button" type="button" hidden>{{.T `html.main.restoreQuery`}}</button><button id="exportCancelBtn" class="mini-button" type="button" hidden>{{.T `html.main.cancelTask`}}</button><button id="exportStartBtn" class="primary-button compact" type="button">{{.T `html.main.startingExportProcess`}}</button></div>
+      <div id="exportResult" class="export-result" role="status" hidden><a id="exportDownload" class="export-download" href="#">{{.T `html.main.downloadExportFile`}}</a><button id="exportViewReport" class="mini-button" type="button" hidden>{{.T `html.main.viewDifferenceDetails`}}</button><span id="exportFileDetails"></span><span id="exportSnapshot" class="export-source"></span></div>
     </div>
+    <footer class="tool-footer export-actions">
+      <label id="exportProgressChoice" class="task-progress-choice" title="{{.T `html.main.afterInterruptionCanContinueFrom`}}"><input id="exportRecoverable" type="checkbox"> {{.T `html.main.keepProgressUpdated`}}</label>
+      <button id="exportFolderBtn" class="mini-button icon-mini" type="button" aria-label="{{.T `html.main.invalidOpenExportDirectory`}}" title="{{.T `html.main.invalidOpenExportDirectory`}}"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-open"/></svg></button>
+      <button id="exportRetryBtn" class="mini-button" type="button" hidden>{{.T `html.main.restoreQuery`}}</button>
+      <button id="exportCancelBtn" class="mini-button" type="button" hidden>{{.T `html.main.cancelTask`}}</button>
+      <button id="exportStartBtn" class="primary-button compact" type="button">{{.T `html.main.startingExportProcess`}}</button>
+    </footer>
   </dialog>
 
   <dialog id="profileDialog" class="float-dialog profile-dialog" aria-label="{{.T `ui.selection.statisticsTitle`}}">
@@ -914,7 +927,20 @@
       <button type="button" id="autoFilterSortAsc">{{.T `html.main.ascendingOrder`}}</button>
       <button type="button" id="autoFilterSortDesc">{{.T `html.main.descendingOrder`}}</button>
     </div>
-    <input type="search" id="autoFilterFind" class="field-control" placeholder="{{.T `html.main.searchValuesColumns`}}" autocomplete="off" aria-label="{{.T `html.main.searchFilterValues`}}">
+    <div class="auto-filter-search">
+      <input type="search" id="autoFilterFind" class="field-control" placeholder="{{.T `html.main.searchValuesColumns`}}" autocomplete="off" aria-label="{{.T `html.main.searchFilterValues`}}" aria-describedby="autoFilterSummary">
+      <button type="button" id="autoFilterAdvanced" aria-pressed="false" aria-controls="autoFilterSyntax">{{.T `ui.autofilter.advanced`}}</button>
+    </div>
+    <details id="autoFilterSyntax" class="auto-filter-syntax" hidden>
+      <summary>{{.T `ui.autofilter.examples`}}</summary>
+      <div>
+        <button type="button">{{.T `ui.autofilter.exampleQuery`}}</button>
+        <button type="button">&gt;=100 AND &lt;500</button>
+        <button type="button">IN ("001", "002")</button>
+        <button type="button">~"^A[0-9]+$"</button>
+        <button type="button">IS EMPTY</button>
+      </div>
+    </details>
     <div class="auto-filter-selectbar">
       <label><input type="checkbox" id="autoFilterAll"> {{.T `html.main.selectAll`}}</label>
       <button type="button" id="autoFilterClear">{{.T `html.main.clearColumnFilter`}}</button>

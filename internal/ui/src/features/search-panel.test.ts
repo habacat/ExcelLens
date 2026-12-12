@@ -220,3 +220,18 @@ test('refreshHistory ignores stale response from previous workbook after resetWo
     dom.restore();
   }
 });
+
+test('advanced results show the source value and a book switch clears the expression', () => {
+  const { panel, restore } = setupSearchPanel();
+  try {
+    const hit = { sheet: 'Data', row: 2, col: 2, ref: 'B2', value: '上海分行', formula: '' };
+    assert.equal(panel.makeResultItem(hit, 0, 'advanced').querySelector('.result-snippet')?.textContent, hit.value);
+    const editor = document.getElementById('searchAdvancedInput');
+    assert.ok(editor instanceof HTMLTextAreaElement);
+    editor.value = 'B:"上海"';
+    panel.resetWorkbook();
+    assert.equal(editor.value, '');
+  } finally {
+    restore();
+  }
+});

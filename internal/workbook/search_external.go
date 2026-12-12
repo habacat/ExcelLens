@@ -40,51 +40,63 @@ func newExternalSearchPlan(w *Workbook, sheet, mode string, matcher searchMatche
 		styleTable: styles.Table{Styles: w.Styles, NumFmts: w.NumFmts},
 	}
 	if mode == "value" {
-		p.canRowReject = matcher.query.literal || matcher.query.asciiNeedle || matcher.query.mixedASCII
-		hasNonASCII := false
-		for i := 0; i < len(matcher.query.needle); i++ {
-			if matcher.query.needle[i] >= 0x80 {
-				hasNonASCII = true
-				break
-			}
-		}
-		if hasNonASCII {
-			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchNonASCII() &&
-				p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
-		} else {
-			p.canMatchFormattedNum = p.styleTable.NumericFormatCanMatchAnyASCII(matcher.query.needle)
-		}
-		p.canMatchZero = matcher.query.contains("0")
-		p.canMatchTrue = matcher.query.contains("TRUE")
-		p.canMatchFalse = matcher.query.contains("FALSE")
-		p.canMatchNull = matcher.query.contains("[NULL]")
+		p.canRowReject = matcher.query.CanScanRaw()
+		p.canMatchFormattedNum = matcher.canMatchNumericFormat(p.styleTable)
+		p.canMatchZero = matcher.query.Contains("0")
+		p.canMatchTrue = matcher.query.Contains("TRUE")
+		p.canMatchFalse = matcher.query.Contains("FALSE")
+		p.canMatchNull = matcher.query.Contains("[NULL]")
 	}
 	return p
+}
+
+// Search plans are shared by workers. Only the worker owns mutable row state.
+type externalSearchBuffer struct {
+	cells []CellData
+	hits  []SearchResult
+	last  string
+}
+
+func newExternalSearchBuffer(mode string, maxCol int) externalSearchBuffer {
+	var b externalSearchBuffer
+	if mode != "value" {
+		b.cells = make([]CellData, 0, min(32, maxCol))
+	}
+	return b
+}
+
+// Retain at most one short, already-owned value for adjacent repeated labels.
+func (b *externalSearchBuffer) text(raw []byte) string {
+	if len(raw) > 256 {
+		return string(raw)
+	}
+	if string(raw) != b.last {
+		b.last = string(raw)
+	}
+	return b.last
+}
+
+type searchRowRef struct {
+	digits [20]byte
+	n      int
+}
+
+func (r *searchRowRef) address(col, row int) string {
+	if r.n == 0 {
+		r.n = len(strconv.AppendInt(r.digits[:0], int64(row), 10))
+	}
+	return nativeColumnNames[col] + string(r.digits[:r.n])
 }
 
 // scanExternalRow scans one non-ODS external row record directly on borrowed
 // bytes without heap allocations for non-matching rows, while validating every
 // record length and trailing byte identically to decodeExternalRow.
-func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[]CellData, hitsOut *[]SearchResult) error {
-	*hitsOut = (*hitsOut)[:0]
-	if len(data) == 0 {
-		return io.ErrUnexpectedEOF
-	}
-	pos := 0
-	var count uint64
-	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
-		count = denseTextRowFlag | uint64(data[0]&0x7f)
-		pos = 3
-	} else if b := data[0]; b < 0x80 {
-		count = uint64(b)
-		pos = 1
-	} else {
-		v, n := binary.Uvarint(data)
-		if n <= 0 {
-			return errors.New("外部行缓存的整数编码损坏")
-		}
-		count = v
-		pos = n
+func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *externalSearchBuffer) error {
+	buf.hits = buf.hits[:0]
+	var ref searchRowRef
+	count, pos, err := externalRowHeader(data)
+	if err != nil {
+		return err
 	}
 	get := func() (uint64, error) {
 		if pos >= len(data) {
@@ -105,68 +117,19 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 	// Fast path for ELNROW03 dense text rows (CSV/TSV/TXT/SQLite).
 	if count&denseTextRowFlag != 0 {
 		cols := count &^ denseTextRowFlag
-		if cols == 0 || cols > formats.ExcelColumns {
-			return errors.New("外部行缓存列数损坏")
-		}
-		if p.mode != "value" || (p.canRowReject && !p.matcher.query.containsBytes(data[pos:])) {
-			// Dense text rows contain no formulas; still validate record framing.
-			for col := 1; col <= int(cols); col++ {
-				if pos >= len(data) {
-					return io.ErrUnexpectedEOF
-				}
-				var size uint64
-				if b := data[pos]; b < 0x80 {
-					size = uint64(b)
-					pos++
-				} else {
-					v, n := binary.Uvarint(data[pos:])
-					if n <= 0 {
-						return errors.New("外部行缓存的整数编码损坏")
-					}
-					size = v
-					pos += n
-				}
-				if size > maxExternalCell || size > uint64(len(data)-pos) {
-					return errors.New("外部行缓存单元格长度损坏")
-				}
-				pos += int(size)
-			}
-			if pos != len(data) {
-				return errors.New("外部行缓存存在多余字节")
-			}
-			return nil
-		}
-		rowSuffix := ""
+		search := p.mode == "value" && (!p.canRowReject || p.matcher.query.ContainsBytes(data[pos:]))
 		for col := 1; col <= int(cols); col++ {
-			if pos >= len(data) {
-				return io.ErrUnexpectedEOF
+			start, end, err := denseCellBounds(data, pos)
+			if err != nil {
+				return err
 			}
-			var size uint64
-			if b := data[pos]; b < 0x80 {
-				size = uint64(b)
-				pos++
-			} else {
-				v, n := binary.Uvarint(data[pos:])
-				if n <= 0 {
-					return errors.New("外部行缓存的整数编码损坏")
-				}
-				size = v
-				pos += n
-			}
-			if size > maxExternalCell || size > uint64(len(data)-pos) {
-				return errors.New("外部行缓存单元格长度损坏")
-			}
-			rawBytes := data[pos : pos+int(size)]
-			pos += int(size)
-			if size == 0 || !p.matcher.query.containsBytes(rawBytes) {
+			pos = end
+			rawBytes := data[start:end]
+			if !search || len(rawBytes) == 0 || !p.matcher.query.ContainsBytes(rawBytes) {
 				continue
 			}
-			if rowSuffix == "" {
-				rowSuffix = strconv.Itoa(rowNum)
-			}
-			val := string(rawBytes)
-			*hitsOut = append(*hitsOut, SearchResult{
-				Sheet: p.sheet, Row: rowNum, Col: col, Ref: nativeColumnNames[col] + rowSuffix, Value: val,
+			buf.hits = append(buf.hits, SearchResult{
+				Sheet: p.sheet, Row: rowNum, Col: col, Ref: ref.address(col, rowNum), Value: buf.text(rawBytes),
 			})
 		}
 		if pos != len(data) {
@@ -177,19 +140,19 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 
 	// Formula/reference search on ELNROW02 uses the full decoder.
 	if p.mode != "value" {
-		options := RowReadOptions{FormatValue: true, IncludeFormula: true, cellScratch: scratch}
+		options := RowReadOptions{FormatValue: true, IncludeFormula: true, cellScratch: &buf.cells}
 		row, err := p.w.decodeExternalRow(data, rowNum, 1, formats.ExcelColumns, nil, options)
 		if err != nil {
 			return err
 		}
 		for _, cell := range row.Cells {
 			if cell.HasFormula && cell.Formula != "" && p.matcher.matchFormula(strings.TrimPrefix(cell.Formula, "=")) {
-				*hitsOut = append(*hitsOut, SearchResult{
+				buf.hits = append(buf.hits, SearchResult{
 					Sheet: p.sheet, Row: rowNum, Col: cell.Col, Ref: cell.Ref, Value: cell.Display, Formula: cell.Formula,
 				})
 			}
 		}
-		clear((*scratch)[:min(len(row.Cells), cap(*scratch))])
+		clear(buf.cells[:min(len(row.Cells), cap(buf.cells))])
 		return nil
 	}
 
@@ -205,7 +168,6 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 		return errors.New("外部行缓存列数损坏")
 	}
 	prev := uint64(0)
-	rowSuffix := ""
 	for i := uint64(0); i < count; i++ {
 		col, err := get()
 		if err != nil {
@@ -268,7 +230,7 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 		var display string
 		switch kind {
 		case 'n':
-			if p.matcher.query.containsBytes(rawBytes) {
+			if p.matcher.query.ContainsBytes(rawBytes) {
 				matched = true
 				display = p.styleTable.FormatNumeric(string(rawBytes), int(style), p.w.Date1904)
 			} else if p.canMatchFormattedNum {
@@ -277,15 +239,15 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 					if p.canMatchZero && isDecimalZeroBytes(rawBytes) {
 						rawStr := string(rawBytes)
 						formatted := p.styleTable.FormatNumeric(rawStr, st, p.w.Date1904)
-						if formatted != rawStr && p.matcher.query.contains(formatted) {
+						if formatted != rawStr && p.matcher.query.Contains(formatted) {
 							matched = true
 							display = formatted
 						}
 					}
-				} else if p.styleTable.NumericFormatCanMatchASCII(st, p.matcher.query.needle) {
+				} else if p.styleTable.NumericFormatCanMatchASCII(st, p.matcher.query.Needle()) {
 					rawStr := string(rawBytes)
 					formatted := p.styleTable.FormatNumeric(rawStr, st, p.w.Date1904)
-					if formatted != rawStr && p.matcher.query.contains(formatted) {
+					if formatted != rawStr && p.matcher.query.Contains(formatted) {
 						matched = true
 						display = formatted
 					}
@@ -302,27 +264,24 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, scratch *[
 					matched = true
 					display = "FALSE"
 				}
-			} else if p.matcher.query.containsBytes(rawBytes) {
+			} else if p.matcher.query.ContainsBytes(rawBytes) {
 				matched = true
-				display = string(rawBytes)
+				display = buf.text(rawBytes)
 			}
 		case '0':
-			if p.canMatchNull || p.matcher.query.containsBytes(rawBytes) {
+			if p.canMatchNull || p.matcher.query.ContainsBytes(rawBytes) {
 				matched = true
 				display = "[NULL]"
 			}
 		default:
-			if p.matcher.query.containsBytes(rawBytes) {
+			if p.matcher.query.ContainsBytes(rawBytes) {
 				matched = true
-				display = string(rawBytes)
+				display = buf.text(rawBytes)
 			}
 		}
 		if matched {
-			if rowSuffix == "" {
-				rowSuffix = strconv.Itoa(rowNum)
-			}
-			*hitsOut = append(*hitsOut, SearchResult{
-				Sheet: p.sheet, Row: rowNum, Col: int(col), Ref: nativeColumnNames[int(col)] + rowSuffix, Value: display,
+			buf.hits = append(buf.hits, SearchResult{
+				Sheet: p.sheet, Row: rowNum, Col: int(col), Ref: ref.address(int(col), rowNum), Value: display,
 			})
 		}
 	}
@@ -373,65 +332,6 @@ func (s *denseRowShape) check(data []byte) (bool, error) {
 	return true, nil
 }
 
-// validateDenseRowFraming verifies that data is a well-formed ELNROW03 dense
-// text row record. Returns (true, nil) if valid dense row, (false, nil) if
-// ELNROW02 non-dense row, or (true, err) if malformed.
-func validateDenseRowFraming(data []byte) (bool, error) {
-	if len(data) == 0 {
-		return true, io.ErrUnexpectedEOF
-	}
-	pos := 0
-	var count uint64
-	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
-		count = denseTextRowFlag | uint64(data[0]&0x7f)
-		pos = 3
-	} else if b := data[0]; b < 0x80 {
-		count = uint64(b)
-		pos = 1
-	} else {
-		v, n := binary.Uvarint(data)
-		if n <= 0 {
-			return true, errors.New("外部行缓存的整数编码损坏")
-		}
-		count = v
-		pos = n
-	}
-	if count&denseTextRowFlag == 0 {
-		return false, nil
-	}
-	cols := count &^ denseTextRowFlag
-	if cols == 0 || cols > formats.ExcelColumns {
-		return true, errors.New("外部行缓存列数损坏")
-	}
-	for col := 1; col <= int(cols); col++ {
-		if pos >= len(data) {
-			return true, io.ErrUnexpectedEOF
-		}
-		var size uint64
-		if b := data[pos]; b < 0x80 {
-			size = uint64(b)
-			pos++
-		} else {
-			v, n := binary.Uvarint(data[pos:])
-			if n <= 0 {
-				return true, errors.New("外部行缓存的整数编码损坏")
-			}
-			size = v
-			pos += n
-		}
-		if size > maxExternalCell || size > uint64(len(data)-pos) {
-			return true, errors.New("外部行缓存单元格长度损坏")
-		}
-		pos += int(size)
-	}
-	if pos != len(data) {
-		return true, errors.New("外部行缓存存在多余字节")
-	}
-	return true, nil
-}
-
-// Native cache search scans sequentially with one buffered reader. No XML
-// decoding and no per-row file opens; search memory is bounded by one row.
 func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex, sheet, query, mode string, limit int, state SearchCheckpoint, save SearchCheckpointSave, progress func(int, int, []SearchResult), stream *searchStream) (SearchCheckpoint, error) {
 	matcher, err := newSearchMatcher(sheet, query, mode)
 	if err != nil {
@@ -466,11 +366,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					}
 					rs := indexedStream{f: wf, idx: idx, sequential: true, maxEnd: shardMaxEnd}
 					defer rs.release()
-					var scratch []CellData
-					if mode != "value" {
-						scratch = make([]CellData, 0, min(32, idx.MaxCol))
-					}
-					var rowHits []SearchResult
+					buf := newExternalSearchBuffer(mode, idx.MaxCol)
 					var prevEnd int64 = -1
 					var shape denseRowShape
 					var blockNoMatchEnd int64 = -1
@@ -503,16 +399,12 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 						}
 						if plan.canRowReject && rs.end != testedBlockEnd {
 							testedBlockEnd = rs.end
-							if !plan.matcher.query.containsBytes(rs.block[off.Start-rs.start:]) {
-								blockNoMatchEnd = rs.end
-							} else {
-								blockNoMatchEnd = -1
-							}
+							blockNoMatchEnd = off.Start + int64(plan.matcher.query.UnmatchedPrefix(rs.block[off.Start-rs.start:]))
 						}
 						prevEnd = off.End
-						if rs.end == blockNoMatchEnd {
+						if off.End <= blockNoMatchEnd {
 							bStart := rs.start
-							bEnd := rs.end
+							bEnd := blockNoMatchEnd
 							block := rs.block
 							nonDense := false
 							for {
@@ -552,12 +444,12 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 								continue
 							}
 						}
-						if err := plan.scanExternalRow(rowBytes, off.Number, &scratch, &rowHits); err != nil {
+						if err := plan.scanExternalRow(rowBytes, off.Number, &buf); err != nil {
 							res.err = fmt.Errorf("第 %d 行：%w", off.Number, err)
 							res.errPos = i
 							return res
 						}
-						if len(rowHits) > 0 && !addRow(i, rowHits) {
+						if len(buf.hits) > 0 && !addRow(i, buf.hits) {
 							return res
 						}
 					}
@@ -574,11 +466,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 		defer func() { _ = f.Close() }()
 		rs := indexedStream{f: f, idx: idx, sequential: true}
 		defer rs.release()
-		var scratch []CellData
-		if mode != "value" {
-			scratch = make([]CellData, 0, min(32, idx.MaxCol))
-		}
-		var rowHits []SearchResult
+		buf := newExternalSearchBuffer(mode, idx.MaxCol)
 		var prevEnd int64 = -1
 		var shape denseRowShape
 		var blockNoMatchEnd int64 = -1
@@ -604,17 +492,13 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 			}
 			if plan.canRowReject && rs.end != testedBlockEnd {
 				testedBlockEnd = rs.end
-				if !plan.matcher.query.containsBytes(rs.block[off.Start-rs.start:]) {
-					blockNoMatchEnd = rs.end
-				} else {
-					blockNoMatchEnd = -1
-				}
+				blockNoMatchEnd = off.Start + int64(plan.matcher.query.UnmatchedPrefix(rs.block[off.Start-rs.start:]))
 			}
 			prevEnd = off.End
-			if rs.end == blockNoMatchEnd {
+			if off.End <= blockNoMatchEnd {
 				if save == nil && stream == nil {
 					bStart := rs.start
-					bEnd := rs.end
+					bEnd := blockNoMatchEnd
 					block := rs.block
 					nonDense := false
 					for {
@@ -668,10 +552,10 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					continue
 				}
 			}
-			if err := plan.scanExternalRow(rowBytes, off.Number, &scratch, &rowHits); err != nil {
+			if err := plan.scanExternalRow(rowBytes, off.Number, &buf); err != nil {
 				return state, fmt.Errorf("第 %d 行：%w", off.Number, err)
 			}
-			for _, hit := range rowHits {
+			for _, hit := range buf.hits {
 				if err := budget.collect(&results, hit); err != nil {
 					return state, err
 				}
@@ -751,7 +635,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 		for _, cell := range row.Cells {
 			matched := false
 			if mode == "value" {
-				matched = matcher.query.matchesCell(cell)
+				matched = matchesCell(&matcher.query, cell)
 			}
 			if (mode == "formula" || mode == "reference") && cell.HasFormula && cell.Formula != "" {
 				matched = matcher.matchFormula(strings.TrimPrefix(cell.Formula, "="))

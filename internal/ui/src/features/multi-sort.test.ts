@@ -96,3 +96,18 @@ test('natural text sorting is explicit and remains selected when reopening', asy
     h.restore();
   }
 });
+
+test('adding sort levels skips used columns and stops at the available column count', () => {
+  const h = setupMultiSort();
+  try {
+    h.state.usedMaxCol = 3;
+    h.state.sortKeysBySheet.set('Data', [{ column: 2, descending: true }]);
+    h.instance.show();
+    h.instance.add();
+    h.instance.add();
+    assert.deepEqual(h.instance.values().keys.map((k) => k.column), [2, 1, 3]);
+    assert.equal((document.getElementById('sortAddLevel') as HTMLButtonElement).disabled, true);
+  } finally {
+    h.restore();
+  }
+});

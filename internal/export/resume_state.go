@@ -52,7 +52,14 @@ func InitialResumeState(opts Options) ResumeState {
 	case "zipcsv":
 		phase = "zipcsv-sheet"
 	}
-	return ResumeState{Version: 1, Phase: phase}
+	// Only invalidate output parts whose older writer could have lost a
+	// missing formula result or accepted oversized XLSX cell text. Input
+	// snapshots can still start fresh, and JSONL already carries the flag.
+	version := 1
+	if opts.Format == "xlsx" || (opts.Format != "jsonl" && opts.Mode != "formula") {
+		version = 2
+	}
+	return ResumeState{Version: version, Phase: phase}
 }
 
 func ValidateResumeState(s ResumeState, opts Options, selections []Selection) error {
@@ -65,7 +72,7 @@ func ValidateResumeState(s ResumeState, opts Options, selections []Selection) er
 
 // Metadata-only validation does not open a source or allocate row vectors.
 func ValidateResumeShape(s ResumeState, opts Options, selections []ResumeSheet) error {
-	if ValidateOptions(opts) != nil || len(selections) == 0 || s.Version != 1 || s.Sheet < 0 || s.Row < 0 || s.Notices < 0 {
+	if ValidateOptions(opts) != nil || len(selections) == 0 || s.Version != InitialResumeState(opts).Version || s.Sheet < 0 || s.Row < 0 || s.Notices < 0 {
 		return ErrResumeState
 	}
 	parts := func(rows int64) uint64 {

@@ -399,6 +399,30 @@ func TestSQLCaptureBinaryELCAP001RoundtripAndVisitRaw(t *testing.T) {
 		t.Fatalf("visitRaw emitted %d rows, want %d", rawIdx, totalRows)
 	}
 
+	// Cancellation mid-batch must stop both projections at the same row,
+	// without waiting for the next disk read or emitting the rest of the slab.
+	for _, raw := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		seen := 0
+		next := func() error {
+			seen++
+			if seen == captureSlabRows+1 {
+				cancel()
+			}
+			return nil
+		}
+		var err error
+		if raw {
+			err = c.visitRaw(ctx, c.firstPage(), c.count, func([]string, string, []int) error { return next() })
+		} else {
+			err = c.visit(ctx, c.firstPage(), c.count, func(sqlResultRow) error { return next() })
+		}
+		cancel()
+		if !errors.Is(err, context.Canceled) || seen != captureSlabRows+1 {
+			t.Fatalf("raw=%v: cancellation after %d rows, err=%v", raw, seen, err)
+		}
+	}
+
 	// Verify frozen -> XLSX via visitRaw (using a capture without uncached formulas).
 	clean := &sqlCapture{budget: a.sqlCaptureStageBudget()}
 	if err := clean.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
@@ -823,6 +847,40 @@ func TestCaptureDecoderTruncatedVarint(t *testing.T) {
 	}
 }
 
+func TestCaptureRequiresIndexedBoundaries(t *testing.T) {
+	isolateTestStorage(t)
+	c := &sqlCapture{}
+	if err := c.freeze(t.Context(), func(begin func([]string) error, emit func(sqlResultRow) error) error {
+		if err := begin([]string{"v"}); err != nil {
+			return err
+		}
+		for i := range 3 {
+			if err := emit(sqlResultRow{Number: i + 1, Kinds: "t", Values: []*string{new("ok")}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer c.dispose()
+	first := c.firstPage()
+	middle := capturePage{row: 1, offset: first.offset + int64(len(appendCaptureRow(nil, sqlResultRow{
+		Number: 1, Kinds: "t", Values: []*string{new("ok")},
+	})))}
+	for _, tc := range []struct {
+		start capturePage
+		end   int
+	}{{middle, c.count}, {first, 2}, {first, c.count + 1}} {
+		emitted := 0
+		err := c.visit(t.Context(), tc.start, tc.end, func(sqlResultRow) error { emitted++; return nil })
+		rawErr := c.visitRaw(t.Context(), tc.start, tc.end, func([]string, string, []int) error { emitted++; return nil })
+		if err == nil || rawErr == nil || emitted != 0 {
+			t.Errorf("unindexed span %+v: %d rows, errors %v/%v", tc, emitted, err, rawErr)
+		}
+	}
+}
+
 func TestCaptureDecoderEnforcesWriterRowBudget(t *testing.T) {
 	for _, sizes := range [][]int{{sqlResultBytes}, {sqlResultBytes / 2, sqlResultBytes / 2}} {
 		payload := make([]byte, 0, sqlResultBytes+64)
@@ -1213,6 +1271,16 @@ func BenchmarkSQLCaptureFreezeVisitAndRaw(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer c.dispose()
+
+	b.Run("LastPage100", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := c.page(b.Context(), len(c.pages)-1)
+			if err != nil || len(page.Rows) != 100 || page.Rows[99].Number != rows || page.More {
+				b.Fatal("invalid final page", err)
+			}
+		}
+	})
 
 	b.Run("Visit5k", func(b *testing.B) {
 		b.ReportAllocs()

@@ -87,6 +87,7 @@ const OPERATORS = new Map<string, string>([
   ['blank', localize('ui.common.ifEmptyThenLeaveEmpty')],
   ['notBlank', localize('ui.common.notEmpty')],
   ['in', localize('ui.cellExplanation.belong')],
+  ['inExact', localize('ui.autofilter.exactSet')],
 ]);
 
 const SORT_MODE_LABELS: Readonly<Record<string, string>> = {
@@ -507,7 +508,7 @@ export class CellExplanation {
         for (const rule of filterRules) {
           const column = `${localize('ui.cellExplanation.column', { colName: this.colName(rule.column) })} `;
           const op = OPERATORS.get(rule.operator) ?? rule.operator;
-          if (rule.operator === 'in') {
+          if (rule.operator === 'in' || rule.operator === 'inExact') {
             const values = rule.values ?? [];
             const details = makeEl('details');
             const summary = makeEl('summary', '', localize('ui.cellExplanation.items', { column, op, count: values.length }));

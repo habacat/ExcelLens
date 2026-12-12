@@ -177,6 +177,11 @@ export class SearchPanel {
     this.updateNavButtons();
     requireEl('searchResults').replaceChildren();
     requireInput('searchInput').value = '';
+    requireTextArea('searchAdvancedInput').value = '';
+    requireEl('searchAdvancedFeedback').textContent = '';
+    requireEl('searchAdvancedHelp').hidden = true;
+    requireButton('searchSyntaxHelp').setAttribute('aria-expanded', 'false');
+    requireButton('searchHistoryBtn').setAttribute('aria-expanded', 'false');
     requireInput('searchResultFilter').value = '';
     requireSelect('searchResultSheet').value = '';
     requireEl('searchHistoryPanel').hidden = true;
@@ -366,24 +371,22 @@ export class SearchPanel {
       const simpleInput = requireInput('searchInput');
       if (!advInput.value && simpleInput.value) advInput.value = simpleInput.value;
       void this.populateFields();
-      this.validateAdvanced();
     }
+    this.validateAdvanced();
   }
 
   validateAdvanced(): void {
-    if (requireSelect('searchMode').value !== 'advanced') return;
     if (this.syntaxTimer !== undefined) {
       clearTimeout(this.syntaxTimer);
       this.syntaxTimer = undefined;
     }
     const token = ++this.syntaxSeq;
-    const source = requireTextArea('searchAdvancedInput').value.trim();
+    const editor = requireTextArea('searchAdvancedInput');
+    const source = editor.value.trim();
     const feedback = requireEl('searchAdvancedFeedback');
-    feedback.classList.remove('is-invalid');
-    if (!source) {
-      feedback.textContent = localize('ui.searchPanel.enterExpressionOrSelectExample');
-      return;
-    }
+    feedback.textContent = '';
+    editor.removeAttribute('aria-invalid');
+    if (!source || requireSelect('searchMode').value !== 'advanced') return;
     this.syntaxTimer = setTimeout(() => {
       void (async () => {
         try {
@@ -392,13 +395,9 @@ export class SearchPanel {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: source }),
           });
-          if (token === this.syntaxSeq) {
-            feedback.classList.remove('is-invalid');
-            feedback.textContent = localize('ui.searchPanel.syntaxCorrectCombinedJudgmentWill');
-          }
         } catch (e: unknown) {
           if (token === this.syntaxSeq) {
-            feedback.classList.add('is-invalid');
+            editor.setAttribute('aria-invalid', 'true');
             feedback.textContent = errorMessage(e);
           }
         }
@@ -637,7 +636,9 @@ export class SearchPanel {
     ref.textContent = match.ref;
     const snippet = document.createElement('span');
     snippet.className = 'result-snippet';
-    const snippetText = (mode === 'value' ? match.value : match.formula) ?? '';
+    const snippetText = mode === 'advanced'
+      ? match.value || match.formula || ''
+      : (mode === 'value' ? match.value : match.formula) ?? '';
     snippet.textContent = snippetText;
     snippet.title = snippetText;
     button.append(sheet, ref, snippet);
@@ -945,6 +946,7 @@ export class SearchPanel {
     requireButton('searchSyntaxHelp').addEventListener('click', () => {
       const help = requireEl('searchAdvancedHelp');
       help.hidden = !help.hidden;
+      requireButton('searchSyntaxHelp').setAttribute('aria-expanded', String(!help.hidden));
     });
     const chips = requireEl('searchAdvancedSnippets');
     for (const [label, syntax] of SNIPPETS) {

@@ -446,14 +446,15 @@ func (ws *filterWorkerState) evalFastXLSXRow(pos int, header, needSortKeys bool,
 	}
 
 	// Evaluate all filter rules (O(1) SST bitset, O(1) chunkDict cache, zero-alloc bytes, or cell).
-	for _, rule := range s.prepared {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
 		slot := rule.slot
 		if view := s.views[slot]; view != nil {
 			if !ws.hasCell[slot] {
 				ws.cells[slot], ws.exists[slot] = cacheCell(view, pos)
 				ws.hasCell[slot] = true
 			}
-			if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+			if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 				return false, true, nil
 			}
 			continue
@@ -481,12 +482,12 @@ func (ws *filterWorkerState) evalFastXLSXRow(pos int, header, needSortKeys bool,
 			continue
 		}
 		if ws.exists[slot] && !ws.hasCell[slot] {
-			if !matchCompiledFilterBytes(ws.rawSlices[slot], ws.rawIsText[slot], true, rule) {
+			if !rule.matchesBytes(ws.rawSlices[slot], ws.rawIsText[slot], true) {
 				return false, true, nil
 			}
 			continue
 		}
-		if !matchCompiledFilter(ws.cells[slot], ws.exists[slot], rule) {
+		if !rule.matches(ws.cells[slot], ws.exists[slot]) {
 			return false, true, nil
 		}
 	}

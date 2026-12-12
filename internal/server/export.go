@@ -31,6 +31,7 @@ type ExportJob struct {
 	Error       string
 	FileName    string
 	FilePath    string
+	fileInfo    os.FileInfo
 	Format      string
 	TaskID      string
 	Progress    float64
@@ -339,43 +340,6 @@ func (job *ExportJob) fail(err error) {
 	}
 }
 
-func publishExportFile(job *ExportJob, name string, write func(*os.File) error) error {
-	if err := os.MkdirAll(ExportDir(), 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(ExportDir(), ".export-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	err = write(tmp)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = job.ctx.Err()
-	}
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(ExportDir(), name)
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	job.mu.Lock()
-	job.FileName, job.FilePath, job.Size = name, path, info.Size()
-	job.mu.Unlock()
-	return nil
-}
-
 func safeExportBase(name string) string {
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	name = strings.Map(func(r rune) rune {
@@ -469,15 +433,21 @@ func (a *App) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	job.mu.RLock()
 	valid := job.Status == "done" && tokensEqual(ticket, job.Ticket) && job.FilePath != ""
-	path, name := job.FilePath, job.FileName
+	info, path, name := job.fileInfo, job.FilePath, job.FileName
 	job.mu.RUnlock()
 	if !valid {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
+	file, err := openPublishedExport(path, info)
+	if err != nil {
+		writeMessage(w, http.StatusConflict, "service.export.fileChanged")
+		return
+	}
+	defer func() { _ = file.Close() }()
 	w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-export`+safeASCIIExt(name)+`"; filename*=UTF-8''`+url.PathEscape(name))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(w, r, path)
+	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
 func (a *App) handleExportFolder(w http.ResponseWriter, r *http.Request) {

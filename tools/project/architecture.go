@@ -42,13 +42,14 @@ var allowedInternalImports = map[string][]string{
 	"reconcile":     {"analysis", "workbook", "formats"},
 	"recovery":      {},
 	"rowindex":      {"formats", "sourceview", "excelformula"},
-	"searchdsl":     {},
+	"searchdsl":     {"searchtext"},
 	"separated":     {},
-	"searchresults": {"formats", "separated"},
+	"searchresults": {"formats", "separated", "searchtext"},
+	"searchtext":    {},
 	"searchservice": {"searchresults", "workbook", "checkpoint", "formats"},
 	"savedconfig":   {},
 	"transferjobs":  {"savedconfig", "localstore", "i18n"},
-	"server":        {"searchresults", "searchservice", "savedconfig", "transferjobs", "localstore", "browserlease", "analysis", "archives", "calculator", "export", "printing", "clustering", "composition", "formats", "i18n", "onlinedb", "searchdsl", "sheetsql", "ui", "workbook", "buildinfo", "valueconv", "recovery", "checkpoint", "reconcile", "recipe", "sourceview", "editdoc", "editfile", "taskmanager"},
+	"server":        {"searchresults", "searchservice", "searchtext", "savedconfig", "transferjobs", "localstore", "browserlease", "analysis", "archives", "calculator", "export", "printing", "clustering", "composition", "formats", "i18n", "onlinedb", "searchdsl", "sheetsql", "ui", "workbook", "buildinfo", "valueconv", "recovery", "checkpoint", "reconcile", "recipe", "sourceview", "editdoc", "editfile", "taskmanager"},
 	"shellmenu":     {"formats", "i18n"},
 	"sourceview":    {"formats"},
 	"styles":        {"formats", "excelformula"},
@@ -57,7 +58,7 @@ var allowedInternalImports = map[string][]string{
 	"ui":            {"formats", "buildinfo", "i18n"},
 	"valueconv":     {},
 	"zipread":       {},
-	"workbook":      {"zipread", "conditional", "excelformula", "rowindex", "styles", "searchresults", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
+	"workbook":      {"zipread", "conditional", "excelformula", "rowindex", "styles", "searchresults", "searchtext", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
 }
 
 var allowedCommandImports = map[string][]string{
@@ -97,7 +98,7 @@ func checkPackageImports(name string, data []byte) error {
 			if !internal || !slices.Contains(allowed, target) {
 				return fmt.Errorf("%s crosses package boundary %s/%s -> %s", name, root, owner, projectPath)
 			}
-		} else if root == "internal" && (owner == "opc" || owner == "taskmanager" || owner == "savedconfig") {
+		} else if root == "internal" && (owner == "opc" || owner == "taskmanager" || owner == "savedconfig" || owner == "searchtext") {
 			pkg, err := build.Default.Import(value, "", build.FindOnly|build.IgnoreVendor)
 			if err != nil || !pkg.Goroot {
 				return fmt.Errorf("%s imports %s outside the Go standard library", name, value)

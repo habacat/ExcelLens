@@ -1,7 +1,7 @@
 package workbook
 
 import (
-	"encoding/binary"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -81,71 +81,16 @@ func (s *indexedStream) readRaw(row int) ([]byte, RowOffset, error) {
 	return s.block[off.Start-s.start : off.End-s.start], off, nil
 }
 
-// extractDenseSingleCol validates an ELNROW03 dense text row record and returns
-// the borrowed byte slice for targetCol (1-based) without heap allocations.
-// If the record is not ELNROW03 dense text, dense is false.
-func extractDenseSingleCol(data []byte, targetCol int) (raw []byte, exists, dense bool, err error) {
-	if len(data) == 0 {
-		return nil, false, false, io.ErrUnexpectedEOF
-	}
-	var count uint64
-	p := 0
-	if len(data) >= 3 && data[0] > 0x80 && data[1] == 0x80 && data[2] == 0x04 {
-		count = denseTextRowFlag | uint64(data[0]&0x7f)
-		p = 3
-	} else if b := data[0]; b < 0x80 {
-		count = uint64(b)
-		p = 1
-	} else {
-		v, n := binary.Uvarint(data)
-		if n <= 0 {
-			return nil, false, false, errors.New("外部行缓存的整数编码损坏")
-		}
-		count = v
-		p = n
-	}
-	if count&denseTextRowFlag == 0 {
-		return nil, false, false, nil
-	}
-	cols := count &^ denseTextRowFlag
-	if cols == 0 || cols > formats.ExcelColumns {
-		return nil, false, true, errors.New("外部行缓存列数损坏")
-	}
-	for col := 1; col <= int(cols); col++ {
-		if p >= len(data) {
-			return nil, false, true, io.ErrUnexpectedEOF
-		}
-		var size uint64
-		if b := data[p]; b < 0x80 {
-			size = uint64(b)
-			p++
-		} else {
-			v, n := binary.Uvarint(data[p:])
-			if n <= 0 {
-				return nil, false, true, errors.New("外部行缓存的整数编码损坏")
-			}
-			size = v
-			p += n
-		}
-		if size > maxExternalCell || size > uint64(len(data)-p) {
-			return nil, false, true, errors.New("外部行缓存单元格长度损坏")
-		}
-		if col == targetCol && size > 0 {
-			raw = data[p : p+int(size)]
-			exists = true
-		}
-		p += int(size)
-	}
-	if p != len(data) {
-		return nil, false, true, errors.New("外部行缓存存在多余字节")
-	}
-	return raw, exists, true, nil
-}
-
 // DistinctColumnValues reads one source column per indexed row without loading
 // the workbook into RAM. A bounded result is intentional for high-cardinality
 // columns; callers MUST display Truncated instead of implying completeness.
 func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limit int, cancel <-chan struct{}) ([]DistinctValue, bool, error) {
+	return w.SearchColumnValues(idx, column, headerRow, limit, cancel, nil)
+}
+
+// SearchColumnValues applies match before the distinct-value and byte limits.
+// A successful full pass caches the whole column, never just the matching rows.
+func (w *Workbook) SearchColumnValues(idx *SheetIndex, column, headerRow, limit int, cancel <-chan struct{}, match func(string) bool) ([]DistinctValue, bool, error) {
 	if column < 1 || column > formats.ExcelColumns || headerRow < 0 || headerRow > MaxRowsForIndex(idx) || limit < 1 || limit > 10000 {
 		return nil, false, errors.New("invalid distinct values request")
 	}
@@ -166,6 +111,23 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 	items := make([]DistinctValue, 0, 64)
 	indices := make(map[string]int, 64)
 	var distinctBytes int64
+	add := func(value string) bool {
+		if pos, found := indices[value]; found {
+			items[pos].Count++
+			return true
+		}
+		if match != nil && !match(value) {
+			return true
+		}
+		cost := int64(len(value)) + 64
+		if len(items) == limit || distinctBytes+cost > 32<<20 {
+			return false
+		}
+		distinctBytes += cost
+		indices[value] = len(items)
+		items = append(items, DistinctValue{Value: value, Count: 1})
+		return true
+	}
 	isODS := idx.ODSRuns() != nil || (w.source != nil && w.source.ods != nil)
 	isExternal := isExternalRows(idx.XMLPath) && !isODS
 	stream := indexedStream{f: f, idx: idx, sequential: !isODS}
@@ -180,122 +142,52 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 		if i&31 == 0 {
 			select {
 			case <-cancel:
-				return nil, false, errors.New("distinct cancelled")
+				return nil, false, context.Canceled
 			default:
 			}
 		}
-		if entry.Number <= headerRow {
-			if builder != nil {
-				if isExternal {
-					rawRow, _, err := stream.readRaw(i)
-					if err != nil {
-						return nil, false, err
-					}
-					rawBytes, exists, dense, err := extractDenseSingleCol(rawRow, column)
-					if err != nil {
-						return nil, false, err
-					}
-					if dense {
-						if exists {
-							builder = writeColumnCacheBytes(builder, i, rawBytes, 2)
-						}
-						continue
-					}
-					row, err := w.decodeExternalRow(rawRow, entry.Number, column, column, nil, readOpts)
-					if err != nil {
-						return nil, false, err
-					}
-					for _, cell := range row.Cells {
-						if cell.Col == column {
-							builder = writeColumnCache(builder, i, cell, true)
-							break
-						}
-					}
-					clear(scratch[:min(len(row.Cells), cap(scratch))])
-					continue
-				}
-				row, err := stream.readWithOptions(w, i, column, column, nil, readOpts)
-				if err != nil {
-					return nil, false, err
-				}
-				for _, cell := range row.Cells {
-					if cell.Col == column {
-						builder = writeColumnCache(builder, i, cell, true)
-						break
-					}
-				}
-				clear(scratch[:min(len(row.Cells), cap(scratch))])
-			}
+		header := entry.Number <= headerRow
+		if header && builder == nil {
 			continue
 		}
 		if cached {
-			value := views[0].valueAt(i)
-			if pos, found := indices[value]; found {
-				items[pos].Count++
-				continue
-			}
-			if len(items) == limit || distinctBytes+int64(len(value))+64 > 32<<20 {
+			if !add(views[0].valueAt(i)) {
 				return items, true, nil
 			}
-			distinctBytes += int64(len(value)) + 64
-			indices[value] = len(items)
-			items = append(items, DistinctValue{Value: value, Count: 1})
 			continue
 		}
+		var row RowData
+		var err error
 		if isExternal {
-			rawRow, _, err := stream.readRaw(i)
-			if err != nil {
-				return nil, false, err
+			rawRow, _, readErr := stream.readRaw(i)
+			if readErr != nil {
+				return nil, false, readErr
 			}
-			rawBytes, exists, dense, err := extractDenseSingleCol(rawRow, column)
-			if err != nil {
-				return nil, false, err
+			rawBytes, exists, dense, frameErr := extractDenseSingleCol(rawRow, column)
+			if frameErr != nil {
+				return nil, false, frameErr
 			}
 			if dense {
 				if builder != nil && exists {
 					builder = writeColumnCacheBytes(builder, i, rawBytes, 2)
 				}
+				if header {
+					continue
+				}
+				// Don't copy repeated values out of the read-ahead block.
 				if pos, found := indices[string(rawBytes)]; found {
 					items[pos].Count++
 					continue
 				}
-				if len(items) == limit || distinctBytes+int64(len(rawBytes))+64 > 32<<20 {
+				if !add(string(rawBytes)) {
 					return items, true, nil
 				}
-				value := string(rawBytes)
-				distinctBytes += int64(len(value)) + 64
-				indices[value] = len(items)
-				items = append(items, DistinctValue{Value: value, Count: 1})
 				continue
 			}
-			row, err := w.decodeExternalRow(rawRow, entry.Number, column, column, nil, readOpts)
-			if err != nil {
-				return nil, false, err
-			}
-			value := ""
-			for _, cell := range row.Cells {
-				if cell.Col == column {
-					value = filterValue(cell)
-					if builder != nil {
-						builder = writeColumnCache(builder, i, cell, true)
-					}
-					break
-				}
-			}
-			clear(scratch[:min(len(row.Cells), cap(scratch))])
-			if pos, found := indices[value]; found {
-				items[pos].Count++
-				continue
-			}
-			if len(items) == limit || distinctBytes+int64(len(value))+64 > 32<<20 {
-				return items, true, nil
-			}
-			distinctBytes += int64(len(value)) + 64
-			indices[value] = len(items)
-			items = append(items, DistinctValue{Value: value, Count: 1})
-			continue
+			row, err = w.decodeExternalRow(rawRow, entry.Number, column, column, nil, readOpts)
+		} else {
+			row, err = stream.readWithOptions(w, i, column, column, nil, readOpts)
 		}
-		row, err := stream.readWithOptions(w, i, column, column, nil, readOpts)
 		if err != nil {
 			return nil, false, err
 		}
@@ -310,16 +202,9 @@ func (w *Workbook) DistinctColumnValues(idx *SheetIndex, column, headerRow, limi
 			}
 		}
 		clear(scratch[:min(len(row.Cells), cap(scratch))])
-		if pos, found := indices[value]; found {
-			items[pos].Count++
-			continue
-		}
-		if len(items) == limit || distinctBytes+int64(len(value))+64 > 32<<20 {
+		if !header && !add(value) {
 			return items, true, nil
 		}
-		distinctBytes += int64(len(value)) + 64
-		indices[value] = len(items)
-		items = append(items, DistinctValue{Value: value, Count: 1})
 	}
 	if builder != nil {
 		w.cacheColumn(idx, column, builder)

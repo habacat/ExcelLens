@@ -17,7 +17,8 @@ func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([
 	if len(s.prepared) == 0 || !s.rulesCached || remaining < 64 {
 		return nil, nil
 	}
-	for _, rule := range s.prepared {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
 		view := s.views[rule.slot]
 		if view == nil || view.codes == nil || len(view.dictionary) > remaining/8 {
 			return nil, nil
@@ -27,20 +28,21 @@ func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([
 			if rule.hasNumeric {
 				return nil, nil
 			}
-		case "in", "blank", "notBlank", "contains", "notContains", "startsWith", "endsWith":
+		case "in", "inExact", "blank", "notBlank", "contains", "notContains", "startsWith", "endsWith":
 		default:
 			return nil, nil
 		}
 	}
 	filters := make([]dictionaryFilter, 0, len(s.prepared))
-	for _, rule := range s.prepared {
+	for ri := range s.prepared {
+		rule := &s.prepared[ri]
 		view := s.views[rule.slot]
 		f := dictionaryFilter{codes: view.codes, allowed: make([]byte, len(view.dictionary))}
 		for code, value := range view.dictionary {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if matchCompiledFilter(CellData{Display: value, Type: "s"}, true, rule) {
+			if rule.matches(CellData{Display: value, Type: "s"}, true) {
 				f.allowed[code] = 1
 			}
 		}

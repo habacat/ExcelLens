@@ -16,6 +16,8 @@ const (
 	// retain those strings after the reader advances. Only a value crossing a block
 	// boundary needs a separate contiguous copy.
 	captureBlockBytes = 64 << 10
+	// Limit speculative reservation to one block of string headers (amd64).
+	capturePreallocCells = captureBlockBytes / 16
 )
 
 var (
@@ -87,22 +89,12 @@ type captureBatchReader struct {
 }
 
 func newCaptureBatchReader(src io.Reader, remaining int64, expectedCols int) *captureBatchReader {
+	remaining = max(0, remaining)
 	return &captureBatchReader{
-		src: src, scratch: make([]byte, captureBlockBytes), remaining: max(int64(0), remaining),
+		src: src, scratch: make([]byte, min(remaining, captureBlockBytes)), remaining: remaining,
 		expectedCols: expectedCols, pageIdx: -1,
 		meta: make([]decodedCaptureRow, 0, captureSlabRows),
 	}
-}
-
-func (r *captureBatchReader) setPageChecksums(pages []capturePage, pageIdx int, startOffset, totalBytes int64) {
-	if pageIdx < 0 || pageIdx >= len(pages) {
-		return
-	}
-	r.pages = pages
-	r.pageIdx = pageIdx
-	r.streamOff = startOffset
-	r.totalBytes = totalBytes
-	r.pageCRC = 0
 }
 
 func (r *captureBatchReader) fillBlock() error {
@@ -212,6 +204,11 @@ func (r *captureBatchReader) readBatch(count int) error {
 	clear(r.values)
 	r.meta = r.meta[:0]
 	r.values = r.values[:0]
+	// Pre-size ordinary batches, but do not reserve 64 full-width rows for
+	// a wide result that may hit the byte target after a single row.
+	if r.values == nil && r.expectedCols > 0 && r.expectedCols <= formats.ExcelColumns {
+		r.values = make([]string, 0, min(count*r.expectedCols, capturePreallocCells))
+	}
 	r.nulls = r.nulls[:0]
 	r.uncached = r.uncached[:0]
 	r.payload = 0
@@ -276,6 +273,19 @@ func (r *captureBatchReader) readBatch(count int) error {
 			return errors.New("corrupt frozen SQL capture column count")
 		}
 		for colIdx := range int(ncols) {
+			// Short non-NULL values carry their length plus one in a single
+			// byte. A complete tag + payload can be consumed in one step.
+			if len(r.block) > 0 && kinds[colIdx] != '0' {
+				width := int(r.block[0])
+				if width > 0 && width < 128 && width <= len(r.block) && width-1 <= rowBudget {
+					r.values = append(r.values, r.block[1:width])
+					r.block = r.block[width:]
+					r.remaining -= int64(width)
+					rowBudget -= width - 1
+					r.payload += width - 1
+					continue
+				}
+			}
 			tag, err := r.readUvarint()
 			if err != nil {
 				return err

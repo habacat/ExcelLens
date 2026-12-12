@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"excellens/internal/excelformula"
+	"excellens/internal/searchtext"
 )
 
 var (
@@ -256,7 +257,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 
 type searchMatcher struct {
 	mode              string
-	query             searchTextQuery
+	query             searchtext.Query
 	refSheet          string
 	refSheetKey       string
 	sameSheet         bool
@@ -272,7 +273,7 @@ func newSearchMatcher(sheetName, query, mode string) (searchMatcher, error) {
 	if mode == "reference" {
 		lowerQuery = strings.ToLower(query)
 	}
-	m := searchMatcher{mode: mode, query: newSearchTextQuery(lowerQuery), refSheet: sheetName, currentSheet: sheetName}
+	m := searchMatcher{mode: mode, query: searchtext.CompileLower(lowerQuery), refSheet: sheetName, currentSheet: sheetName}
 	// A translated address can change even a one-letter or a whole-column
 	// substring. Only a function token ending in '(' is invariant under fill.
 	function, call := strings.CutSuffix(lowerQuery, "(")
@@ -361,7 +362,7 @@ func parseFormulaSheetBeforeBang(formula string, bangPos int) (sheet string, ok 
 
 func (m searchMatcher) matchFormula(formula string) bool {
 	if m.mode != "reference" {
-		return m.query.contains(formula)
+		return m.query.Contains(formula)
 	}
 	formula = stripFormulaStringLiterals(formula)
 	locs := m.cellPattern.FindAllStringIndex(formula, -1)

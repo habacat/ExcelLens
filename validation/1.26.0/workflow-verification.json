@@ -1,0 +1,135 @@
+{
+  "version": "1.26.0",
+  "baseline": {
+    "tag": "v1.25.7",
+    "commit": "fd88bbe74a4281904959e79737d43143bc31fcd1"
+  },
+  "scope": "Synthetic sources, isolated service and headless Chrome. Filter, layout and recovery checks rerun on the 1.26.0 public checkout. Search type examples checked before the version bump. No manual desktop, Office/WPS or live external database tests.",
+  "checks": {
+    "columnFilter": {
+      "result": "PASS",
+      "sourceSHA256": "bd705194b20e91b4bbb3185a0ce344ebcfdb4e38909bd715c7b585e849cf7f2d",
+      "visible": [
+        "A1",
+        "A2503",
+        "A2505"
+      ],
+      "sourceUnchanged": true,
+      "narrow": "390x580"
+    },
+    "layout": {
+      "result": "PASS",
+      "cases": 72,
+      "languages": [
+        "en",
+        "ja",
+        "ko",
+        "ru",
+        "zh-Hans",
+        "zh-Hant"
+      ],
+      "sizes": [
+        "1000x670",
+        "370x540 dark",
+        "320x510"
+      ],
+      "dialogs": [
+        "advanced search",
+        "filter",
+        "sort",
+        "export"
+      ],
+      "sourceUnchanged": true,
+      "assetSHA256": {
+        "app.js": "10bde6257dfa2a80a8bca56a5f09b181a363a4c31c5177d547df4cbc0256dc2f",
+        "dialogs.css": "e13df4fdcd7f561c61d8bd47c22fc82ed750d108892277a531330695838d64cb",
+        "style.css": "aa4eca5b1b274c8be4148c07decbf26abcc19a0dc8e0c84d725e7a6b746ac7c5"
+      },
+      "missingFormulaResult": "E4 stopped value export and retained formula text and cacheMissing in JSONL"
+    },
+    "search": {
+      "result": "PASS",
+      "tests": [
+        "Ctrl+Enter with column letters and headers",
+        "exact text equality excludes a longer label",
+        "typed Excel numbers and text remain distinct"
+      ]
+    },
+    "recovery": {
+      "result": "PASS",
+      "inputDataRows": 12000,
+      "sourceSHA256": "2bfbd530dfd85eeb3ba745b3b49da48d4c7c356e73928add031fbbd2f9149cd6",
+      "sourceUnchanged": true,
+      "checks": [
+        "empty home has no task or edit action and does not open a source or start a job",
+        "default search leaves no persistent task; explicit opt-in bypasses same-query browser cache and keeps original uploaded name",
+        "explicit advanced filtering and exact numeric multi-sort persist their original predicates and header; 10286 matching source records",
+        "all six original export formats opt in through the existing export center and download real files with source leading-zero IDs and exact amount text",
+        "actual server restart retains nine tasks, opens no source automatically, and compact list fits desktop / 420px / dark theme with one scroll container",
+        "explicit Open original file validates then installs the original uploaded copy without starting any query/export",
+        "after real restart all six tasks download again; complete text bytes or every decompressed container part independently match the original download",
+        "resumed search uses the existing search panel; restored filtering/sorting commits the same exact source order and restores visible sort settings",
+        "a deliberately delayed accepted resume after closing the task window cancels only that returned job and cannot reopen results",
+        "same bytes at another path require Open original; changed original is rejected while current grid survives; removing one task leaves both source files and other tasks intact",
+        "resume from home reveals the workspace; recovered multi-value predicates remain exact and use progress/cancel controls; a newly opened advanced query restores its normal editor",
+        "discarding the last usable checkpoint hides the home action immediately"
+      ],
+      "downloads": [
+        {
+          "format": "csv",
+          "beforeSHA256": "d95e7836b08d1c83901c5608ce29178e9791378ef5d1f1768f84b006bdb324aa",
+          "afterSHA256": "d95e7836b08d1c83901c5608ce29178e9791378ef5d1f1768f84b006bdb324aa",
+          "verified": "all bytes equal",
+          "bytes": 432025
+        },
+        {
+          "format": "tsv",
+          "beforeSHA256": "a9639f843495458568c52826a1a5d95decebfc8ee58142a90336903b5a2ad9a9",
+          "afterSHA256": "a9639f843495458568c52826a1a5d95decebfc8ee58142a90336903b5a2ad9a9",
+          "verified": "all bytes equal",
+          "bytes": 432022
+        },
+        {
+          "format": "jsonl",
+          "beforeSHA256": "073871ee9dc12387b788b4dc44502d439bd60a6dd9385874eecc5cff5e243806",
+          "afterSHA256": "073871ee9dc12387b788b4dc44502d439bd60a6dd9385874eecc5cff5e243806",
+          "verified": "all bytes equal",
+          "bytes": 3508739
+        },
+        {
+          "format": "html",
+          "beforeSHA256": "7109e6625ecc6f24b13bf13a64395883cb0df8bdd5270c153c78f41e8a8a6809",
+          "afterSHA256": "7109e6625ecc6f24b13bf13a64395883cb0df8bdd5270c153c78f41e8a8a6809",
+          "verified": "all bytes equal",
+          "bytes": 1633413
+        },
+        {
+          "format": "xlsx",
+          "beforeSHA256": "3e81dcde19533b655feb5e57fc987ab4392e8efb2366d05d79430fbfa246768c",
+          "afterSHA256": "3e81dcde19533b655feb5e57fc987ab4392e8efb2366d05d79430fbfa246768c",
+          "verified": "all decompressed entries equal",
+          "bytes": 235989
+        },
+        {
+          "format": "zipcsv",
+          "beforeSHA256": "40b3b90738035b6149d0db4236df58bc0dc1eca360ca5001e5f3ea1caea03a5f",
+          "afterSHA256": "40b3b90738035b6149d0db4236df58bc0dc1eca360ca5001e5f3ea1caea03a5f",
+          "verified": "all decompressed entries equal",
+          "bytes": 47691
+        }
+      ]
+    },
+    "export": {
+      "result": "PASS",
+      "tests": [
+        "TestMissingFormulaResultInSparseExport",
+        "TestXLSXCellTextLimitUsesUTF16AndSourceAddress",
+        "TestResumeExcludesUnverifiedValuePartsButKeepsUnchangedEncodings",
+        "TestExportPublicationNeverReplacesExistingFile",
+        "TestExportDownloadFollowsOriginalFileAndStillSupportsRange",
+        "TestExportWriterFaultClosesAndDiscardsPartialFile"
+      ]
+    }
+  },
+  "result": "PASS"
+}

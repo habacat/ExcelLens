@@ -5,7 +5,7 @@
 import { t as localize } from '../core/i18n.ts';
 import type { ToastFn } from '../contracts/common.ts';
 import type { SourceSortKey } from '../contracts/workbook.ts';
-import { errorMessage } from '../core/display-format.ts';
+import { errorMessage, icon } from '../core/display-format.ts';
 import { requireButton, requireDialog, requireEl, requireInput } from '../core/dom.ts';
 import type { WorkbookState } from '../grid/state.ts';
 
@@ -67,11 +67,25 @@ export class MultiSort {
     this.openDialog('multiSortDialog');
   }
 
-  add(key: Partial<SourceSortKey> = { column: 1, descending: false }): void {
+  private nextColumn(): number | undefined {
+    const used = new Set<number>();
+    for (const row of this.holder.children) {
+      const col = row.querySelector<HTMLInputElement>('.sort-column');
+      if (col) used.add(this.parseColumn(col.value));
+    }
+    for (let col = 1; col <= this.s.usedMaxCol; col++) {
+      if (!used.has(col)) return col;
+    }
+    return undefined;
+  }
+
+  add(key: Partial<SourceSortKey> = {}): void {
     if (this.holder.children.length >= 5) {
       this.toast(localize('ui.multiSort.sortUpLevels'), 'warning');
       return;
     }
+    const column = key.column ?? this.nextColumn();
+    if (!column) return;
     const row = document.createElement('div');
     row.className = 'sort-level';
     const number = document.createElement('span');
@@ -80,7 +94,7 @@ export class MultiSort {
     col.className = 'field-control sort-column';
     col.placeholder = localize('ui.multiSort.columnLettersSerialNumbers');
     col.title = localize('ui.multiSort.exampleAbOr');
-    col.value = this.colName(key.column || 1);
+    col.value = this.colName(column);
     col.setAttribute('aria-label', localize('ui.multiSort.sort'));
     col.spellcheck = false;
 
@@ -117,8 +131,9 @@ export class MultiSort {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'sort-level-remove';
-    remove.textContent = '×';
+    remove.innerHTML = icon('x');
     remove.title = localize('ui.multiSort.deleteSortingConditions');
+    remove.setAttribute('aria-label', remove.title);
     remove.addEventListener('click', () => {
       if (this.holder.children.length === 1) {
         this.toast(localize('ui.multiSort.retainAtLeastOneSorting'), 'warning');
@@ -133,6 +148,8 @@ export class MultiSort {
   }
 
   relabel(): void {
+    const count = this.holder.children.length;
+    requireButton('sortAddLevel').disabled = count >= Math.min(5, this.s.usedMaxCol);
     [...this.holder.children].forEach((r, i) => {
       const label = r.querySelector('.sort-level-number');
       if (label) label.textContent = String(i + 1).padStart(2, '0');

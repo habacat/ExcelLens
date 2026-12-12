@@ -225,7 +225,7 @@ func writeColumnCache(cache *cachedColumn, row int, cell CellData, exists bool) 
 	return cache
 }
 
-// In a cache hit we materialize only the fields used by matchCompiledFilter
+// In a cache hit we materialize only the fields used by compiledFilterRule.matches
 // and sortValue, never a formula or style. Numeric raw differences are retained
 // so a warm query sorts dates/rounded amounts identically to a cold scan.
 func cacheCell(v *cachedColumn, row int) (CellData, bool) {
@@ -364,8 +364,9 @@ func newChunkColumnDictWithAbort(start, end int, textRules []compiledFilterRule,
 	if len(textRules) > 0 {
 		d.textRules = textRules
 		pass0 := uint8(1)
-		for _, rule := range textRules {
-			if !matchCompiledFilterBytes(nil, true, false, rule) {
+		for ri := range textRules {
+			rule := &textRules[ri]
+			if !rule.matchesBytes(nil, true, false) {
 				pass0 = 0
 				break
 			}
@@ -402,8 +403,9 @@ func (d *chunkColumnDict) abort() {
 }
 
 func (d *chunkColumnDict) evalTextRulesBytes(raw []byte) uint8 {
-	for _, rule := range d.textRules {
-		if !matchCompiledFilterBytes(raw, true, true, rule) {
+	for ri := range d.textRules {
+		rule := &d.textRules[ri]
+		if !rule.matchesBytes(raw, true, true) {
 			return 0
 		}
 	}
@@ -412,8 +414,9 @@ func (d *chunkColumnDict) evalTextRulesBytes(raw []byte) uint8 {
 
 func (d *chunkColumnDict) evalTextRulesStr(val string) uint8 {
 	cell := CellData{Display: val, Raw: val, Type: "s"}
-	for _, rule := range d.textRules {
-		if !matchCompiledFilter(cell, true, rule) {
+	for ri := range d.textRules {
+		rule := &d.textRules[ri]
+		if !rule.matches(cell, true) {
 			return 0
 		}
 	}
