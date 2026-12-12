@@ -4,7 +4,7 @@
 
 ### 1.26.1 筛选性能与导出校验
 
-长选项使用稳定标识，字典频次复用覆盖筛选前后的完整列。多标签页共享查询缓存预算，下载时按块核验内容。见[版本说明](../releases/1.26.1.md)和[专项记录](../../validation/1.26.1/workflow-verification.json)。
+长选项使用稳定标识，字典频次复用覆盖筛选前后的完整列。多标签页共享查询缓存预算，下载时按块核验内容。见[版本说明](../releases/1.26.1.md)和[专项记录](../../validation/1.26.1/workflow-verification.json)。[v1.26.1](https://github.com/habacat/ExcelLens/releases/tag/v1.26.1) 已发布。四个附件均已从公开链接下载核对。空缓存离线构建与双平台检查通过。[交付记录](https://github.com/habacat/ExcelLens/blob/main/validation/1.26.1/github-release.json)
 
 ### 1.26.0 整列筛选、工作表工具与导出
 
