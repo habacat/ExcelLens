@@ -4,7 +4,7 @@
 
 ### 1.26.2 筛选结果一致性与审计报告校验
 
-筛选和排序在首屏数据就绪后统一切换。已借出的缓存持续计费，大型响应分块编码，空间不足时优先回收闲置历史结果。审计报告从经过校验的文件句柄读取。见[版本说明](../releases/1.26.2.md)和[专项记录](../../validation/1.26.2/workflow-verification.json)。
+筛选和排序在首屏数据就绪后统一切换。已借出的缓存持续计费，大型响应分块编码，空间不足时优先回收闲置历史结果。审计报告从经过校验的文件句柄读取。见[版本说明](../releases/1.26.2.md)和[专项记录](../../validation/1.26.2/workflow-verification.json)。[v1.26.2](https://github.com/habacat/ExcelLens/releases/tag/v1.26.2) 已发布。四个附件均已从公开链接下载核对。空缓存离线构建与双平台检查通过。[交付记录](https://github.com/habacat/ExcelLens/blob/main/validation/1.26.2/github-release.json)
 
 ### 1.26.1 筛选性能与导出校验
 
