@@ -4,7 +4,7 @@
 
 ### 1.26.0 整列筛选、工作表工具与导出
 
-新增整列高级筛选，修复高级查询执行和恢复、缺失公式结果导出、同名文件覆盖和下载错误。搜索、筛选、排序与导出经过六语言和窄窗口检查。见[版本说明](../releases/1.26.0.md)和[专项验证](../../validation/1.26.0/workflow-verification.json)。发行包及公开下载的验证记录随发布后续提交更新。
+新增整列高级筛选，修复高级查询执行和恢复、缺失公式结果导出、同名文件覆盖和下载错误。搜索、筛选、排序与导出经过六语言和窄窗口检查。见[版本说明](../releases/1.26.0.md)和[专项验证](../../validation/1.26.0/workflow-verification.json)。[v1.26.0](https://github.com/habacat/ExcelLens/releases/tag/v1.26.0) 已发布。四个附件均已从公开链接下载核对。源码包离线构建和双平台检查通过。[核验记录](https://github.com/habacat/ExcelLens/blob/main/validation/1.26.0/github-release.json)
 
 ### 1.25.7 全仓深度代码审计与边界加固
 
