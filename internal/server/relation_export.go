@@ -3,7 +3,6 @@ package server
 import (
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	excelExport "excellens/internal/export"
@@ -135,7 +134,7 @@ func (a *App) handleRelationExport(w http.ResponseWriter, r *http.Request) {
 			}
 			return writer.Flush()
 		}
-		err := publishExportFile(job, name, func(file *os.File) error {
+		err := publishExportFile(job, name, func(file io.Writer) error {
 			if format == "zipcsv" {
 				return excelExport.WriteCSVArchive(job.ctx, file, csvName, writeCSV)
 			}

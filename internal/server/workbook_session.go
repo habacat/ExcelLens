@@ -103,6 +103,7 @@ func (a *App) detachAndInstallWorkbook(wb, expected *workbook.Workbook, guarded 
 	oldClusters := clearMetadataTasks(a.clusterJobs)
 	oldCompositions, oldCompositionResources := a.clearCompositionTasksLocked()
 	oldRelations, oldRelationResources := a.clearRelationTasksLocked()
+	previous := a.wb
 	oldQueries := a.detachLocked()
 	oldExports := a.exports.cancelAllLocked()
 	a.edits.releaseBinding()
@@ -128,6 +129,9 @@ func (a *App) detachAndInstallWorkbook(wb, expected *workbook.Workbook, guarded 
 		waitRecipes()
 		waitAnalysis()
 		oldQueries.waitAndRelease()
+		if previous != nil && previous != wb {
+			previous.ReleaseQueryCache()
+		}
 		waitExportJobs(oldExports)
 	}
 	return true, wait

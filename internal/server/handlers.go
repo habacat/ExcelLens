@@ -282,8 +282,10 @@ func (a *App) handleCacheClear(w http.ResponseWriter, r *http.Request) {
 	a.cacheMu.Unlock()
 	a.mu.Lock()
 	if clearErr == nil && a.wb == wb {
+		a.distinctCache.Clear()
+		a.navigationCache.Clear()
 		for _, job := range a.searchJobs {
-			job.Results.Close()
+			job.closeResults()
 		}
 		a.indexJobs = make(map[string]*IndexJob)
 		a.indexBySheet = make(map[string]string)

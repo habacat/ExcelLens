@@ -110,6 +110,7 @@ func (a *App) handleSearchStart(w http.ResponseWriter, r *http.Request) {
 		job.Progress = 100
 		job.Matches = diskCached.Matches
 		job.Truncated = diskCached.Truncated
+		job.retainMatchesLocked()
 		a.searchJobs[job.ID] = job
 		a.mu.Unlock()
 		cancel()
@@ -208,6 +209,9 @@ func (a *App) runSearch(wb *workbook.Workbook, current workbook.SheetMeta, curre
 	defer job.mu.Unlock()
 	job.Matches = matches
 	job.Truncated = truncated
+	if !job.retainMatchesLocked() {
+		return
+	}
 	if err != nil {
 		if job.ctx.Err() != nil || err.Error() == "search cancelled" {
 			job.Status = "cancelled"
@@ -245,6 +249,9 @@ func (a *App) runWorkbookSearch(wb *workbook.Workbook, job *SearchJob) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	job.Matches, job.Truncated = result.Matches, result.Truncated
+	if !job.retainMatchesLocked() {
+		return
+	}
 	switch {
 	case job.ctx.Err() != nil || errors.Is(err, context.Canceled):
 		job.Status, job.Stage = "cancelled", "stage.task.cancelled"

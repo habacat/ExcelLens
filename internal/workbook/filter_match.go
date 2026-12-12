@@ -116,9 +116,9 @@ func (rule *compiledFilterRule) matches(cell CellData, exists bool) bool {
 	switch rule.Operator {
 	case "inExact":
 		_, ok := rule.allowedExact[value]
-		return ok
+		return ok || rule.keys != nil && rule.matchesID(value)
 	case "in":
-		return matchInFoldStr(value, rule.allowedExact, rule.allowed)
+		return len(rule.allowedExact) != 0 && matchInFoldStr(value, rule.allowedExact, rule.allowed) || rule.keys != nil && rule.matchesID(value)
 	case "blank":
 		return !exists || isBlankStr(value)
 	case "notBlank":
@@ -176,9 +176,9 @@ func (rule *compiledFilterRule) matchesBytes(raw []byte, isText, exists bool) bo
 	switch rule.Operator {
 	case "inExact":
 		_, ok := rule.allowedExact[string(raw)]
-		return ok
+		return ok || rule.keys != nil && rule.matchesID(string(raw))
 	case "in":
-		return matchInFoldBytes(raw, rule.allowedExact, rule.allowed)
+		return len(rule.allowedExact) != 0 && matchInFoldBytes(raw, rule.allowedExact, rule.allowed) || rule.keys != nil && rule.matchesID(string(raw))
 	case "blank":
 		return !exists || isBlankBytes(raw)
 	case "notBlank":

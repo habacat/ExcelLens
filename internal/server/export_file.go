@@ -2,32 +2,42 @@ package server
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
+	"excellens/internal/fileidentity"
 	"excellens/internal/i18n"
 	"excellens/internal/localstore"
 )
 
 // Every export producer writes through this boundary. A failed write, sync or
 // close must leave the existing output and its download metadata untouched.
-func publishExportFile(job *ExportJob, name string, write func(*os.File) error) (err error) {
+func publishExportFile(job *ExportJob, name string, write func(io.Writer) error) (err error) {
 	dir := ExportDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".export-*.tmp")
+	tmp, err := fileidentity.CreateExclusiveTemp(dir, ".export-", ".tmp")
 	if err != nil {
 		return err
 	}
+	staged := true
 	defer func() {
+		if !staged {
+			return
+		}
 		if cleanup := os.Remove(tmp.Name()); cleanup != nil && !errors.Is(cleanup, os.ErrNotExist) && err != nil {
 			err = errors.Join(err, cleanup)
 		}
 	}()
-	written, err := writeExportTemp(tmp, write)
+	digest := newExportDigest()
+	written, err := writeExportTemp(tmp, func(dst io.Writer) error { return write(io.MultiWriter(dst, digest)) })
 	if err != nil {
 		return err
+	}
+	if written.Size() != digest.size {
+		return io.ErrShortWrite
 	}
 	if err := job.ctx.Err(); err != nil {
 		return err
@@ -40,13 +50,20 @@ func publishExportFile(job *ExportJob, name string, write func(*os.File) error) 
 	if err != nil {
 		return err
 	}
+	// On Unix publication creates a hard link. Remove the staging link
+	// before sampling ctime, since unlinking changes it too.
+	if cleanup := os.Remove(tmp.Name()); cleanup == nil || errors.Is(cleanup, os.ErrNotExist) {
+		staged = false
+	}
+	proof := digest.finish(info)
+	proof.observe(path)
 	job.mu.Lock()
-	job.FileName, job.FilePath, job.Size, job.fileInfo = name, path, info.Size(), info
+	job.FileName, job.FilePath, job.Size, job.proof = name, path, info.Size(), proof
 	job.mu.Unlock()
 	return nil
 }
 
-func writeExportTemp(tmp *os.File, write func(*os.File) error) (info os.FileInfo, err error) {
+func writeExportTemp(tmp *os.File, write func(io.Writer) error) (info os.FileInfo, err error) {
 	defer func() {
 		if fault := recover(); fault != nil {
 			err = i18n.Error("service.export.writeInterrupted")
@@ -60,21 +77,4 @@ func writeExportTemp(tmp *os.File, write func(*os.File) error) (info os.FileInfo
 		return nil, err
 	}
 	return tmp.Stat()
-}
-
-// Check the handle used for the response itself. A path can be reused after
-// publication, even by a different file of exactly the same length and date.
-func openPublishedExport(path string, published os.FileInfo) (*os.File, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err == nil && published != nil && os.SameFile(published, info) && info.Size() == published.Size() && info.ModTime().Equal(published.ModTime()) {
-		return file, nil
-	}
-	if err == nil {
-		err = os.ErrInvalid
-	}
-	return nil, errors.Join(err, file.Close())
 }

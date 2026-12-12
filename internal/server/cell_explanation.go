@@ -255,6 +255,11 @@ func cellExplanationFits(result *cellExplanationResponse) bool {
 			if !jsonTextFits(rule.Value, &remaining) {
 				return false
 			}
+			for _, id := range rule.ValueIDs {
+				if !jsonTextFits(id, &remaining) {
+					return false
+				}
+			}
 			for _, value := range rule.Values {
 				if !jsonTextFits(value, &remaining) {
 					return false

@@ -945,12 +945,7 @@ export class SheetController {
       return S.lastRulesBySheet.get(S.sheet) ?? [];
     }
     if (!S.autoFilter) return [];
-    return [...S.autoFilter.rules.values()].map((rule) => ({
-      column: rule.column,
-      operator: rule.operator,
-      value: rule.value ?? '',
-      values: rule.values,
-    }));
+    return [...S.autoFilter.rules.values()].map((rule) => ({ ...rule, value: rule.value ?? '' }));
   }
 
   async runSearch(preferredSheet: string | null = null): Promise<void> {
@@ -1208,7 +1203,7 @@ export class SheetController {
       const nextRules = new Map<number, AutoFilterRule>(
         specRules.map((rule) => [
           rule.column,
-          { column: rule.column, operator: rule.operator, value: rule.value, values: rule.values },
+          { ...rule },
         ]),
       );
       S.autoFilter = {
@@ -1511,12 +1506,7 @@ export class SheetController {
     const multi = S.sortKeysBySheet.get(sheet) ?? [];
     const rules: readonly SourceFilterRule[] = options.preserveRules
       ? this.currentQueryRules()
-      : [...c.rules.values()].map((r) => ({
-          column: r.column,
-          operator: r.operator,
-          value: r.value ?? '',
-          values: r.values,
-        }));
+      : [...c.rules.values()].map((rule) => ({ ...rule, value: rule.value ?? '' }));
     if (rules.length === 0 && !c.sortColumn && !multi.length) {
       if (S.filterId) await this.clearFilter();
       if (S.sheet === sheet && S.sheetEpoch === epoch && S.autoFilter === c) {
@@ -1968,7 +1958,7 @@ export class SheetController {
         table.rules = new Map(
           queryRules.map((rule) => [
             rule.column,
-            { column: rule.column, operator: rule.operator, value: rule.value, values: rule.values },
+            { ...rule },
           ]),
         );
         table.sortColumn = query.sortColumn ?? 0;

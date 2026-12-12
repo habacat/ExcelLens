@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -125,62 +124,24 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 			match = query.Contains
 		}
 	}
-	key := fmt.Sprintf("%s|%s|%d|%d", wb.Fingerprint, meta.Path, col, header)
-	a.mu.RLock()
-	cached, found := a.distinctCache[key]
-	a.mu.RUnlock()
-	if found && (match == nil || !cached.Truncated) {
-		items := cached.Items
-		if match != nil {
-			items = make([]workbook.DistinctValue, 0, len(cached.Items))
-			for _, item := range cached.Items {
-				if r.Context().Err() != nil {
-					return
-				}
-				if match(item.Value) {
-					items = append(items, item)
-				}
-			}
-		}
-		writeJSON(w, map[string]any{"values": items, "truncated": cached.Truncated, "cached": true})
-		return
-	}
-	release, err := a.backgroundQuery(r.Context())
-	if err != nil {
-		return
-	}
-	defer release()
-	a.cacheMu.RLock()
-	if a.currentWorkbook() != wb {
-		a.cacheMu.RUnlock()
-		writeMessage(w, http.StatusConflict, "service.filterHttp.workbookSwitchedReadFilterOptions")
-		return
-	}
-	idx := wb.GetCachedIndex(meta.Path)
-	if idx == nil {
-		a.cacheMu.RUnlock()
-		writeMessage(w, http.StatusConflict, "service.filterHttp.openWorksheetFirst")
-		return
-	}
-	items, truncated, err := wb.SearchColumnValues(idx, col, header, formats.FilterSetValues, r.Context().Done(), match)
-	a.cacheMu.RUnlock()
+	key := distinctKey{wb.Fingerprint, meta.Path, col, header}
+	options, cached, err := a.filterOptions(r.Context(), wb, key, match)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, errOptionsSwitched) || errors.Is(err, errOptionsIndex) {
+			writeFailure(w, http.StatusConflict, err)
 			return
 		}
 		writeMessage(w, http.StatusInternalServerError, "service.filterHttp.failedReadFilterOptions", i18n.Args{"detail": err})
 		return
 	}
-	// Never let a previous workbook's scan contaminate the new workbook.
-	a.mu.Lock()
-	if a.wb == wb && match == nil {
-		if len(a.distinctCache) >= 64 {
-			a.distinctCache = make(map[string]DistinctCache)
-		}
-		a.distinctCache[key] = DistinctCache{Items: items, Truncated: truncated}
+	if cached {
+		options.respond(w, r, match)
+		return
 	}
-	a.mu.Unlock()
-	writeJSON(w, map[string]any{"values": items, "truncated": truncated, "cached": false})
+	writeJSON(w, map[string]any{"setId": options.ID, "values": options.Items, "truncated": options.Truncated, "cached": false})
 }
 
 func (a *App) handleFilterStart(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +156,7 @@ func (a *App) handleFilterStart(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusBadRequest, "service.filterHttp.requestedContentInvalid")
 		return
 	}
-	if (len(req.Rules) == 0 && req.SortColumn == 0 && len(req.SortKeys) == 0) || len(req.Rules) > 32 {
+	if (len(req.Rules) == 0 && req.SortColumn == 0 && len(req.SortKeys) == 0) || len(req.Rules) > formats.FilterRuleCount {
 		writeMessage(w, http.StatusBadRequest, "service.filterHttp.filterConditionsMustHaveValid")
 		return
 	}
@@ -263,7 +224,7 @@ func (a *App) handleFilterStart(w http.ResponseWriter, r *http.Request) {
 	a.filterJobs[job.ID] = job
 	a.mu.Unlock()
 	a.retainSubmitted(job.ID, job.done)
-	go a.runFilter(wb, meta, idx, req.Rules, workbook.FilterOptions{HeaderRow: req.HeaderRow, SortColumn: req.SortColumn, Descending: req.Descending, SortKeys: req.SortKeys}, job)
+	go a.runFilter(wb, meta, idx, req.Rules, req.options(), job)
 	writeJSON(w, map[string]any{"jobId": job.ID})
 }
 

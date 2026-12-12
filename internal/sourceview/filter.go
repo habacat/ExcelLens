@@ -6,6 +6,7 @@ type FilterRule struct {
 	Operator string   `json:"operator"`
 	Value    string   `json:"value"`
 	Values   []string `json:"values,omitempty"`
+	ValueIDs []string `json:"valueIds,omitempty"`
 }
 
 // SortKey is one level of Excel-style stable, multi-column sorting.

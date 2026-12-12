@@ -89,10 +89,11 @@ func (s Scope) Normalized(maxRows, maxCols int) (Scope, error) {
 		f.Rules = append([]FilterRule{}, f.Rules...)
 		f.SortKeys = append([]SortKey{}, f.SortKeys...)
 		for i, r := range f.Rules {
-			if r.Column < 1 || r.Column > maxCols || len(r.Values) > formats.FilterSetValues {
+			if r.Column < 1 || r.Column > maxCols || len(r.Values)+len(r.ValueIDs) > formats.FilterSetValues {
 				return Scope{}, errors.New("来源筛选字段或值数量无效")
 			}
 			f.Rules[i].Values = append([]string(nil), r.Values...)
+			f.Rules[i].ValueIDs = append([]string(nil), r.ValueIDs...)
 		}
 		for _, k := range f.SortKeys {
 			if k.Column < 1 || k.Column > maxCols {

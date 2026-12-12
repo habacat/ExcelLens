@@ -14,6 +14,7 @@ func newFilterSpec(rules []workbook.FilterRule, options workbook.FilterOptions) 
 	for i, rule := range rules {
 		spec.Rules[i] = rule
 		spec.Rules[i].Values = append([]string(nil), rule.Values...)
+		spec.Rules[i].ValueIDs = append([]string(nil), rule.ValueIDs...)
 	}
 	return spec
 }

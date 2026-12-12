@@ -9,6 +9,15 @@ import { queryInput, requireButton, requireEl, requireInput } from '../core/dom.
 import type { WorkbookState } from './state.ts';
 import { decodeFilterDistinctResponse } from '../core/http-decoders.generated.ts';
 
+// The prefix is local only. A literal that resembles an ID is still text.
+function selectionKey(item: DistinctValue): string {
+  return item.valueId ? '#' + item.valueId : '=' + item.value;
+}
+
+// In this subset Unicode lowercase is exactly ASCII lowercase. Outside it
+// defer to searchtext, including contextual sigma and expanding case mappings.
+const requiresUnicodeSearch = /[^\p{ASCII}\u4e00-\u9fff]/u;
+
 export interface AutoFilterApplyOptions {
   readonly preserveRules?: boolean;
   readonly recoverable?: boolean;
@@ -32,6 +41,9 @@ export class AutoFilterDropdown {
   private records: DistinctValue[] = [];
   private visible: DistinctValue[] = [];
   private lower: string[] | null = null;
+  private localLiteral = false;
+  private setId = '';
+  private sourceOrder: readonly DistinctValue[] = [];
   private baseTruncated = false;
   private beforeSearch: Set<string> | null = null;
   private advanced = false;
@@ -141,8 +153,8 @@ export class AutoFilterDropdown {
       if (!this.ready || target.disabled) return;
       if (!target.checked && !find.value.trim()) this.selected.clear();
       for (const item of this.visible) {
-        if (target.checked) this.selected.add(item.value);
-        else this.selected.delete(item.value);
+        if (target.checked) this.selected.add(selectionKey(item));
+        else this.selected.delete(selectionKey(item));
       }
       this.renderOptions();
     });
@@ -183,6 +195,9 @@ export class AutoFilterDropdown {
     this.records = [];
     this.visible = [];
     this.lower = null;
+    this.localLiteral = false;
+    this.setId = '';
+    this.sourceOrder = [];
     this.initialSelected = null;
     this.beforeSearch = null;
     this.selected = new Set();
@@ -236,7 +251,7 @@ export class AutoFilterDropdown {
       return;
     }
     this.beforeSearch ??= this.selected;
-    if (!this.advanced && !this.baseTruncated) {
+    if (!this.advanced && this.localLiteral && !requiresUnicodeSearch.test(text)) {
       const lower = this.lower ??= this.records.map((item) => item.value.toLowerCase());
       const needle = text.toLowerCase();
       this.showMatches(this.records.filter((_, i) => lower[i]?.includes(needle)), false);
@@ -261,7 +276,7 @@ export class AutoFilterDropdown {
     this.visible = items;
     this.truncated = truncated;
     // Never imply that the first bounded subset represents all matches.
-    this.selected = new Set(truncated ? [] : items.map((item) => item.value));
+    this.selected = new Set(truncated ? [] : items.map(selectionKey));
     this.renderOptions();
   }
 
@@ -316,6 +331,7 @@ export class AutoFilterDropdown {
         workbookKey: this.workbookKey,
       });
       if (text) query.set('q', text);
+      if (text && this.setId) query.set('setId', this.setId);
       if (text && this.advanced) query.set('advanced', '1');
       const response = await this.api(
         `/api/filter/distinct?${query.toString()}`,
@@ -324,6 +340,14 @@ export class AutoFilterDropdown {
       );
       if (ticket !== this.request || abort.signal.aborted || !this.current()) return;
       this.pending = null;
+      if (text && response.indices && response.setId === this.setId && this.setId) {
+        const hits = new Set(response.indices.map((i) => this.sourceOrder[i]));
+        if (hits.has(undefined) || hits.size !== response.indices.length) {
+          throw new Error(localize('ui.autofilter.partial'));
+        }
+        this.showMatches(this.records.filter((item) => hits.has(item)), false);
+        return;
+      }
       const collator = new Intl.Collator(interfaceLocale(), { numeric: true });
       const sorted = [...(response.values ?? [])].sort((a, b) => collator.compare(a.value, b.value));
       if (text) {
@@ -331,12 +355,20 @@ export class AutoFilterDropdown {
         return;
       }
       this.records = this.visible = sorted;
+      this.sourceOrder = response.values ?? [];
+      this.setId = response.setId ?? '';
+      this.localLiteral = !response.truncated && sorted.every((item) => !requiresUnicodeSearch.test(item.value));
       this.baseTruncated = this.truncated = response.truncated;
       const active = c.rules.get(this.column);
-      this.selected =
-        active?.operator === 'in' || active?.operator === 'inExact'
-          ? new Set(active.values ?? [])
-          : new Set(this.records.map((v) => v.value));
+      if (active?.operator === 'in' || active?.operator === 'inExact') {
+        const ids = new Map(this.records.filter((item) => item.valueId).map((item) => [item.value, selectionKey(item)]));
+        this.selected = new Set([
+          ...(active.values ?? []).map((value) => ids.get(value) ?? '=' + value),
+          ...(active.valueIds ?? []).map((id) => '#' + id),
+        ]);
+      } else {
+        this.selected = new Set(this.records.map(selectionKey));
+      }
       this.initialSelected = new Set(this.selected);
       this.renderOptions();
       requireButton('autoFilterAdvanced').disabled = false;
@@ -361,11 +393,11 @@ export class AutoFilterDropdown {
       line.className = 'auto-filter-item';
       const check = document.createElement('input');
       check.type = 'checkbox';
-      check.checked = this.selected.has(item.value);
+      check.checked = this.selected.has(selectionKey(item));
       check.addEventListener('change', () => {
         if (!this.ready || !this.current()) return;
-        if (check.checked) this.selected.add(item.value);
-        else this.selected.delete(item.value);
+        if (check.checked) this.selected.add(selectionKey(item));
+        else this.selected.delete(selectionKey(item));
         this.updateAllCheckbox();
       });
       const name = document.createElement('span');
@@ -388,7 +420,7 @@ export class AutoFilterDropdown {
   private updateAllCheckbox(): void {
     const rows = this.visible;
     let count = 0;
-    for (const row of rows) if (this.selected.has(row.value)) count++;
+    for (const row of rows) if (this.selected.has(selectionKey(row))) count++;
     const all = requireInput('autoFilterAll');
     all.checked = rows.length > 0 && count === rows.length;
     all.indeterminate = count > 0 && count < rows.length;
@@ -425,11 +457,20 @@ export class AutoFilterDropdown {
     const full =
       !this.baseTruncated &&
       this.selected.size === this.records.length &&
-      this.records.every((item) => this.selected.has(item.value));
+      this.records.every((item) => this.selected.has(selectionKey(item)));
     if (full) {
       this.config.rules.delete(col);
     } else {
-      this.config.rules.set(col, { column: col, operator: exact ? 'inExact' : 'in', values: [...this.selected] });
+      const values: string[] = [];
+      const valueIds: string[] = [];
+      for (const key of this.selected) {
+        (key.startsWith('#') ? valueIds : values).push(key.slice(1));
+      }
+      this.config.rules.set(col, {
+        column: col, operator: exact ? 'inExact' : 'in',
+        ...(values.length ? { values } : {}),
+        ...(valueIds.length ? { valueIds } : {}),
+      });
     }
     this.hide();
     await this.onApply({ recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });

@@ -20,7 +20,7 @@ func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([
 	for ri := range s.prepared {
 		rule := &s.prepared[ri]
 		view := s.views[rule.slot]
-		if view == nil || view.codes == nil || len(view.dictionary) > remaining/8 {
+		if view == nil || view.codes == nil || len(view.dictionary) > remaining/8 && (rule.keys == nil || view.optionIDs == nil) {
 			return nil, nil
 		}
 		switch rule.Operator {
@@ -41,6 +41,23 @@ func (s *filterScanner) dictionaryFilters(ctx context.Context, remaining int) ([
 		for code, value := range view.dictionary {
 			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			if rule.keys != nil && view.optionIDs != nil && view.optionIDs[code] != "" {
+				key, _ := parseFilterKey(view.optionIDs[code], rule.Operator == "inExact")
+				if _, ok := rule.keys[key]; ok {
+					f.allowed[code] = 1
+					continue
+				}
+				// A literal can fold to the same key even across byte lengths.
+				if rule.Operator == "inExact" {
+					_, ok := rule.allowedExact[value]
+					if ok {
+						f.allowed[code] = 1
+					}
+				} else if len(rule.allowedExact) > 0 && matchInFoldStr(value, rule.allowedExact, rule.allowed) {
+					f.allowed[code] = 1
+				}
+				continue
 			}
 			if rule.matches(CellData{Display: value, Type: "s"}, true) {
 				f.allowed[code] = 1

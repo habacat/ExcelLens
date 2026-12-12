@@ -23,7 +23,7 @@ func pruneSearchJobsLocked(jobs map[string]*SearchJob, keep int) bool {
 			if job.cancel != nil {
 				job.cancel()
 			}
-			job.Results.Close()
+			job.closeResults()
 		}}
 	})
 }

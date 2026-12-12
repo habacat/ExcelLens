@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 
@@ -72,7 +71,7 @@ func (a *App) runAuditReport(job *ExportJob, label string, release func(), write
 	job.Stage = label
 	job.mu.Unlock()
 	var count int64
-	err = publishExportFile(job, sourceExportName(job.wb.DisplayName, "selection", label, job.ID, "csv"), func(file *os.File) error {
+	err = publishExportFile(job, sourceExportName(job.wb.DisplayName, "selection", label, job.ID, "csv"), func(file io.Writer) error {
 		dst := &auditSizeWriter{file, formats.AuditReportBytes, "比较报告超过 1 GB，请缩小工作表或核查范围"}
 		if _, err := io.WriteString(dst, "\ufeff"); err != nil {
 			return err
@@ -117,13 +116,13 @@ func (a *App) handleOpenAuditReport(w http.ResponseWriter, r *http.Request) {
 	}
 	job.mu.RLock()
 	ready := job.auditReport && job.Status == "done"
-	path, info := job.FilePath, job.fileInfo
+	path, proof := job.FilePath, job.proof
 	job.mu.RUnlock()
 	if !ready {
 		writeMessage(w, 409, "service.auditReport.reportNotGeneratedYet")
 		return
 	}
-	file, err := openPublishedExport(path, info)
+	file, err := openPublishedExport(r, path, proof)
 	if err != nil {
 		writeMessage(w, http.StatusConflict, "service.export.fileChanged")
 		return

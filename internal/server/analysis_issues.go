@@ -3,9 +3,9 @@ package server
 import (
 	"context"
 	"encoding/csv"
+	"io"
 
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -94,7 +94,7 @@ func (a *App) runIssuesExport(job *ExportJob, snapshot issueSnapshot, protect bo
 	job.mu.Unlock()
 	name := safeExportBase(job.wb.DisplayName) + "_异常清单_" + time.Now().Format("20060102_150405") + "_" + job.ID[:6] + ".csv"
 	var written int64
-	err = publishExportFile(job, name, func(file *os.File) error {
+	err = publishExportFile(job, name, func(file io.Writer) error {
 		if _, err := file.Write([]byte{0xef, 0xbb, 0xbf}); err != nil {
 			return err
 		}

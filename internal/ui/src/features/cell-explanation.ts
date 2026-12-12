@@ -252,6 +252,8 @@ function isValidExplanationPayload(
         typeof rule.operator !== 'string' ||
         !OPERATORS.has(rule.operator) ||
         typeof rule.value !== 'string' ||
+        (rule.valueIds !== undefined &&
+          (!isUnknownArray(rule.valueIds) || rule.valueIds.some((v) => typeof v !== 'string'))) ||
         (rule.values !== undefined &&
           (!isUnknownArray(rule.values) || rule.values.some((v) => typeof v !== 'string')))
       ) {
@@ -510,6 +512,11 @@ export class CellExplanation {
           const op = OPERATORS.get(rule.operator) ?? rule.operator;
           if (rule.operator === 'in' || rule.operator === 'inExact') {
             const values = rule.values ?? [];
+            const ids = rule.valueIds?.length ?? 0;
+            if (ids) {
+              rules.append(makeEl('div', '', localize('ui.cellExplanation.items', { column, op, count: values.length + ids })));
+              continue;
+            }
             const details = makeEl('details');
             const summary = makeEl('summary', '', localize('ui.cellExplanation.items', { column, op, count: values.length }));
             details.append(summary);

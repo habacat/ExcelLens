@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -88,7 +87,7 @@ func (a *App) handleReconcileExport(w http.ResponseWriter, r *http.Request) {
 			rows = count
 			return count, err
 		}
-		err := publishExportFile(exportJob, name, func(file *os.File) error {
+		err := publishExportFile(exportJob, name, func(file io.Writer) error {
 			if ext == "zip" {
 				return snapshot.record.writeBundle(file, req.Status, req.ProtectCSV, writeCSV)
 			}

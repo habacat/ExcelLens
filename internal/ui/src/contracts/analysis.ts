@@ -21,6 +21,7 @@ export interface SourceFilterRule {
   readonly operator: string;
   readonly value: string;
   readonly values?: readonly string[];
+  readonly valueIds?: readonly string[];
 }
 
 export interface SourceSortKey {

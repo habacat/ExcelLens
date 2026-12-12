@@ -2,9 +2,9 @@ package server
 
 import (
 	"encoding/csv"
+	"io"
 
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +67,7 @@ func (a *App) handleClusterExport(w http.ResponseWriter, r *http.Request) {
 		job.mu.Unlock()
 		name := safeExportBase(job.wb.DisplayName) + "_疑似重复_" + job.ID[:6] + ".csv"
 		var rows int64
-		err := publishExportFile(job, name, func(file *os.File) error {
+		err := publishExportFile(job, name, func(file io.Writer) error {
 			if _, err := file.Write([]byte{0xef, 0xbb, 0xbf}); err != nil {
 				return err
 			}

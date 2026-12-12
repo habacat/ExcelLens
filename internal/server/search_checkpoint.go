@@ -280,6 +280,9 @@ func (a *App) runCheckpointSearch(wb *workbook.Workbook, job *SearchJob) {
 	err := a.scanCheckpointSearch(wb, job)
 	job.mu.Lock()
 	defer job.mu.Unlock()
+	if !job.retainMatchesLocked() {
+		return
+	}
 	if err != nil {
 		if job.ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			job.Status, job.Stage = "cancelled", "stage.task.cancelled"

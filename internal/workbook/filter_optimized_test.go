@@ -1,6 +1,7 @@
 package workbook
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -226,5 +227,88 @@ func TestThreeKeySortBuildsBoundedReusableColumnCache(t *testing.T) {
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("cold/warm sort mismatch: %v vs %v", first, second)
+	}
+}
+
+func TestCompactFilterKeysMatchLiteralAndPreserveFoldSemantics(t *testing.T) {
+	idx := syntheticIndex(t, "<row/>")
+	lower := strings.Repeat("s", 60)
+	upper := strings.Repeat("ſ", 60)
+	if filterValueID(lower) == "" || filterValueID(lower) == filterValueID(upper) || filterValueID(strings.Repeat("\x01", 10)) == "" {
+		t.Fatal("invalid compressed or escaped label")
+	}
+	for _, op := range []string{"in", "inExact"} {
+		rule := FilterRule{Column: 1, Operator: op, Values: []string{"", "short"}, ValueIDs: []string{filterValueID(lower)}}
+		if err := ValidateFilterSpec(idx, []FilterRule{rule}, FilterOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		compiled := compileFilterRule(rule, 0)
+		for _, s := range []string{"", "short", "SHORT", lower, upper, "absent", rule.ValueIDs[0]} {
+			want := s == "" || s == "short" || s == lower || op == "in" && (s == upper || s == "SHORT")
+			if compiled.matches(CellData{Type: "s", Display: s}, true) != want || compiled.matchesBytes([]byte(s), true, true) != want {
+				t.Fatalf("%s: wrong key for %q", op, s)
+			}
+		}
+		rule.ValueIDs = []string{"bad"}
+		if ValidateFilterSpec(idx, []FilterRule{rule}, FilterOptions{}) == nil {
+			t.Fatal("accepted bad ID")
+		}
+		rule.ValueIDs = []string{filterValueID(lower)}
+		rule.Values = make([]string, 2500)
+		if ValidateFilterSpec(idx, []FilterRule{rule}, FilterOptions{}) == nil {
+			t.Fatal("separate limits allowed oversized set")
+		}
+	}
+}
+
+func TestDistinctFrequenciesRespectHeaderPrefixAndFilteredFirstPass(t *testing.T) {
+	rows := make([]string, 1100)
+	for i := range rows {
+		value := []string{"z", "b", "a", "b"}[i%4]
+		rows[i] = fmt.Sprintf("<row r=\"%d\"><c r=\"A%d\" t=\"inlineStr\"><is><t>%s</t></is></c></row>", i+1, i+1, value)
+	}
+	idx := syntheticIndex(t, rows...)
+	for _, filtered := range []bool{true, false} {
+		w := &Workbook{}
+		var first func(string) bool
+		if filtered {
+			first = func(s string) bool { return s == "a" }
+		}
+		if _, truncated, err := w.SearchColumnValues(idx, 1, 1, 100, nil, first); err != nil || truncated {
+			t.Fatal(truncated, err)
+		}
+		verify := func(header, limit int, partial bool, want []DistinctValue) {
+			t.Helper()
+			got, truncated, err := w.SearchColumnValues(idx, 1, header, limit, nil, nil)
+			if err != nil || truncated != partial || !reflect.DeepEqual(got, want) {
+				t.Fatalf("filtered=%v header=%d: got %+v truncated=%v err=%v", filtered, header, got, truncated, err)
+			}
+		}
+		verify(1, 3, false, []DistinctValue{{Value: "b", Count: 550}, {Value: "a", Count: 275}, {Value: "z", Count: 274}})
+		verify(1, 2, true, []DistinctValue{{Value: "b", Count: 2}, {Value: "a", Count: 1}})
+		verify(1098, 3, false, []DistinctValue{{Value: "a", Count: 1}, {Value: "b", Count: 1}})
+		stop := make(chan struct{})
+		close(stop)
+		if _, _, err := w.SearchColumnValues(idx, 1, 1, 3, stop, nil); err == nil {
+			t.Fatal("cancelled menu reused counts")
+		}
+		w.clearColumnCache()
+	}
+}
+
+func TestDistinctDictionaryFallbackKeepsPriorMatches(t *testing.T) {
+	rows := make([]string, 4100)
+	for i := range rows {
+		rows[i] = fmt.Sprintf("<row r=\"%d\"><c r=\"A%d\" t=\"inlineStr\"><is><t>%04d</t></is></c></row>", i+1, i+1, i%4097)
+	}
+	idx := syntheticIndex(t, rows...)
+	w := &Workbook{}
+	defer w.clearColumnCache()
+	for range 2 {
+		got, truncated, err := w.SearchColumnValues(idx, 1, 0, 10, nil, func(s string) bool { return s == "0001" || s == "4096" })
+		want := []DistinctValue{{Value: "0001", Count: 2}, {Value: "4096", Count: 1}}
+		if err != nil || truncated || !reflect.DeepEqual(got, want) {
+			t.Fatal(got, truncated, err)
+		}
 	}
 }

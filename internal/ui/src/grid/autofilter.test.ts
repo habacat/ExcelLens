@@ -6,9 +6,9 @@ import { AutoFilterDropdown } from './autofilter.ts';
 import { createInitialWorkbookState } from './state.ts';
 import { requireButton, requireEl, requireInput } from '../core/dom.ts';
 
-type SearchOptions = (params: URLSearchParams) => Promise<{ values: string[]; truncated?: boolean }>;
+type SearchOptions = (params: URLSearchParams) => Promise<{ values: string[]; truncated?: boolean; indices?: number[] }>;
 
-function setup(values: readonly string[], truncated: boolean, rule?: AutoFilterRule, search?: SearchOptions) {
+function setup(values: readonly string[], truncated: boolean, rule?: AutoFilterRule, search?: SearchOptions, ids?: ReadonlyMap<string, string>) {
   const dom = installDom({ fromIndexHtml: true });
   // The DOM fixture creates the template IDs as siblings. Restore the real
   // popover ancestry for outside-click detection and the Enter key handler.
@@ -33,7 +33,12 @@ function setup(values: readonly string[], truncated: boolean, rule?: AutoFilterR
     api: async <T = unknown>(url: string) => {
       const params = new URL(url, 'http://localhost').searchParams;
       const result = search && params.has('q') ? await search(params) : { values, truncated };
-      const res: unknown = { values: result.values.map((value) => ({ value, count: 1 })), truncated: result.truncated ?? false };
+      const res: unknown = {
+        values: result.values.map((value) => ({ value, count: 1, valueId: ids?.get(value) })),
+        truncated: result.truncated ?? false,
+        setId: ids ? 'complete' : undefined,
+        indices: 'indices' in result ? result.indices : undefined,
+      };
       return res as T;
     },
     colName: () => 'A',
@@ -276,6 +281,54 @@ test('pressing Enter on a button inside the autofilter dropdown does not hijack 
     document.dispatchEvent(ev);
     assert.equal(ev.defaultPrevented, false);
     assert.equal(h.applied, 0);
+  } finally {
+    h.restore();
+  }
+});
+
+test('complete and partial lists use the same Unicode literal search for dotted I and Greek sigma', async () => {
+  for (const truncated of [false, true]) {
+    const hits = new Map([['İ', 'I'], ['σ', 'ΟΣ'], ['k', 'K']]);
+    const h = setup([...hits.values()], truncated, undefined, async (params) => {
+      const query = params.get('q') ?? '';
+      assert.equal(params.has('advanced'), false);
+      return { values: [hits.get(query) ?? 'unexpected query'] };
+    });
+    try {
+      await h.dropdown.open(1, h.anchor);
+      for (const [query, expected] of hits) {
+        typeQuery(query, true);
+        await nextTurn();
+        assert.deepEqual(labels(), [expected]);
+      }
+    } finally {
+      h.restore();
+    }
+  }
+});
+
+test('server positions precede locale sorting and long checklist labels never enter the submitted rule', async () => {
+  const text = 'ZΟΣ' + 'x'.repeat(5000);
+  const id = 'a'.repeat(43);
+  const literal = '#' + id;
+  const h = setup([text, 'B', literal], false, undefined, async (params) => {
+    assert.equal(params.get('setId'), 'complete');
+    return { values: [], indices: [0, 2] };
+  }, new Map([[text, id]]));
+  try {
+    await h.dropdown.open(1, h.anchor);
+    typeQuery('σ', true);
+    await nextTurn();
+    assert.deepEqual(new Set(labels()), new Set([text, literal]));
+    await h.dropdown.apply();
+    assert.deepEqual(h.rules.get(1), { column: 1, operator: 'in', values: [literal], valueIds: [id] });
+    await h.dropdown.open(1, h.anchor);
+    const rows = requireEl('autoFilterOptions').querySelectorAll('label.auto-filter-item');
+    for (const row of rows) {
+      assert.equal(row.querySelector<HTMLInputElement>('input')?.checked, row.querySelector('.auto-filter-value')?.textContent !== 'B');
+    }
+    await h.dropdown.apply();
+    assert.equal(h.applied, 1);
   } finally {
     h.restore();
   }

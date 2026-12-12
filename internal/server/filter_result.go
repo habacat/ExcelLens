@@ -24,11 +24,13 @@ func (base *FilterResult) snapshot() *FilterResult {
 	}
 	copy := *base
 	copy.Rows = rows
+	copy.charge = base.charge.Retain()
 	return &copy
 }
 
 func (f *FilterResult) close() {
 	if f != nil {
+		defer f.charge.Close()
 		if err := f.Rows.Close(); err != nil {
 			log.Printf("释放筛选行序失败：%v", err)
 		}

@@ -26,8 +26,9 @@ type FilterOptions struct {
 }
 
 type DistinctValue struct {
-	Value string `json:"value"`
-	Count int    `json:"count"`
+	ValueID string `json:"valueId,omitempty"`
+	Value   string `json:"value"`
+	Count   int    `json:"count"`
 }
 
 // FilterSheet evaluates every indexed row while decoding only the columns used
@@ -43,6 +44,7 @@ type compiledFilterRule struct {
 	FilterRule
 	slot              int
 	query             searchtext.Query
+	keys              map[filterKey]struct{}
 	allowed           map[string]struct{}
 	allowedExact      map[string]struct{} // frequent case-sensitive hit avoids folding allocation
 	numericValue      float64
@@ -60,6 +62,14 @@ func compileFilterRule(rule FilterRule, slot int) compiledFilterRule {
 		query:      searchtext.CompileLower(strings.ToLower(trimmed)),
 	}
 	if rule.Operator == "in" || rule.Operator == "inExact" {
+		if len(rule.ValueIDs) != 0 {
+			compiled.keys = make(map[filterKey]struct{}, len(rule.ValueIDs))
+			for _, id := range rule.ValueIDs {
+				if key, ok := parseFilterKey(id, rule.Operator == "inExact"); ok {
+					compiled.keys[key] = struct{}{}
+				}
+			}
+		}
 		if rule.Operator == "in" {
 			compiled.allowed = make(map[string]struct{}, len(rule.Values))
 		}
@@ -153,8 +163,14 @@ func validatedFilterKeys(idx *SheetIndex, rules []FilterRule, opts FilterOptions
 			return nil, errors.New("不支持的筛选条件")
 		}
 		set := rule.Operator == "in" || rule.Operator == "inExact"
-		if set && (len(rule.Values) == 0 || len(rule.Values) > formats.FilterSetValues) {
+		count := len(rule.Values) + len(rule.ValueIDs)
+		if set && (count == 0 || count > formats.FilterSetValues) {
 			return nil, errors.New("筛选值清单为空或过长")
+		}
+		for _, id := range rule.ValueIDs {
+			if _, ok := parseFilterKey(id, false); !set || !ok {
+				return nil, errors.New("筛选选项标识无效")
+			}
 		}
 		if !set && rule.Operator != "blank" && rule.Operator != "notBlank" && strings.TrimSpace(rule.Value) == "" {
 			return nil, errors.New("筛选值不能为空")

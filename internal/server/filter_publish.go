@@ -6,6 +6,8 @@ import (
 	"sort"
 	"time"
 
+	"excellens/internal/querycache"
+	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
 
@@ -23,6 +25,28 @@ func failFilterJob(job *FilterJob, err error) {
 // independent consumers alive after clearing, reopening or pruning this owner.
 func (a *App) publishFilterResult(wb *workbook.Workbook, meta workbook.SheetMeta, idx *workbook.SheetIndex, rules []workbook.FilterRule, opts workbook.FilterOptions, matches *workbook.RowOrder, job *FilterJob) {
 	result := &FilterResult{ID: job.ID, Sheet: meta.Name, SheetPath: meta.Path, Rows: matches, Sorted: opts.SortColumn > 0 || len(opts.SortKeys) > 0, Created: time.Now(), Spec: newFilterSpec(rules, opts)}
+	size, err := matches.RetainedHeapBytes()
+	if err != nil {
+		result.close()
+		failFilterJob(job, err)
+		return
+	}
+	size += 4096
+	for _, rule := range rules {
+		size += int64(len(rule.Operator) + len(rule.Value) + 128)
+		for _, values := range [][]string{rule.Values, rule.ValueIDs} {
+			size += int64(cap(values)) * 16
+			for _, value := range values {
+				size += int64(len(value) + 16)
+			}
+		}
+	}
+	result.charge = querycache.Shared.Reserve(size)
+	if result.charge == nil {
+		result.close()
+		failFilterJob(job, taskmanager.ErrBudgetExceeded)
+		return
+	}
 	result.PinnedPositions = make([]int, 0)
 	for row := 1; row <= 30; row++ {
 		if at, found := result.position(idx, row); found {

@@ -1,8 +1,10 @@
 package workbook
 
 import (
-	"sync"
 	"sync/atomic"
+	"weak"
+
+	"excellens/internal/querycache"
 )
 
 // Query-only column store: immutable, short-lived, bounded RAM cache keyed by
@@ -15,22 +17,24 @@ const (
 )
 
 type columnCacheKey struct {
-	idx    *SheetIndex
+	idx    weak.Pointer[SheetIndex]
 	column int
 }
 type cachedColumn struct {
-	values      []string
-	codes       []uint32
-	dictionary  []string
-	lookup      map[string]uint32
-	lookupBytes int64
-	raw         map[int]string // sparse: numeric raw values differing from display
-	rawBytes    int64
+	values         []string
+	codes          []uint32
+	dictionary     []string
+	frequencies    []codeFrequency // first-seen order, for one complete data suffix
+	frequencyStart int
+	optionIDs      []string // optional stable keys, indexed by dictionary code and immutable after publication
+	lookup         map[string]uint32
+	lookupBytes    int64
+	raw            map[int]string // sparse: numeric raw values differing from display
+	rawBytes       int64
 	// 0: no source cell; 1: other value cell; 2: text; 3: numeric cell. This preserves
 	// blank-vs-missing and numeric-identifier semantics on repeated queries.
 	kind  []byte
 	bytes int64
-	used  uint64
 }
 
 func (v *cachedColumn) length() int {
@@ -52,34 +56,29 @@ func estimatedColumnBytes(rows int) int64 {
 	return int64(rows) * 17
 }
 
+type columns = querycache.Cache[columnCacheKey, *cachedColumn]
 type columnCacheState struct {
-	mu    sync.Mutex
-	items map[columnCacheKey]*cachedColumn
-	size  int64
-	tick  uint64
+	store atomic.Pointer[columns]
 }
 
 func (w *Workbook) cachedColumns(idx *SheetIndex, columns []int) ([]*cachedColumn, bool) {
-	c := &w.columnCache
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	views := make([]*cachedColumn, len(columns))
-	allCached := true
+	cache := w.columnCache.store.Load()
+	if cache == nil {
+		return views, len(columns) == 0
+	}
+	key := columnCacheKey{idx: weak.Make(idx)}
+	all := true
 	for slot, col := range columns {
-		v := c.items[columnCacheKey{idx: idx, column: col}]
-		if v == nil || v.length() != idx.RowCount() {
-			allCached = false
+		key.column = col
+		v, ok := cache.Get(key)
+		if !ok || v.length() != idx.RowCount() {
+			all = false
 			continue
 		}
 		views[slot] = v
 	}
-	c.tick++
-	for _, v := range views {
-		if v != nil {
-			v.used = c.tick
-		}
-	}
-	return views, allCached
+	return views, all
 }
 
 func (w *Workbook) cacheColumn(idx *SheetIndex, col int, v *cachedColumn) {
@@ -94,43 +93,26 @@ func (w *Workbook) cacheColumn(idx *SheetIndex, col int, v *cachedColumn) {
 	if v.bytes <= 0 || v.bytes > columnCachePerColumnLimit {
 		return
 	}
-	c := &w.columnCache
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.items == nil {
-		c.items = make(map[columnCacheKey]*cachedColumn)
-	}
-	key := columnCacheKey{idx: idx, column: col}
-	if old := c.items[key]; old != nil {
-		// An existing fully published column is already immutable and valid.
-		return
-	}
-	for c.size+v.bytes > columnCacheBudget && len(c.items) > 0 {
-		var oldest columnCacheKey
-		var tick = ^uint64(0)
-		for k, item := range c.items {
-			if item.used < tick {
-				oldest = k
-				tick = item.used
-			}
+	cache := w.columnCache.store.Load()
+	if cache == nil {
+		fresh := querycache.New[columnCacheKey, *cachedColumn](querycache.Shared, columnCacheBudget, 0)
+		if !w.columnCache.store.CompareAndSwap(nil, fresh) {
+			cache = w.columnCache.store.Load()
+		} else {
+			cache = fresh
 		}
-		c.size -= c.items[oldest].bytes
-		delete(c.items, oldest)
 	}
-	c.tick++
-	v.used = c.tick
-	c.items[key] = v
-	c.size += v.bytes
+	key := columnCacheKey{idx: weak.Make(idx), column: col}
+	if _, ok := cache.Get(key); !ok {
+		cache.Put(key, v, v.bytes+int64(cap(v.dictionary)-len(v.dictionary))*16+512)
+	}
 }
 
-func (w *Workbook) clearColumnCache() {
-	c := &w.columnCache
-	c.mu.Lock()
-	c.items = nil
-	c.size = 0
-	c.tick = 0
-	c.mu.Unlock()
-}
+func (w *Workbook) clearColumnCache() { w.columnCache.store.Load().Clear() }
+
+// ReleaseQueryCache drops derived columns without invalidating any live index
+// or scan. A background reader can finish using the immutable data it borrowed.
+func (w *Workbook) ReleaseQueryCache() { w.clearColumnCache() }
 
 func beginColumnCache(rows int) *cachedColumn {
 	// Slice headers themselves cost 16 bytes per value on Windows x64.

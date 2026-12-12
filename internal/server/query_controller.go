@@ -4,16 +4,20 @@ import (
 	"context"
 	"sync"
 	"time"
+	"unsafe"
 
+	"excellens/internal/formats"
+	"excellens/internal/querycache"
 	"excellens/internal/searchresults"
+	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
 
 // Each workbook binding owns its queries, filtered orders and row-view leases.
 // Registration and detachment use the same session mutex as the workbook switch.
 type queryController struct {
-	navigationCache         map[string][]occupiedRun
-	distinctCache           map[string]DistinctCache
+	navigationCache         *querycache.Cache[string, []occupiedRun]
+	distinctCache           *querycache.Cache[distinctKey, DistinctCache]
 	indexJobs               map[string]*IndexJob
 	indexBySheet            map[string]string
 	conditionalStatsJobs    map[string]*ConditionalStatsJob
@@ -28,8 +32,8 @@ type queryController struct {
 
 func newQueryController() queryController {
 	return queryController{
-		navigationCache:         make(map[string][]occupiedRun),
-		distinctCache:           make(map[string]DistinctCache),
+		navigationCache:         querycache.New[string, []occupiedRun](querycache.Shared, navigationCacheBudget, 16),
+		distinctCache:           querycache.New[distinctKey, DistinctCache](querycache.Shared, formats.FilterOptionCacheBytes, formats.FilterOptionCacheEntries),
 		indexJobs:               make(map[string]*IndexJob),
 		indexBySheet:            make(map[string]string),
 		conditionalStatsJobs:    make(map[string]*ConditionalStatsJob),
@@ -82,6 +86,8 @@ func (q *queryController) cancelLocked() {
 // registries belong to the caller and can be drained without holding that lock.
 func (q *queryController) detachLocked() queryController {
 	q.cancelLocked()
+	q.navigationCache.Clear()
+	q.distinctCache.Clear()
 	old := *q
 	*q = newQueryController()
 	return old
@@ -96,7 +102,7 @@ func (q *queryController) waitAndRelease() {
 	}
 	for _, job := range q.searchJobs {
 		<-job.done
-		job.Results.Close()
+		job.closeResults()
 	}
 	for _, job := range q.filterJobs {
 		<-job.done
@@ -170,6 +176,7 @@ type FilterJob struct {
 }
 
 type FilterResult struct {
+	charge          *querycache.Lease
 	ID              string
 	Sheet           string
 	SheetPath       string
@@ -180,12 +187,19 @@ type FilterResult struct {
 	Spec            filterSpec // only rules which produced this immutable order
 }
 
+type distinctKey struct {
+	fingerprint, path string
+	column, header    int
+}
+
 type DistinctCache struct {
+	ID        string
 	Items     []workbook.DistinctValue
 	Truncated bool
 }
 
 type SearchJob struct {
+	charge      *querycache.Lease
 	Full        bool
 	Ticket      string
 	Results     *searchresults.Store
@@ -212,4 +226,28 @@ type SearchJob struct {
 	ctx         context.Context
 	done        chan struct{}
 	checkpoint  *taskCheckpointRun
+}
+
+// A quick result is held for polling, reuse and background handoff. Disk
+// searches have their own file quota. Caller owns the job or holds job.mu.
+func (job *SearchJob) retainMatchesLocked() bool {
+	if job.Full || job.charge != nil || len(job.Matches) == 0 {
+		return true
+	}
+	size := int64(1024+len(job.Query)) + int64(cap(job.Matches))*int64(unsafe.Sizeof(workbook.SearchResult{}))
+	for _, hit := range job.Matches {
+		size += int64(len(hit.Ref) + len(hit.Value) + len(hit.Formula) + len(hit.Sheet) + 64)
+	}
+	job.charge = querycache.Shared.Reserve(size)
+	if job.charge == nil {
+		job.Status, job.Error, job.Matches = "error", taskmanager.ErrBudgetExceeded.Error(), nil
+		return false
+	}
+	return true
+}
+
+// The completion channel has closed before the registry drops ownership.
+func (job *SearchJob) closeResults() {
+	job.charge.Close()
+	job.Results.Close()
 }

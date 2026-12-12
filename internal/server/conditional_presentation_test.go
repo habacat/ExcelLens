@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -73,7 +74,7 @@ func TestConditionalXLSXPublicationFailureAndLateCancellationKeepExistingFilesAn
 			name = phase + ".xlsx"
 		}
 		sentinel := errors.New("disk-full write failure")
-		err := publishExportFile(job, name, func(tmp *os.File) error {
+		err := publishExportFile(job, name, func(tmp io.Writer) error {
 			if err := excelExport.Write(ctx, tmp, w, []excelExport.Selection{selection}, excelExport.Options{Format: "xlsx", Mode: "values", Styles: true}, nil); err != nil {
 				return err
 			}

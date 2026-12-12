@@ -70,7 +70,7 @@ func (set *backgroundResults) attach(a *App) {
 }
 func (set *backgroundResults) close() {
 	for _, j := range set.searches {
-		j.Results.Close()
+		j.closeResults()
 	}
 	for _, j := range set.orders {
 		j.close()
@@ -204,7 +204,7 @@ func (s *browserSession) manageResult(action, kind, id string, protect, otherPag
 			done, cancel = j.done, j.cancel
 			remove = func() {
 				delete(set.searches, id)
-				j.Results.Close()
+				j.closeResults()
 			}
 		}
 	case "filter":

@@ -455,12 +455,15 @@ export interface ConditionalStatsStatusResponse {
 }
 
 export interface DistinctValue {
+  readonly valueId?: string;
   readonly value: string;
   readonly count: number;
 }
 
 /** @httpResponse FilterDistinctResponse */
 export interface FilterDistinctResponse {
+  readonly setId?: string;
+  readonly indices?: readonly number[];
   readonly values?: readonly DistinctValue[] | null;
   readonly truncated: boolean;
   readonly cached: boolean;
@@ -604,12 +607,7 @@ export interface SearchStatusResponse {
   readonly downloadUrl?: string;
 }
 
-export interface AutoFilterRule {
-  readonly column: number;
-  readonly operator: string;
-  readonly value?: string;
-  readonly values?: readonly string[];
-}
+export type AutoFilterRule = Omit<SourceFilterRule, 'value'> & { readonly value?: string };
 
 export interface AutoFilterState {
   row: number;

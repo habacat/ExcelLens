@@ -41,6 +41,7 @@ const isSourceFilterRule = /* @__PURE__ */ object({
   value: text,
 }, {
   values: /* @__PURE__ */ array(text),
+  valueIds: /* @__PURE__ */ array(text),
 });
 const isSourceSortKey = /* @__PURE__ */ object({
   column: numeric,
@@ -1900,11 +1901,15 @@ const isFileFormatsConfig = /* @__PURE__ */ object({
 const isDistinctValue = /* @__PURE__ */ object({
   value: text,
   count: numeric,
-}, {});
+}, {
+  valueId: text,
+});
 const isFilterDistinctResponse = /* @__PURE__ */ object({
   truncated: bool,
   cached: bool,
 }, {
+  setId: text,
+  indices: /* @__PURE__ */ array(numeric),
   values: /* @__PURE__ */ oneOf(nil, /* @__PURE__ */ array(isDistinctValue)),
 });
 const isFilterLocateResponse = /* @__PURE__ */ object({

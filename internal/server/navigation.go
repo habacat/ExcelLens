@@ -28,8 +28,7 @@ func (a *App) columnOccupied(ctx context.Context, wb *workbook.Workbook, idx *wo
 	lookup := func() ([]occupiedRun, bool) {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
-		found, ok := a.navigationCache[key]
-		return found, ok
+		return a.navigationCache.Get(key)
 	}
 	if found, ok := lookup(); ok {
 		return found, nil
@@ -77,20 +76,9 @@ func (a *App) columnOccupied(ctx context.Context, wb *workbook.Workbook, idx *wo
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	bytes := cap(occupied) * 2 * (strconv.IntSize / 8)
-	if bytes <= navigationCacheBudget && a.wb == wb {
-		used := 0
-		for _, runs := range a.navigationCache {
-			used += cap(runs) * 2 * (strconv.IntSize / 8)
-		}
-		for k, runs := range a.navigationCache {
-			if used+bytes <= navigationCacheBudget && len(a.navigationCache) < 16 {
-				break
-			}
-			used -= cap(runs) * 2 * (strconv.IntSize / 8)
-			delete(a.navigationCache, k)
-		}
-		a.navigationCache[key] = occupied
+	if a.wb == wb && !a.maintenance && wb.GetCachedIndex(idx.SheetPath) == idx {
+		size := int64(cap(occupied)*2*(strconv.IntSize/8) + len(key) + 512)
+		a.navigationCache.Put(key, occupied, size)
 	}
 	return occupied, nil
 }

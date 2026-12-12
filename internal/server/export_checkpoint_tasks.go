@@ -2,8 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
-	"os"
 
 	"excellens/internal/checkpoint"
 	excelExport "excellens/internal/export"
@@ -121,7 +121,7 @@ func (a *App) finishCheckpointExport(job *ExportJob, lease *checkpoint.Lease) {
 	}
 	progress(total, total, "stage.task.assemblyExportFile")
 	name := sourceExportName(journal.SourceName(), journal.spec.Scope, journal.spec.Sheets[0].Name, job.ID, journal.spec.Options.Format)
-	err = publishExportFile(job, name, func(tmp *os.File) error {
+	err = publishExportFile(job, name, func(tmp io.Writer) error {
 		if err := excelExport.AssembleResume(job.ctx, tmp, job.wb, input.selections, journal.spec.Options, journal); err != nil {
 			return err
 		}

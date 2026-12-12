@@ -38,6 +38,7 @@ var allowedInternalImports = map[string][]string{
 	"onlinedb":      {"formats", "i18n", "sheetsql"},
 	"opc":           {},
 	"printing":      {"workbook", "formats"},
+	"querycache":    {"formats"},
 	"recipe":        {"analysis", "sourceview"},
 	"reconcile":     {"analysis", "workbook", "formats"},
 	"recovery":      {},
@@ -49,7 +50,7 @@ var allowedInternalImports = map[string][]string{
 	"searchservice": {"searchresults", "workbook", "checkpoint", "formats"},
 	"savedconfig":   {},
 	"transferjobs":  {"savedconfig", "localstore", "i18n"},
-	"server":        {"searchresults", "searchservice", "searchtext", "savedconfig", "transferjobs", "localstore", "browserlease", "analysis", "archives", "calculator", "export", "printing", "clustering", "composition", "formats", "i18n", "onlinedb", "searchdsl", "sheetsql", "ui", "workbook", "buildinfo", "valueconv", "recovery", "checkpoint", "reconcile", "recipe", "sourceview", "editdoc", "editfile", "taskmanager"},
+	"server":        {"querycache", "fileidentity", "searchresults", "searchservice", "searchtext", "savedconfig", "transferjobs", "localstore", "browserlease", "analysis", "archives", "calculator", "export", "printing", "clustering", "composition", "formats", "i18n", "onlinedb", "searchdsl", "sheetsql", "ui", "workbook", "buildinfo", "valueconv", "recovery", "checkpoint", "reconcile", "recipe", "sourceview", "editdoc", "editfile", "taskmanager"},
 	"shellmenu":     {"formats", "i18n"},
 	"sourceview":    {"formats"},
 	"styles":        {"formats", "excelformula"},
@@ -58,7 +59,7 @@ var allowedInternalImports = map[string][]string{
 	"ui":            {"formats", "buildinfo", "i18n"},
 	"valueconv":     {},
 	"zipread":       {},
-	"workbook":      {"zipread", "conditional", "excelformula", "rowindex", "styles", "searchresults", "searchtext", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
+	"workbook":      {"querycache", "zipread", "conditional", "excelformula", "rowindex", "styles", "searchresults", "searchtext", "fileidentity", "formats", "localstore", "searchdsl", "sourceview"},
 }
 
 var allowedCommandImports = map[string][]string{

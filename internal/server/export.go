@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,7 +32,7 @@ type ExportJob struct {
 	Error       string
 	FileName    string
 	FilePath    string
-	fileInfo    os.FileInfo
+	proof       *exportProof
 	Format      string
 	TaskID      string
 	Progress    float64
@@ -286,7 +287,7 @@ func (a *App) runExport(req exportRequest, rows *exportRowSource, job *ExportJob
 		return
 	}
 	name := sourceExportName(workbookDisplayName(job.wb), req.Scope, req.Sheet, job.ID, req.Format)
-	err = publishExportFile(job, name, func(tmp *os.File) error {
+	err = publishExportFile(job, name, func(tmp io.Writer) error {
 		return excelExport.Write(job.ctx, tmp, job.wb, selections, opts, func(done, total int64, stage string) {
 			job.mu.Lock()
 			job.DoneRows = done
@@ -433,13 +434,13 @@ func (a *App) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	job.mu.RLock()
 	valid := job.Status == "done" && tokensEqual(ticket, job.Ticket) && job.FilePath != ""
-	info, path, name := job.fileInfo, job.FilePath, job.FileName
+	proof, path, name := job.proof, job.FilePath, job.FileName
 	job.mu.RUnlock()
 	if !valid {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	file, err := openPublishedExport(path, info)
+	file, err := openPublishedExport(r, path, proof)
 	if err != nil {
 		writeMessage(w, http.StatusConflict, "service.export.fileChanged")
 		return
@@ -447,7 +448,7 @@ func (a *App) handleExportDownload(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = file.Close() }()
 	w.Header().Set("Content-Disposition", `attachment; filename="ExcelLens-export`+safeASCIIExt(name)+`"; filename*=UTF-8''`+url.PathEscape(name))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(w, r, name, info.ModTime(), file)
+	http.ServeContent(w, r, name, proof.info.ModTime(), file)
 }
 
 func (a *App) handleExportFolder(w http.ResponseWriter, r *http.Request) {
