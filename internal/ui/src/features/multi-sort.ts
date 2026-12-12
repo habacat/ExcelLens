@@ -192,19 +192,11 @@ export class MultiSort {
       return;
     }
     requireDialog('multiSortDialog').close();
-    if (this.s.sheet) {
-      this.s.sortKeysBySheet.set(this.s.sheet, args.keys);
-      this.s.sortHeaderBySheet.set(this.s.sheet, args.header);
-    }
     await this.submit(args.keys, args.header);
   }
 
   async reset(): Promise<void> {
     requireDialog('multiSortDialog').close();
-    if (this.s.sheet) {
-      this.s.sortKeysBySheet.delete(this.s.sheet);
-      this.s.sortHeaderBySheet.delete(this.s.sheet);
-    }
     await this.clear();
   }
 }

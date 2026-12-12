@@ -237,6 +237,8 @@ const (
 	FilterOptionBytes          = 32 << 20
 	FilterOptionCacheBytes     = 64 << 20
 	FilterOptionCacheEntries   = 64
+	FilterResponseSlots        = 4
+	FilterResponseBytes        = 96 << 20
 	QueryCacheBytes            = 256 << 20
 	// XLSX snapshots keep source style IDs and bound additional palette work.
 	XLSXStylePartBytes    = 64 << 20

@@ -41,12 +41,6 @@ func (a *App) publishFilterResult(wb *workbook.Workbook, meta workbook.SheetMeta
 			}
 		}
 	}
-	result.charge = querycache.Shared.Reserve(size)
-	if result.charge == nil {
-		result.close()
-		failFilterJob(job, taskmanager.ErrBudgetExceeded)
-		return
-	}
 	result.PinnedPositions = make([]int, 0)
 	for row := 1; row <= 30; row++ {
 		if at, found := result.position(idx, row); found {
@@ -57,8 +51,15 @@ func (a *App) publishFilterResult(wb *workbook.Workbook, meta workbook.SheetMeta
 	a.mu.Lock()
 	published := a.wb == wb && job.ctx.Err() == nil && !a.maintenance
 	if published {
+		result.charge = reserveFilterResultLocked(querycache.Shared, a.filterResults, size)
+		if result.charge == nil {
+			a.mu.Unlock()
+			result.close()
+			failFilterJob(job, taskmanager.ErrBudgetExceeded)
+			return
+		}
 		a.filterResults[result.ID] = result
-		pruneFilterResultsLocked(a.filterResults, 4)
+		pruneFilterResultsLocked(a.filterResults, 4, result.ID)
 	}
 	a.mu.Unlock()
 	if !published {
@@ -70,4 +71,38 @@ func (a *App) publishFilterResult(wb *workbook.Workbook, meta workbook.SheetMeta
 	job.Status, job.Stage, job.Progress = "done", "stage.task.filterCompleted", 100
 	job.Scanned, job.ResultID = job.Total, result.ID
 	job.mu.Unlock()
+}
+
+// Before the next grid commits, the latest result on each sheet may still be
+// its visible order even if there is no in-flight request. Older results are
+// history only when no view, export or other snapshot is borrowing them.
+func reserveFilterResultLocked(b *querycache.Budget, results map[string]*FilterResult, size int64) *querycache.Lease {
+	if lease := b.Reserve(size); lease != nil {
+		return lease
+	}
+	latest := make(map[string]*FilterResult)
+	for _, r := range results {
+		old := latest[r.SheetPath]
+		if old == nil || r.Created.After(old.Created) {
+			latest[r.SheetPath] = r
+		}
+	}
+	var history []*FilterResult
+	for _, r := range results {
+		if r.Created.Before(latest[r.SheetPath].Created) {
+			history = append(history, r)
+		}
+	}
+	sort.Slice(history, func(i, j int) bool { return history[i].Created.Before(history[j].Created) })
+	charges := make([]*querycache.Lease, len(history))
+	for i, r := range history {
+		charges[i] = r.charge
+	}
+	lease, dropped := b.ReserveReplacing(size, charges)
+	for _, i := range dropped {
+		old := history[i]
+		delete(results, old.ID)
+		old.close()
+	}
+	return lease
 }

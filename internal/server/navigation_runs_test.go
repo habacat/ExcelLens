@@ -57,7 +57,8 @@ func TestNavigationDenseColumnCompactsAndCachedJumpDoesNotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs, err := a.columnOccupied(context.Background(), wb, idx, 1)
+	runs, first, err := a.columnOccupied(context.Background(), wb, idx, 1)
+	defer first.Close()
 	if err != nil || !reflect.DeepEqual(runs, []occupiedRun{{1, 20001}}) {
 		t.Fatalf("dense column not compressed: %v %v", runs, err)
 	}
@@ -69,10 +70,12 @@ func TestNavigationDenseColumnCompactsAndCachedJumpDoesNotRead(t *testing.T) {
 	a.querySem <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := a.columnOccupied(ctx, wb, idx, 1); err != nil || !reflect.DeepEqual(got, runs) {
+	got, hit, err := a.columnOccupied(ctx, wb, idx, 1)
+	defer hit.Close()
+	if err != nil || !reflect.DeepEqual(got, runs) {
 		t.Fatal("cached jump performed I/O or waited for a scan permit", got, err)
 	}
-	if _, err := a.columnOccupied(ctx, wb, idx, 2); !errors.Is(err, context.Canceled) {
+	if _, _, err := a.columnOccupied(ctx, wb, idx, 2); !errors.Is(err, context.Canceled) {
 		t.Fatal("queued navigation ignored cancellation", err)
 	}
 }

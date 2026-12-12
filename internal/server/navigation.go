@@ -12,6 +12,7 @@ import (
 
 	"excellens/internal/formats"
 	"excellens/internal/i18n"
+	"excellens/internal/querycache"
 	"excellens/internal/workbook"
 )
 
@@ -23,26 +24,26 @@ var errNavigationSourceChanged = i18n.Error("service.navigation.workbookSwitched
 
 // A dense column is represented by one run. A cold scan uses one descriptor;
 // cached jumps search runs rather than walking every cell of a dense region.
-func (a *App) columnOccupied(ctx context.Context, wb *workbook.Workbook, idx *workbook.SheetIndex, column int) ([]occupiedRun, error) {
+func (a *App) columnOccupied(ctx context.Context, wb *workbook.Workbook, idx *workbook.SheetIndex, column int) ([]occupiedRun, *querycache.Lease, error) {
 	key := wb.Fingerprint + "|" + idx.SheetPath + "|" + strconv.Itoa(column)
-	lookup := func() ([]occupiedRun, bool) {
+	lookup := func() ([]occupiedRun, *querycache.Lease) {
 		a.mu.RLock()
 		defer a.mu.RUnlock()
-		return a.navigationCache.Get(key)
+		return a.navigationCache.Borrow(key)
 	}
-	if found, ok := lookup(); ok {
-		return found, nil
+	if found, loan := lookup(); loan != nil {
+		return found, loan, nil
 	}
 	release, err := a.lockQueryRead(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer release()
 	if a.currentWorkbook() != wb || wb.GetCachedIndex(idx.SheetPath) != idx {
-		return nil, errNavigationSourceChanged
+		return nil, nil, errNavigationSourceChanged
 	}
-	if found, ok := lookup(); ok {
-		return found, nil
+	if found, loan := lookup(); loan != nil {
+		return found, loan, nil
 	}
 	var positions iter.Seq[int] = func(yield func(int) bool) {
 		for i := 0; i < idx.RowCount(); i++ {
@@ -72,15 +73,15 @@ func (a *App) columnOccupied(ctx context.Context, wb *workbook.Workbook, idx *wo
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.wb == wb && !a.maintenance && wb.GetCachedIndex(idx.SheetPath) == idx {
 		size := int64(cap(occupied)*2*(strconv.IntSize/8) + len(key) + 512)
-		a.navigationCache.Put(key, occupied, size)
+		return occupied, a.navigationCache.PutAndBorrow(key, occupied, size), nil
 	}
-	return occupied, nil
+	return occupied, nil, nil
 }
 
 func runBoundaryJump(runs []occupiedRun, start, dir, lo, hi int) int {
@@ -213,7 +214,8 @@ func (a *App) handleNavigate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		releaseCache()
-		occupied, err := a.columnOccupied(r.Context(), wb, idx, col)
+		occupied, loan, err := a.columnOccupied(r.Context(), wb, idx, col)
+		defer loan.Close()
 		if err != nil {
 			if r.Context().Err() != nil {
 				return

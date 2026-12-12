@@ -1,0 +1,48 @@
+{
+  "version": "1.26.2",
+  "os": "windows",
+  "go": "go1.27.4",
+  "result": "PASS",
+  "steps": [
+    {
+      "name": "project metadata, documentation and package boundaries",
+      "result": "PASS",
+      "durationMs": 1261
+    },
+    {
+      "name": "offline vendored dependency resolution",
+      "result": "PASS",
+      "durationMs": 2516
+    },
+    {
+      "name": "Go tests",
+      "result": "PASS",
+      "durationMs": 128181
+    },
+    {
+      "name": "Go vet",
+      "result": "PASS",
+      "durationMs": 12747
+    },
+    {
+      "name": "Frontend TypeScript typecheck, lint, architecture, bundle and tests",
+      "result": "PASS",
+      "durationMs": 116947
+    },
+    {
+      "name": "third-party license notices",
+      "result": "PASS",
+      "durationMs": 501
+    },
+    {
+      "name": "generated function catalog",
+      "result": "PASS",
+      "durationMs": 674
+    },
+    {
+      "name": "Go race detector",
+      "result": "PASS",
+      "durationMs": 234552
+    }
+  ]
+}

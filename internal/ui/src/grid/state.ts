@@ -252,11 +252,19 @@ export interface SearchSessionState {
   selected: number;
 }
 
+export interface FilterViewport {
+  readonly filterId: string;
+  readonly matchedRows: number;
+  readonly rows: RowViewState | null;
+  readonly visibility?: RowVisibility | null;
+}
+
 export interface PendingFilterSpec {
   readonly sheet: string;
   readonly rules: readonly SourceFilterRule[];
-  readonly options: Readonly<Record<string, unknown>>;
+  readonly options: Partial<Omit<SourceFilterSpec, 'rules'>> & { readonly recoverable?: boolean };
   readonly restore?: SourceFilterSpec;
+  readonly draft?: AutoFilterState;
 }
 
 export interface WorkbookState {

@@ -23,6 +23,7 @@ import type { SelectionHighlight } from './multi-selection.ts';
 import { hyperlinkVisitKey } from './navigation.ts';
 import { RowVisibility } from './row-visibility.ts';
 import type {
+  FilterViewport,
   GridCellElement,
   ViewportEntry,
   ViewportRequest,
@@ -298,8 +299,8 @@ export class ViewportPipeline {
     return this.d.geometry.cols.paintOffset(col, this.scale(), window.devicePixelRatio || 1);
   }
 
-  rowAtOffset(y: number): number {
-    return this.d.S.filtered
+  rowAtOffset(y: number, filtered = this.d.S.filtered): number {
+    return filtered
       ? Math.max(1, Math.floor(y / this.rowHeight()) + 1)
       : this.d.geometry.rows.at(Math.max(0, y) / this.scale());
   }
@@ -336,14 +337,14 @@ export class ViewportPipeline {
       : Math.max(0, last - first + 1);
   }
 
-  filteredBodyCount(): number {
-    const { S, getFrozenPanes } = this.d;
-    if (S.rowView?.filterId === S.filterId) {
-      const pinnedRows = getFrozenPanes().effective().rows;
-      const pinnedCount = (S.rowView.matchedPinnedRows ?? []).filter((r) => r <= pinnedRows).length;
-      return Math.max(0, S.rowView.totalRows - pinnedCount);
+  filteredBodyCount(candidate?: FilterViewport, pinnedRows = this.d.getFrozenPanes().effective().rows): number {
+    const { S } = this.d;
+    const rows = candidate ? candidate.rows : S.rowView;
+    if (rows?.filterId === (candidate?.filterId ?? S.filterId)) {
+      const pinnedCount = (rows.matchedPinnedRows ?? []).filter((r) => r <= pinnedRows).length;
+      return Math.max(0, rows.totalRows - pinnedCount);
     }
-    return S.filterTotal;
+    return candidate?.matchedRows ?? S.filterTotal;
   }
 
   sheetHeight(count: number): number {
@@ -522,32 +523,36 @@ export class ViewportPipeline {
     };
   }
 
-  getViewportRequest(): ViewportRequest {
+  getViewportRequest(candidate?: FilterViewport): ViewportRequest {
     const { S, motion, getFrozenPanes } = this.d;
     const grid = requireEl('grid');
     const gridSize = readGridClientSize(grid);
     const pinned = getFrozenPanes().effective();
     const w = Math.max(1, gridSize.width - this.rowHeadWidth);
     const h = Math.max(1, gridSize.height - this.headerHeight());
-    const top = this.getVirtualScrollTop();
-    const left = grid.scrollLeft;
+    const top = candidate ? 0 : this.getVirtualScrollTop();
+    const left = candidate ? 0 : grid.scrollLeft;
     const ph = this.sourceRowTop(pinned.rows + 1);
     const pw = this.colLeft(pinned.cols + 1);
-    if (S.filtered) S.filterTotal = this.filteredBodyCount();
-    const rowOrder = S.filtered ? null : S.rowVisibility;
+    const filtered = candidate ? Boolean(candidate.filterId) : S.filtered;
+    const rows = candidate ? candidate.rows : S.rowView;
+    const rowOrder = filtered ? null : candidate?.visibility ?? S.rowVisibility;
     const colOrder = this.columnOrder();
-    const rowCount = S.filtered ? S.filterTotal : this.visibleSourceCount(1, S.maxRow);
+    const rowCount = filtered
+      ? this.filteredBodyCount(candidate, pinned.rows)
+      : rowOrder?.count(1, S.maxRow) ?? S.maxRow;
+    if (!candidate && filtered) S.filterTotal = rowCount;
     const colCount = colOrder ? colOrder.length : S.maxCol;
     const rowRank = (px: number): number => {
-      const row = this.rowAtOffset(px);
+      const row = this.rowAtOffset(px, filtered);
       return Math.min(rowCount || 1, rowOrder ? rowOrder.before(row) + 1 : row);
     };
     const colRank = (px: number): number => {
       const col = this.colAtOffset(px);
       return Math.min(colCount || 1, colOrder ? colOrder.before(col) + 1 : col);
     };
-    const y0 = top + (S.filtered ? 0 : ph);
-    const y1 = top + h - (S.filtered ? ph : 0);
+    const y0 = top + (filtered ? 0 : ph);
+    const y1 = top + h - (filtered ? ph : 0);
     const x0 = left + pw;
     const x1 = left + w;
     const v1 = rowRank(y0);
@@ -561,7 +566,7 @@ export class ViewportPipeline {
     const position: ViewportRequestPosition = {
       x: left,
       y: top,
-      physical: grid.scrollTop,
+      physical: candidate ? 0 : grid.scrollTop,
       w: w + this.rowHeadWidth,
       h: h + this.headerHeight(),
       pinned,
@@ -574,10 +579,10 @@ export class ViewportPipeline {
       workbookKey: S.workbookKey,
       sheet: S.sheet,
       context: this.viewportContext(),
-      filtered: S.filtered,
-      filterId: S.filtered ? S.filterId : '',
-      viewId: S.rowView?.id ?? '',
-      excludeThroughRow: S.filtered ? pinned.rows : 0,
+      filtered,
+      filterId: candidate?.filterId ?? (filtered ? S.filterId : ''),
+      viewId: rows?.id ?? '',
+      excludeThroughRow: filtered ? pinned.rows : 0,
       rowOrder,
       colOrder,
       rowCount,
@@ -599,7 +604,7 @@ export class ViewportPipeline {
     const now = performance.now();
     const lead = motion.predict(w, h, now);
     const moving =
-      motion.time !== null &&
+      !candidate && motion.time !== null &&
       now - motion.time < 280 &&
       Math.abs(motion.dx) < w * 1.5 &&
       Math.abs(motion.dy) < h * 1.5;
@@ -671,7 +676,7 @@ export class ViewportPipeline {
         req.mountColStart ?? req.startCol,
         right,
       )) {
-        if (!this.activeMerge(m.row, m.col) || S.hiddenColumns.has(m.col)) continue;
+        if (!this.activeMerge(m.row, m.col, req) || S.hiddenColumns.has(m.col)) continue;
         if (m.row < req.displayStart || m.col < req.startCol) {
           let list = anchors.get(m.row);
           if (!list) {
@@ -683,7 +688,7 @@ export class ViewportPipeline {
         for (const r of [m.row, m.endRow]) {
           for (const c of [m.col, m.endCol]) {
             if (
-              !this.rowVisible(r) ||
+              (req.rowOrder && !req.rowOrder.visible(r)) ||
               S.hiddenColumns.has(c) ||
               (r >= req.displayStart && r <= req.displayEnd && c >= req.startCol && c <= right)
             ) {
@@ -759,7 +764,9 @@ export class ViewportPipeline {
     return { request: projected.request, data, bounds, bytes: estimateViewportBytes(data) };
   }
 
-  private planViewport(request: ViewportRequest, needCurrent: boolean): Promise<ViewportEntry[]> {
+  private planViewport(
+    request: ViewportRequest, needCurrent: boolean, scheduler = this.scheduler,
+  ): Promise<ViewportEntry[]> {
     const { S, tiles, motion } = this.d;
     const tileRows = request.tileRows ?? 32;
     const tileCols = request.tileCols ?? 16;
@@ -798,6 +805,12 @@ export class ViewportPipeline {
       for (let r = currentMinR; r <= reqR2; r += tileRows) {
         for (let c = currentMinC; c <= reqC2; c += tileCols) add(current, r, c);
       }
+    }
+    // A staged filter has no speculative work and must not cancel requests
+    // for the currently displayed grid while the user is still scrolling it.
+    if (scheduler !== this.scheduler) {
+      const results = scheduler.plan(current, []);
+      return results.then((items) => resident.concat(items.filter((e): e is ViewportEntry => Boolean(e))));
     }
     if (!needCurrent && motion.time !== null) {
       for (let r = currentMinR; r <= reqR2; r += tileRows) {
@@ -981,6 +994,11 @@ export class ViewportPipeline {
     this.gridWork = null;
   }
 
+  private paintViewportEntry(entry: ViewportEntry): void {
+    this.renderGrid(entry.data, entry.request);
+    this.publishViewport(entry);
+  }
+
   private applyViewport(
     entry: ViewportEntry,
     sliced: boolean,
@@ -989,8 +1007,7 @@ export class ViewportPipeline {
     const { S, panels } = this.d;
     this.cancelGridWork();
     if (!sliced || panels.editCopy?.grid.active) {
-      this.renderGrid(entry.data, entry.request);
-      this.publishViewport(entry);
+      this.paintViewportEntry(entry);
       return undefined;
     }
     if (urgent) {
@@ -1236,6 +1253,36 @@ export class ViewportPipeline {
     return entry;
   }
 
+  // Prepare the first visible tiles without replacing the active filter, row
+  // view or selection. The caller rechecks its request ticket before painting.
+  async prepareFilterViewport(candidate: FilterViewport, signal?: AbortSignal): Promise<() => void> {
+    const { S, tiles } = this.d;
+    const request = this.getViewportRequest(candidate);
+    const scheduler = new ViewportScheduler<TileJobItem, ViewportEntry | undefined>(
+      (job, abort) => this.readViewportTile(job, abort),
+    );
+    const cancel = (): void => scheduler.reset();
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const received = await this.planViewport(request, true, scheduler);
+      await S.stylesReady;
+      signal?.throwIfAborted();
+      const entry = this.projectViewport(request, received);
+      if (!entry || request.context !== this.viewportContext()) {
+        throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
+      }
+      return () => {
+        this.lastViewportDemand = request;
+        for (const tile of received) tiles.store(this.viewportKey(tile.request), tile.data, tile.request);
+        this.paintViewportEntry(entry);
+      };
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      scheduler.reset();
+    }
+  }
+
   async loadViewport(
     force = false,
     expectedEpoch: number = this.d.S.sheetEpoch,
@@ -1409,12 +1456,13 @@ export class ViewportPipeline {
     this.dom.followGridScroll(force);
   }
 
-  activeMerge(row: number, col: number): MergeRange | null {
+  activeMerge(row: number, col: number, request?: ViewportRequest): MergeRange | null {
     const { S, mergedCells } = this.d;
-    if (!S.indexReady || S.filtered) return null;
+    if (!S.indexReady || (request?.filtered ?? S.filtered)) return null;
     const range = mergedCells.at(row, col);
     if (!range) return null;
-    if (S.rowVisibility && !S.rowVisibility.visible(range.row)) return null;
+    const order = request ? request.rowOrder : S.rowVisibility;
+    if (order && !order.visible(range.row)) return null;
     const { rows, cols } = S.freeze;
     if ((range.row <= rows && range.endRow > rows) || (range.col <= cols && range.endCol > cols)) {
       return null;

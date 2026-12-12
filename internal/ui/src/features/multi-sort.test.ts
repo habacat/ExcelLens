@@ -30,6 +30,8 @@ function setupMultiSort() {
     openDialog: () => undefined,
     submit: async (keys, header) => {
       submitted.push({ keys, header });
+      state.sortKeysBySheet.set('Data', keys);
+      state.sortHeaderBySheet.set('Data', header);
     },
     clear: async () => undefined,
   });

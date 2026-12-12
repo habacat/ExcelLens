@@ -19,6 +19,9 @@ function selectionKey(item: DistinctValue): string {
 const requiresUnicodeSearch = /[^\p{ASCII}\u4e00-\u9fff]/u;
 
 export interface AutoFilterApplyOptions {
+  readonly draft?: AutoFilterState;
+  readonly changedColumn?: number;
+  readonly replaceSort?: boolean;
   readonly preserveRules?: boolean;
   readonly recoverable?: boolean;
 }
@@ -458,41 +461,41 @@ export class AutoFilterDropdown {
       !this.baseTruncated &&
       this.selected.size === this.records.length &&
       this.records.every((item) => this.selected.has(selectionKey(item)));
+    const draft = { ...this.config, rules: new Map(this.config.rules) };
     if (full) {
-      this.config.rules.delete(col);
+      draft.rules.delete(col);
     } else {
       const values: string[] = [];
       const valueIds: string[] = [];
       for (const key of this.selected) {
         (key.startsWith('#') ? valueIds : values).push(key.slice(1));
       }
-      this.config.rules.set(col, {
+      draft.rules.set(col, {
         column: col, operator: exact ? 'inExact' : 'in',
         ...(values.length ? { values } : {}),
         ...(valueIds.length ? { valueIds } : {}),
       });
     }
     this.hide();
-    await this.onApply({ recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
+    await this.onApply({ draft, changedColumn: col, recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
   }
 
   async clearColumn(): Promise<void> {
     if (!this.config || !this.current()) return;
-    this.config.rules.delete(this.column);
+    const draft = { ...this.config, rules: new Map(this.config.rules) };
+    const col = this.column;
+    draft.rules.delete(col);
     this.hide();
-    await this.onApply({ recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
+    await this.onApply({ draft, changedColumn: col, recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked) });
   }
 
   async sort(descending: boolean): Promise<void> {
     if (!this.config || !this.current()) return;
-    if (this.s.sheet) {
-      this.s.sortKeysBySheet.delete(this.s.sheet);
-      this.s.sortHeaderBySheet.delete(this.s.sheet);
-    }
-    this.config.sortColumn = this.column;
-    this.config.descending = descending;
+    const draft = { ...this.config, sortColumn: this.column, descending };
     this.hide();
     await this.onApply({
+      draft,
+      replaceSort: true,
       preserveRules: true,
       recoverable: Boolean(queryInput('autoFilterRecoverable')?.checked),
     });

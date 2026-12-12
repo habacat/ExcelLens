@@ -13,6 +13,7 @@ import (
 	"excellens/internal/i18n"
 	"excellens/internal/searchdsl"
 	"excellens/internal/searchtext"
+	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
 
@@ -125,9 +126,21 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key := distinctKey{wb.Fingerprint, meta.Path, col, header}
-	options, cached, err := a.filterOptions(r.Context(), wb, key, match)
+	releaseResponse, err := taskmanager.AcquireSlot(r.Context(), filterResponseSlots)
+	if err != nil {
+		return
+	}
+	defer releaseResponse()
+	response := filterResponseBudget.NewReservation()
+	defer response.Release()
+	options, cached, loan, err := a.filterOptions(r.Context(), wb, key, match, response)
+	defer loan.Close()
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, taskmanager.ErrBudgetExceeded) {
+			writeFailure(w, http.StatusTooManyRequests, err)
 			return
 		}
 		if errors.Is(err, errOptionsSwitched) || errors.Is(err, errOptionsIndex) {
@@ -137,11 +150,21 @@ func (a *App) handleFilterDistinct(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, http.StatusInternalServerError, "service.filterHttp.failedReadFilterOptions", i18n.Args{"detail": err})
 		return
 	}
-	if cached {
-		options.respond(w, r, match)
-		return
+	// The fixed allowance includes descriptors, IDs, and the bounded encoder.
+	var payload int64
+	for _, item := range options.Items {
+		payload += int64(len(item.Value))
 	}
-	writeJSON(w, map[string]any{"setId": options.ID, "values": options.Items, "truncated": options.Truncated, "cached": false})
+	if cached {
+		if err := response.Reserve(payload+filterResponseScratch, nil); err != nil {
+			writeFailure(w, http.StatusTooManyRequests, err)
+			return
+		}
+	} else {
+		response.Refund(formats.FilterOptionBytes - payload)
+		match = nil
+	}
+	options.respond(w, r, match, cached)
 }
 
 func (a *App) handleFilterStart(w http.ResponseWriter, r *http.Request) {
@@ -298,11 +321,14 @@ func (a *App) runFilter(wb *workbook.Workbook, meta workbook.SheetMeta, idx *wor
 	a.publishFilterResult(wb, meta, idx, rules, opts, matches, job)
 }
 
-func pruneFilterResultsLocked(results map[string]*FilterResult, keep int) {
+func pruneFilterResultsLocked(results map[string]*FilterResult, keep int, newest string) {
 	for len(results) > keep {
 		oldestID := ""
 		var oldest time.Time
 		for id, result := range results {
+			if id == newest || result.charge.Borrowed() {
+				continue
+			}
 			if oldestID == "" || result.Created.Before(oldest) {
 				oldestID, oldest = id, result.Created
 			}
@@ -340,7 +366,7 @@ func (a *App) handleFilterStatus(w http.ResponseWriter, r *http.Request) {
 		if result != nil {
 			out["matchedRows"] = result.Rows.Len()
 			out["filter"] = result.Spec
-			result.close()
+			defer result.close() // Spec still shares its strings with the result.
 		} else {
 			out["status"], out["error"], out["filterId"] = "error", "筛选结果已过期或取消，请重新运行", ""
 		}

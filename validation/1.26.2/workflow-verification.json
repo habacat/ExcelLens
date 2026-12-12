@@ -1,0 +1,158 @@
+{
+  "version": "1.26.2",
+  "result": "PASS",
+  "environment": "Windows amd64, Go 1.27.4, Intel Core i7-9750H",
+  "scope": "Synthetic regression fixtures from the working tree before the version change. Same production sources and browser bundle. Office and WPS desktop acceptance not performed.",
+  "filterRollback": {
+    "result": "PASS",
+    "assets": {
+      "app.js": "038b2e60b59008f1e5189da7500344580fd3ded36855c2a63ddb147e48559d94"
+    },
+    "codes": [
+      200,
+      413
+    ],
+    "before": [
+      "A1",
+      "A3",
+      "A4",
+      "A5",
+      "A6"
+    ],
+    "unchanged": {
+      "all": true,
+      "partial": false,
+      "first": true
+    },
+    "retained": {
+      "all": false,
+      "partial": true,
+      "first": false
+    },
+    "cleared": [
+      "A1",
+      "A2",
+      "A3",
+      "A4",
+      "A5"
+    ],
+    "sourceUnchanged": true
+  },
+  "responseBudget": {
+    "sourceRows": 1000000,
+    "sessions": 4,
+    "blockedWriters": 3,
+    "bytesPerResponse": 27152114,
+    "sharedResponseBytesInUse": 84121740,
+    "limit": 100663296,
+    "extraRequestStatus": 429,
+    "retryStatus": 200,
+    "finalBytesInUse": 0,
+    "goHeapObjectBytesSampledMax": 150844208,
+    "sampleIntervalMs": 10,
+    "scope": "Go heap objects sampled during the response test, excluding browser memory. This is not peak process RSS."
+  },
+  "history": {
+    "keepActiveReaders": true,
+    "oldestEligibleFirst": true,
+    "insufficientReclaimLeavesHistoryIntact": true
+  },
+  "verifiedReport": {
+    "renameAndReplaceRejected": true,
+    "inPlaceRewriteWithOriginalTimestampRejected": true,
+    "validParallelIndexRows": 100001,
+    "validCSVBytes": 4700017,
+    "blocks": 18,
+    "changedFinalBlockRejected": true
+  },
+  "encoding": {
+    "case": "2000 unique 5000-character values, alternating order in one Go test process, 500 ms per sub-benchmark",
+    "methods": {
+      "buffered": "writeJSON",
+      "streamed": "writeFilterOptions"
+    },
+    "scope": "Encoding to a counting writer only. Excludes scanning, network and UI.",
+    "runs": [
+      {
+        "round": 1,
+        "method": "buffered",
+        "iterations": 49,
+        "nsPerOp": 11048722,
+        "bytesPerOp": 11233114,
+        "allocsPerOp": 27
+      },
+      {
+        "round": 1,
+        "method": "streamed",
+        "iterations": 64,
+        "nsPerOp": 9264039,
+        "bytesPerOp": 65964,
+        "allocsPerOp": 8
+      },
+      {
+        "round": 2,
+        "method": "streamed",
+        "iterations": 64,
+        "nsPerOp": 8998122,
+        "bytesPerOp": 65965,
+        "allocsPerOp": 8
+      },
+      {
+        "round": 2,
+        "method": "buffered",
+        "iterations": 50,
+        "nsPerOp": 10967800,
+        "bytesPerOp": 11209231,
+        "allocsPerOp": 26
+      },
+      {
+        "round": 3,
+        "method": "buffered",
+        "iterations": 55,
+        "nsPerOp": 10723935,
+        "bytesPerOp": 11114169,
+        "allocsPerOp": 25
+      },
+      {
+        "round": 3,
+        "method": "streamed",
+        "iterations": 61,
+        "nsPerOp": 9028774,
+        "bytesPerOp": 65972,
+        "allocsPerOp": 8
+      },
+      {
+        "round": 4,
+        "method": "streamed",
+        "iterations": 69,
+        "nsPerOp": 8775349,
+        "bytesPerOp": 65943,
+        "allocsPerOp": 8
+      },
+      {
+        "round": 4,
+        "method": "buffered",
+        "iterations": 50,
+        "nsPerOp": 11190518,
+        "bytesPerOp": 12254045,
+        "allocsPerOp": 26
+      },
+      {
+        "round": 5,
+        "method": "buffered",
+        "iterations": 55,
+        "nsPerOp": 10593111,
+        "bytesPerOp": 11114263,
+        "allocsPerOp": 25
+      },
+      {
+        "round": 5,
+        "method": "streamed",
+        "iterations": 67,
+        "nsPerOp": 8937785,
+        "bytesPerOp": 65956,
+        "allocsPerOp": 8
+      }
+    ]
+  }
+}

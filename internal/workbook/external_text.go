@@ -117,7 +117,42 @@ func openTextWorkbookMode(filePath string, fragment bool) (*Workbook, error) {
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
-	sample = sample[:n]
+	if fragment {
+		return configureTextWorkbook(wb, sample[:n], f)
+	}
+	return configureTextWorkbook(wb, sample[:n], nil)
+}
+
+// OpenVerifiedCSV consumes the exact verified stream for both the fingerprint
+// and preview layout. Later previews, cold indexes and rebuilds must go through
+// the supplied verifier too. The caller owns the initial reader.
+func OpenVerifiedCSV(path string, info os.FileInfo, initial io.Reader, reopen func() (io.ReadSeekCloser, error)) (*Workbook, error) {
+	format, ok := formats.FormatForExtension(strings.ToLower(filepath.Ext(path)))
+	if !ok || format != "csv" || info == nil || initial == nil || reopen == nil || info.Size() < 0 {
+		return nil, os.ErrInvalid
+	}
+	domain := format + ":text-layout-v3"
+	h := fileidentity.NewExternalHasher(domain)
+	sample := make([]byte, min(info.Size(), 256<<10))
+	if _, err := io.ReadFull(io.TeeReader(initial, h), sample); err != nil {
+		return nil, err
+	}
+	if n, err := io.Copy(h, initial); err != nil {
+		return nil, err
+	} else if n+int64(len(sample)) != info.Size() {
+		return nil, io.ErrUnexpectedEOF
+	}
+	wb, err := newExternalWorkbook(path, format, hex.EncodeToString(h.Sum(nil)), info)
+	if err != nil {
+		return nil, err
+	}
+	wb.source.fingerprintDomain = domain
+	wb.source.verifiedText = reopen
+	return configureTextWorkbook(wb, sample, nil)
+}
+
+func configureTextWorkbook(wb *Workbook, sample []byte, fragmentFile *os.File) (*Workbook, error) {
+	format := wb.Format
 	encoding := detectTextEncoding(sample)
 	wb.source.encoding = encoding
 	sampleText, err := decodeTextSample(sample, encoding)
@@ -155,17 +190,17 @@ func openTextWorkbookMode(filePath string, fragment bool) (*Workbook, error) {
 	if wb.source.oracle != nil && wb.source.oracle.joinedHeader {
 		wb.SourceInfo.Notice += "检测到 Oracle 表头与首条数据缺少换行，已按完整字段结构拆分为两行；源文件未改写。"
 	}
-	if fragment {
+	if fragmentFile != nil {
 		if wb.source.oracle == nil && fixed == nil && delimiter != 0 {
 			return nil, errors.New("此 TXT 的记录边界无法安全确认，暂不支持片段查看；请重新获取完整压缩包（支持已识别的 Oracle 凭证、SQL*Plus 定宽或单列原文 TXT）")
 		}
-		limit, err := completeTextPrefix(f, st.Size(), encoding)
+		limit, err := completeTextPrefix(fragmentFile, wb.source.size, encoding)
 		if err != nil {
 			return nil, err
 		}
 		wb.source.textReadLimit = limit
 		wb.SourceInfo.Incomplete = true
-		wb.SourceInfo.Notice += fmt.Sprintf("当前仅为不完整 TXT 的现存片段；末尾未结束的物理行（%d 字节）未纳入表格，原始片段字节仍保留。统计和导出仅涵盖当前片段，不能代表全量账目。", st.Size()-limit)
+		wb.SourceInfo.Notice += fmt.Sprintf("当前仅为不完整 TXT 的现存片段；末尾未结束的物理行（%d 字节）未纳入表格，原始片段字节仍保留。统计和导出仅涵盖当前片段，不能代表全量账目。", wb.source.size-limit)
 	}
 	wb.Sheets = []SheetMeta{{Name: "数据", Path: "external/data"}}
 	return wb, nil
@@ -285,7 +320,13 @@ func isParallelCSVDelimiter(format string, delim rune) bool {
 }
 
 func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitBytes func([][]byte) error, writer *externalRowWriter, cancel <-chan struct{}, progress func(int64, int64, string)) error {
-	f, err := os.Open(w.Path)
+	var f io.ReadSeekCloser
+	var err error
+	if w.source.verifiedText != nil {
+		f, err = w.source.verifiedText()
+	} else {
+		f, err = os.Open(w.Path)
+	}
 	if err != nil {
 		return err
 	}
@@ -293,7 +334,7 @@ func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitByte
 	var raw io.Reader = f
 	totalSize := w.source.size
 	if w.source.textReadLimit > 0 {
-		raw = io.NewSectionReader(f, 0, w.source.textReadLimit)
+		raw = io.LimitReader(f, w.source.textReadLimit)
 		totalSize = w.source.textReadLimit
 	}
 	directUTF8 := w.source.encoding == "UTF-8" || w.source.encoding == "UTF-8 BOM"
@@ -563,7 +604,7 @@ func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
 }
 
 func (w *Workbook) streamDelimitedParallelToWriter(
-	f *os.File,
+	f io.ReadSeeker,
 	totalSize int64,
 	writer *externalRowWriter,
 	emitStrings func([]string) error,

@@ -3,13 +3,18 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"excellens/internal/formats"
+	"excellens/internal/querycache"
 	"excellens/internal/workbook"
 )
 
@@ -138,6 +143,15 @@ func TestLongDistinctSelectionFitsFilterAndCheckpoint(t *testing.T) {
 	check(a, startViewFilter(t, a, newFilterSpec(request.Rules, request.options())))
 	durable := filterCheckpointStart(t, a, request)
 	check(a, durable)
+	// Two checklists still fit the ordinary request but exceed the durable
+	// definition limit. A rejected start must leave the prior result usable.
+	oversize := request
+	oversize.Book, oversize.WorkbookKey, oversize.Recoverable = sourceBookID(wb), wb.Fingerprint, true
+	second := request.Rules[0]
+	second.Column = 2
+	oversize.Rules = []workbook.FilterRule{request.Rules[0], second}
+	checkpointCall(t, a, "/api/filter/start", oversize, http.StatusRequestEntityTooLarge)
+	check(a, durable)
 	manifest := checkpointManifest(t, durable.TaskID)
 	a.Close()
 	reopened := checkpointOpen(t, file)
@@ -191,5 +205,91 @@ func TestDistinctUnicodeSearchIndicesAndEviction(t *testing.T) {
 	hit := get(1, "σ", complete.SetID)
 	if hit.Cached || len(hit.Indices) != 0 || len(hit.Values) != 1 || hit.Values[0].Value != "ΟΣ" {
 		t.Fatalf("stale positions: %+v", hit)
+	}
+}
+
+func TestSlowDistinctResponseKeepsBudgetWithoutHoldingScanLocks(t *testing.T) {
+	a := queryHistoryFixture(t)
+	wb := a.currentWorkbook()
+	key := distinctKey{wb.Fingerprint, wb.Sheets[0].Path, 1, 1}
+	b := querycache.NewBudget(100)
+	a.distinctCache = querycache.New[distinctKey, DistinctCache](b, 100, 2)
+	value := strings.Repeat("a", filterStringChunk-1) + "🙂\t\n<&\"" + strings.Repeat("中", 70000)
+	list := DistinctCache{ID: "verified", Items: []workbook.DistinctValue{{Value: value, Count: 7, ValueID: "id"}}}
+	a.distinctCache.Put(key, list, 60)
+	w := &filterStatusBlockedWriter{header: make(http.Header), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(w.release) })
+	defer release()
+	done := make(chan struct{})
+	urlPath := "/api/filter/distinct?sheet=" + url.QueryEscape(wb.Sheets[0].Name) + "&column=1&headerRow=1"
+	go func() { defer close(done); a.handleFilterDistinct(w, httptest.NewRequest("GET", urlPath, nil)) }()
+	select {
+	case <-w.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("write not reached")
+	}
+	a.distinctCache.Clear()
+	if b.Reserve(41) != nil || filterResponseBudget.Used() < list.bytes() {
+		t.Fatal("slow client not charged")
+	}
+	if !a.cacheMu.TryLock() {
+		t.Fatal("slow client retains workbook lock")
+	}
+	a.cacheMu.Unlock()
+	if len(a.querySem) != 0 {
+		t.Fatal("slow client retains scan slot")
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("response stuck")
+	}
+	space := b.Reserve(100)
+	if space == nil || filterResponseBudget.Used() != 0 {
+		t.Fatal("released response remains charged")
+	}
+	space.Close()
+	wr := httptest.NewRecorder()
+	writeFilterOptions(wr, httptest.NewRequest("GET", urlPath, nil), list, true)
+	var got struct {
+		Values []workbook.DistinctValue
+		Cached bool
+		SetID  string
+	}
+	if err := json.Unmarshal(wr.Body.Bytes(), &got); err != nil || len(got.Values) != 1 || got.Values[0] != list.Items[0] || !got.Cached || got.SetID != list.ID {
+		t.Fatal("corrupt chunked JSON", err)
+	}
+}
+
+func TestFilterResponseBudgetRejectsColdScanBeforeRetainingOptions(t *testing.T) {
+	a := queryHistoryFixture(t)
+	wb := a.currentWorkbook()
+	key := distinctKey{wb.Fingerprint, wb.Sheets[0].Path, 1, 1}
+	path := "/api/filter/distinct?sheet=" + url.QueryEscape(wb.Sheets[0].Name) + "&column=1&headerRow=1"
+	release, err := filterResponseBudget.Reserve(formats.FilterResponseBytes-formats.FilterOptionBytes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	get := func() int {
+		w := httptest.NewRecorder()
+		a.handleFilterDistinct(w, httptest.NewRequest("GET", path, nil))
+		return w.Code
+	}
+	if get() != http.StatusTooManyRequests || a.distinctCache.Touch(key) || len(a.querySem) != 0 {
+		t.Fatal("over-budget scan built a result or leaked admission")
+	}
+	release()
+	if get() != http.StatusOK || !a.distinctCache.Touch(key) || filterResponseBudget.Used() != 0 {
+		t.Fatal("retry after release failed")
+	}
+	releaseHit, err := filterResponseBudget.Reserve(formats.FilterResponseBytes-2*filterResponseScratch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseHit()
+	if get() != http.StatusOK {
+		t.Fatal("small cached response charged the cold scan maximum")
 	}
 }

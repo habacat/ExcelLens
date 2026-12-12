@@ -32,7 +32,7 @@ import type {
 import { beginActivity } from '../core/activity.ts';
 import { errorMessage, icon } from '../core/display-format.ts';
 import { requireButton, requireEl, requireInput, requireSelect, requireTextArea } from '../core/dom.ts';
-import type { AutoFilterDropdown } from './autofilter.ts';
+import type { AutoFilterApplyOptions, AutoFilterDropdown } from './autofilter.ts';
 import { estimateConditionalBytes } from './conditional.ts';
 import { readGridClientSize } from './freeze.ts';
 import type { Geometry } from './geometry.ts';
@@ -42,7 +42,8 @@ import type { Pictures } from './images.ts';
 import type { MergedCells } from './merges.ts';
 import type { ReadingMode } from './reading-mode.ts';
 import { estimateRichTextBytes } from './richtext.ts';
-import type { ViewportRequest } from './state.ts';
+import type { RowVisibility } from './row-visibility.ts';
+import type { FilterViewport, PendingFilterSpec, ViewportRequest } from './state.ts';
 import {
   decorateTableHeader,
   isTableHeader,
@@ -135,7 +136,7 @@ export interface SheetControllerPanels {
       readonly guard?: () => boolean;
     }): Promise<RowViewState>;
     install(data: RowViewState): void;
-    validate(data: RowViewState, sheet: string, filterId: string): void;
+    validate(data: RowViewState, sheet: string, filterId: string): RowVisibility | undefined;
     cleanup(id: string): void;
   } | null;
   readonly searchPanel: {
@@ -203,6 +204,7 @@ export interface SheetControllerDeps extends ConditionalStatsDeps {
   readonly nextVisibleRow: (row: number) => number;
   readonly previousVisibleRow: (row: number) => number;
   readonly filteredBodyCount: () => number;
+  readonly prepareFilterViewport: (candidate: FilterViewport, signal?: AbortSignal) => Promise<() => void>;
   readonly getVirtualScrollTop: () => number;
   readonly setVirtualScrollTop: (logical: number) => void;
   readonly updateGeometryBase: () => void;
@@ -702,11 +704,7 @@ export class SheetController {
           S.filterId = '';
           S.filtered = false;
           S.filterTotal = 0;
-          if (S.autoFilter) {
-            S.autoFilter.rules.clear();
-            S.autoFilter.sortColumn = 0;
-            S.autoFilter.descending = false;
-          }
+          this.resetFilterSettings(name);
           requireEl('filterStatus').hidden = true;
           requireButton('clearFilterBtn').disabled = true;
           await panels.rowViews.prepare({
@@ -746,6 +744,7 @@ export class SheetController {
           if (S.sheet) {
             S.filtersBySheet.delete(S.sheet);
             S.filterTotalsBySheet.delete(S.sheet);
+            this.resetFilterSettings(S.sheet);
           }
           S.filterId = '';
           S.filtered = false;
@@ -1183,6 +1182,46 @@ export class SheetController {
     return false;
   }
 
+  private resetFilterSettings(sheet: string): void {
+    const { S, panels } = this.d;
+    panels.autoFilterUI?.hide();
+    S.sortKeysBySheet.delete(sheet);
+    S.sortHeaderBySheet.delete(sheet);
+    S.lastRulesBySheet.delete(sheet);
+    if (S.autoFilter) {
+      S.autoFilter = { ...S.autoFilter, rules: new Map(), sortColumn: 0, descending: false };
+      S.autoFiltersBySheet.set(sheet, S.autoFilter);
+    }
+  }
+
+  private commitFilterSettings(pending: PendingFilterSpec): void {
+    const { S, panels } = this.d;
+    const { sheet, rules, options, draft, restore } = pending;
+    panels.autoFilterUI?.hide();
+    if (restore) {
+      this.installRestoredFilter(sheet, restore);
+      return;
+    }
+    S.lastRulesBySheet.set(sheet, [...rules]);
+    if (options.sortKeys?.length) {
+      S.sortKeysBySheet.set(sheet, [...options.sortKeys]);
+      S.sortHeaderBySheet.set(sheet, options.headerRow ?? 0);
+    } else {
+      S.sortKeysBySheet.delete(sheet);
+      S.sortHeaderBySheet.delete(sheet);
+    }
+    if (draft || S.autoFilter) {
+      S.autoFilter = draft ?? (S.autoFilter && {
+        ...S.autoFilter,
+        rules: new Map(rules.map((rule) => [rule.column, rule])),
+        sortColumn: options.sortColumn ?? 0,
+        descending: Boolean(options.descending),
+      });
+      S.autoFiltersBySheet.set(sheet, S.autoFilter);
+      this.updateAutoFilterButton();
+    }
+  }
+
   private installRestoredFilter(sheet: string, spec: SourceFilterSpec): void {
     const { S } = this.d;
     const keys: SourceSortKey[] = spec.sortKeys?.length
@@ -1221,7 +1260,6 @@ export class SheetController {
       S.autoFilter.sortColumn = 0;
       S.autoFilter.descending = false;
     }
-    this.refreshAutoFilterHeaders();
     this.updateAutoFilterButton();
   }
 
@@ -1415,7 +1453,7 @@ export class SheetController {
       }
     }
     if (epoch !== S.sheetEpoch || sheet !== S.sheet || revision !== S.textHeaderRevision) return;
-    if (S.filterId) await this.clearFilter();
+    if (S.filterId && !(await this.clearFilter())) return;
     if (epoch !== S.sheetEpoch || sheet !== S.sheet || revision !== S.textHeaderRevision) return;
     S.sortKeysBySheet.delete(sheet);
     S.sortHeaderBySheet.delete(sheet);
@@ -1437,7 +1475,7 @@ export class SheetController {
     panels.autoFilterUI?.hide();
     if (S.filterJob) await this.cancelFilter(S.filterJob);
     if (epoch !== S.sheetEpoch || sheet !== S.sheet || revision !== S.textHeaderRevision) return;
-    if (S.filterId) await this.clearFilter();
+    if (S.filterId && !(await this.clearFilter())) return;
     if (epoch !== S.sheetEpoch || sheet !== S.sheet || revision !== S.textHeaderRevision) return;
     S.autoFilter = null;
     S.autoFiltersBySheet.set(sheet, null);
@@ -1455,20 +1493,17 @@ export class SheetController {
     panels.autoFilterUI?.hide();
     if (S.autoFilter && S.source?.format === 'txt') {
       await this.disableTextTableHeader();
-      toast(localize('ui.sheetController.switchedNormalTextView'));
+      if (!reread(() => S.autoFilter)) toast(localize('ui.sheetController.switchedNormalTextView'));
       return;
     }
     const sheet = S.sheet;
     const epoch = S.sheetEpoch;
     if (S.autoFilter) {
       const rev = ++S.textHeaderRevision;
+      if (!(await this.clearFilter())) return;
+      if (S.sheet !== sheet || S.sheetEpoch !== epoch || S.textHeaderRevision !== rev) return;
       S.autoFilter = null;
       S.autoFiltersBySheet.set(sheet, null);
-      S.sortKeysBySheet.delete(sheet);
-      S.sortHeaderBySheet.delete(sheet);
-      this.updateAutoFilterButton();
-      if (S.filterId) await this.clearFilter();
-      if (S.sheet !== sheet || S.sheetEpoch !== epoch || S.textHeaderRevision !== rev) return;
       this.refreshAutoFilterHeaders();
       toast(localize('ui.sheetController.automaticFilterDisabled'));
     } else {
@@ -1478,7 +1513,7 @@ export class SheetController {
         return;
       }
       const rev = ++S.textHeaderRevision;
-      if (S.filterId) await this.clearFilter();
+      if (!(await this.clearFilter())) return;
       if (S.sheet !== sheet || S.sheetEpoch !== epoch || S.textHeaderRevision !== rev) return;
       S.autoFilter = {
         row,
@@ -1495,39 +1530,42 @@ export class SheetController {
     this.updateAutoFilterButton();
   }
 
-  async applyAutoFilter(
-    options: { readonly preserveRules?: boolean; readonly recoverable?: boolean } = {},
-  ): Promise<void> {
-    const { S, toast } = this.d;
-    if (!S.autoFilter || !S.sheet) return;
-    const c = S.autoFilter;
-    const sheet = S.sheet;
-    const epoch = S.sheetEpoch;
-    const multi = S.sortKeysBySheet.get(sheet) ?? [];
-    const rules: readonly SourceFilterRule[] = options.preserveRules
-      ? this.currentQueryRules()
-      : [...c.rules.values()].map((rule) => ({ ...rule, value: rule.value ?? '' }));
-    if (rules.length === 0 && !c.sortColumn && !multi.length) {
-      if (S.filterId) await this.clearFilter();
-      if (S.sheet === sheet && S.sheetEpoch === epoch && S.autoFilter === c) {
-        this.refreshAutoFilterHeaders();
-      }
+  async submitSort(keys: SourceSortKey[], header: number, recoverable: boolean): Promise<void> {
+    const { S } = this.d;
+    const draft = S.autoFilter ? { ...S.autoFilter, sortColumn: 0, descending: false } : undefined;
+    await this.submitFilterRules(this.currentQueryRules(), { headerRow: header, sortKeys: keys, recoverable }, draft);
+  }
+
+  async applyAutoFilter(options: AutoFilterApplyOptions = {}): Promise<void> {
+    const { S } = this.d;
+    const draft = options.draft ?? S.autoFilter;
+    if (!draft || !S.sheet) return;
+    const multi = options.replaceSort ? [] : S.sortKeysBySheet.get(S.sheet) ?? [];
+    let rules: readonly SourceFilterRule[];
+    if (options.preserveRules) {
+      rules = this.currentQueryRules();
+    } else if (options.changedColumn !== undefined) {
+      // The header map can show only one indicator per column. Preserve the
+      // full advanced predicates on every column the user did not edit.
+      const col = options.changedColumn;
+      const remaining = this.currentQueryRules().filter((rule) => rule.column !== col);
+      const replacement = draft.rules.get(col);
+      if (replacement) remaining.push({ ...replacement, value: replacement.value ?? '' });
+      rules = remaining;
+    } else {
+      rules = [...draft.rules.values()].map((rule) => ({ ...rule, value: rule.value ?? '' }));
+    }
+    if (rules.length === 0 && !draft.sortColumn && !multi.length) {
+      await this.clearFilter();
       return;
     }
-    try {
-      await this.submitFilterRules(rules, {
-        headerRow: c.row,
-        sortColumn: c.sortColumn,
-        descending: c.descending,
-        sortKeys: multi,
-        recoverable: Boolean(options.recoverable),
-      });
-      if (S.sheet === sheet && S.sheetEpoch === epoch && S.autoFilter === c) {
-        this.refreshAutoFilterHeaders();
-      }
-    } catch (err: unknown) {
-      toast(localize('ui.sheetController.filteringFailed', { detail: errorMessage(err) }), 'error');
-    }
+    await this.submitFilterRules(rules, {
+      headerRow: draft.row,
+      sortColumn: draft.sortColumn,
+      descending: draft.descending,
+      sortKeys: multi,
+      recoverable: Boolean(options.recoverable),
+    }, draft);
   }
 
   async filterSelectedValue(): Promise<void> {
@@ -1539,18 +1577,12 @@ export class SheetController {
       toast(localize('ui.sheetController.currentCellExceedsCharactersUse'), 'warning');
       return;
     }
-    if (!S.autoFilter) {
-      S.autoFilter = {
-        row: 1,
-        startCol: 1,
-        endCol: Math.max(1, S.usedMaxCol),
-        rules: new Map(),
-        sortColumn: 0,
-        descending: false,
-      };
-      S.autoFiltersBySheet.set(S.sheet, S.autoFilter);
-    }
-    const config = S.autoFilter;
+    const config: AutoFilterState = S.autoFilter
+      ? { ...S.autoFilter, rules: new Map(S.autoFilter.rules) }
+      : {
+          row: 1, startCol: 1, endCol: Math.max(1, S.usedMaxCol),
+          rules: new Map(), sortColumn: 0, descending: false,
+        };
     if (selected.row <= config.row) {
       toast(localize('ui.sheetController.selectDataCellsBelowHeader', { row: config.row }), 'warning');
       return;
@@ -1561,9 +1593,7 @@ export class SheetController {
         ? { column: selected.col, operator: 'blank', value: '' }
         : { column: selected.col, operator: 'in', values: [value] },
     );
-    this.updateAutoFilterButton();
-    this.refreshAutoFilterHeaders();
-    await this.applyAutoFilter();
+    await this.applyAutoFilter({ draft: config, changedColumn: selected.col });
   }
 
   openFilter(column: number = this.d.S.selected?.col ?? 1): void {
@@ -1627,30 +1657,24 @@ export class SheetController {
 
   async submitFilterRules(
     rules: readonly SourceFilterRule[],
-    options: Readonly<Record<string, unknown>> = {},
+    options: PendingFilterSpec['options'] = {},
+    draft?: AutoFilterState,
   ): Promise<boolean> {
     const { S, api, setStatus, toast } = this.d;
-    const requestedSheet = S.sheet;
-    const requestedEpoch = S.sheetEpoch;
-    const requestedBook = S.workbookKey;
-    if (S.filterJob) await this.cancelFilter(S.filterJob);
-    if (
-      !S.sheet ||
-      S.sheet !== requestedSheet ||
-      S.sheetEpoch !== requestedEpoch ||
-      S.workbookKey !== requestedBook
-    ) {
-      return false;
-    }
-    const ticket = (S.filterRequest = (S.filterRequest || 0) + 1);
     const sheet = S.sheet;
+    if (!sheet) return false;
     const epoch = S.sheetEpoch;
     const book = S.workbookKey;
+    const stopping = S.filterJob ? this.cancelFilter(S.filterJob) : null;
+    const ticket = ++S.filterRequest;
+    ++S.textHeaderRevision;
     const current = (): boolean =>
       ticket === S.filterRequest &&
       sheet === S.sheet &&
       epoch === S.sheetEpoch &&
       book === S.workbookKey;
+    if (stopping) await stopping;
+    if (!current()) return false;
     S.filterJob = `pending:${ticket}`;
     requireButton('applyFilterBtn').disabled = true;
     requireEl('filterProgress').hidden = false;
@@ -1675,12 +1699,13 @@ export class SheetController {
         return false;
       }
       S.filterJob = start.jobId;
-      S.pendingFilterSpec = { sheet, rules, options };
+      S.pendingFilterSpec = { sheet, rules, options, draft };
       requireEl('cancelFilterJobBtn').hidden = false;
       return await this.pollFilter(start.jobId, sheet, epoch, activity);
     } catch (error: unknown) {
       if (!current()) return false;
       S.filterJob = null;
+      S.pendingFilterSpec = null;
       requireEl('filterProgressText').textContent = errorMessage(error);
       requireButton('applyFilterBtn').disabled = false;
       requireEl('cancelFilterJobBtn').hidden = true;
@@ -1762,8 +1787,17 @@ export class SheetController {
     return true;
   }
 
+  private releaseFilter(id: string): void {
+    if (!id) return;
+    this.d.api('/api/filter/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }).catch(() => undefined);
+  }
+
   async adoptFilterResult(
-    data: Pick<FilterStatusResponse, 'filterId' | 'matchedRows'>,
+    data: Pick<FilterStatusResponse, 'filterId' | 'matchedRows'> | null,
     sheet: string = this.d.S.sheet ?? '',
     initialPreparedRows: RowViewState | null = null,
     options: {
@@ -1774,18 +1808,12 @@ export class SheetController {
   ): Promise<boolean> {
     const { guard = () => true, signal, onCommit } = options;
     const {
-      S,
-      api,
-      geometry,
-      filteredBodyCount,
-      invalidateViewport,
-      updateCanvasSize,
-      loadViewport,
-      selectInitialCell,
-      getFrozenPanes,
-      panels,
+      S, geometry, filteredBodyCount, invalidateViewport, updateCanvasSize,
+      prepareFilterViewport, selectInitialCell, getFrozenPanes, panels,
     } = this.d;
-    const filterId = data.filterId ?? '';
+    const filterId = data?.filterId ?? '';
+    if (data && !filterId) throw new Error(localize('ui.sheetController.filterFailure'));
+    const oldID = S.filterId;
     const epoch = S.sheetEpoch;
     const book = S.workbookKey;
     const request = S.filterRequest;
@@ -1795,6 +1823,7 @@ export class SheetController {
       epoch === S.sheetEpoch &&
       book === S.workbookKey &&
       request === S.filterRequest &&
+      oldID === S.filterId &&
       (rowTicket === undefined || rowTicket === panels.rowViews?.serial) &&
       !signal?.aborted &&
       guard();
@@ -1807,29 +1836,32 @@ export class SheetController {
         preparedRows = await pending;
       }
       if (!current()) return false;
-      if (preparedRows && panels.rowViews) panels.rowViews.validate(preparedRows, sheet, filterId);
-      onCommit?.();
+      const visibility = preparedRows ? panels.rowViews?.validate(preparedRows, sheet, filterId) : undefined;
+      const matchedRows = data?.matchedRows ?? 0;
+      const paint = await prepareFilterViewport({ filterId, matchedRows, rows: preparedRows, visibility }, signal);
+      if (!current()) return false;
+
+      // No awaits from here through publication. Neither the old result nor
+      // its row projection is released until the new first screen is ready.
       panels.recordCardCenter?.resetBook();
       panels.selectionQuick?.resetBook();
       panels.transposeCenter?.resetBook();
       panels.cellExplanation?.resetBook();
       panels.profileCenter?.resetBook();
-      if (S.filterId && S.filterId !== filterId) {
-        api('/api/filter/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: S.filterId }),
-        }).catch(() => undefined);
-      }
       S.filterId = filterId;
-      S.filtersBySheet.set(sheet, filterId);
-      S.filtered = true;
-      S.filterTotal = data.matchedRows ?? 0;
-      S.filterTotalsBySheet.set(sheet, S.filterTotal);
+      S.filtered = Boolean(filterId);
+      S.filterTotal = matchedRows;
+      if (filterId) {
+        S.filtersBySheet.set(sheet, filterId);
+        S.filterTotalsBySheet.set(sheet, matchedRows);
+      } else {
+        S.filtersBySheet.delete(sheet);
+        S.filterTotalsBySheet.delete(sheet);
+      }
       if (preparedRows && panels.rowViews) {
         panels.rowViews.install(preparedRows);
         if (S.rowVisibility) geometry.rows.setHidden(S.rowVisibility.hidden);
-        S.filterTotal = filteredBodyCount();
+        if (filterId) S.filterTotal = filteredBodyCount();
       }
       invalidateViewport();
       S.selected = null;
@@ -1837,22 +1869,17 @@ export class SheetController {
       const grid = requireEl('grid');
       grid.scrollTop = 0;
       grid.scrollLeft = 0;
+      onCommit?.();
       updateCanvasSize();
-      await loadViewport(true);
-      if (
-        !current() ||
-        S.filterId !== filterId ||
-        (preparedRows && S.rowView?.id !== preparedRows.id)
-      ) {
-        return false;
-      }
+      paint();
       selectInitialCell();
       getFrozenPanes().schedule(true);
-      requireEl('filterStatus').hidden = false;
-      requireButton('clearFilterBtn').disabled = false;
+      requireEl('filterStatus').hidden = !filterId;
+      requireButton('clearFilterBtn').disabled = !filterId;
+      if (oldID !== filterId) this.releaseFilter(oldID);
       return true;
     } finally {
-      if (preparedRows && panels.rowViews && S.rowView?.id !== preparedRows.id) {
+      if (preparedRows && !initialPreparedRows && panels.rowViews && S.rowView?.id !== preparedRows.id) {
         panels.rowViews.cleanup(preparedRows.id);
       }
     }
@@ -1906,17 +1933,11 @@ export class SheetController {
   ): Promise<boolean> {
     const {
       S,
-      api,
-      geometry,
       setDisplayFontSelection,
       applyColumnVisibility,
       rowHeight,
       colWidth,
       headerHeight,
-      invalidateViewport,
-      updateCanvasSize,
-      loadViewport,
-      selectInitialCell,
       getFrozenPanes,
       panels,
     } = this.d;
@@ -1994,22 +2015,6 @@ export class SheetController {
         columnMode: S.columnMode,
         columnVisibility: S.columnOverrides,
       };
-      S.autoFilter = table;
-      S.autoFiltersBySheet.set(sheet, table);
-      const keys: SourceSortKey[] = query.sortKeys?.length
-        ? [...query.sortKeys]
-        : query.sortColumn
-          ? [{ column: query.sortColumn, descending: Boolean(query.descending), mode: '' }]
-          : [];
-      if (keys.length) {
-        S.sortKeysBySheet.set(sheet, keys);
-        S.sortHeaderBySheet.set(sheet, query.headerRow);
-      } else {
-        S.sortKeysBySheet.delete(sheet);
-        S.sortHeaderBySheet.delete(sheet);
-      }
-      S.lastRulesBySheet.set(sheet, [...(query.rules ?? [])]);
-      S.pendingFilterSpec = null;
       requireEl('zoomValue').textContent = `${S.zoom}%`;
       const formatBtn = requireButton('formatBtn');
       formatBtn.classList.toggle('format-active', S.showStyles);
@@ -2018,57 +2023,39 @@ export class SheetController {
       applyColumnVisibility();
       this.conditional.updateSourceAppearance();
       this.updateFreezeUI();
-      this.updateAutoFilterButton();
       const frozenPanes = getFrozenPanes();
       frozenPanes.reset();
       document.documentElement.style.setProperty('--row-height', `${rowHeight()}px`);
       document.documentElement.style.setProperty('--col-width', `${colWidth()}px`);
       document.documentElement.style.setProperty('--header-height', `${headerHeight()}px`);
-      S.range = null;
-      S.multiRanges = [];
-      S.rangeAnchor = null;
-      S.traceRefs = [];
-      if (data) {
-        if (!(await this.adoptFilterResult(data, sheet, preparedRows, { guard: current }))) {
-          return false;
-        }
-      } else {
-        const old = S.filterId;
-        if (old) {
-          api('/api/filter/clear', {
-            method: 'POST',
-            body: JSON.stringify({ id: old }),
-          }).catch(() => undefined);
-        }
-        S.filtersBySheet.delete(sheet);
-        S.filterTotalsBySheet.delete(sheet);
-        S.filterId = '';
-        S.filtered = false;
-        S.filterTotal = 0;
-        S.selected = null;
-        if (preparedRows && panels.rowViews) {
-          panels.rowViews.install(preparedRows);
-          if (S.rowVisibility) geometry.rows.setHidden(S.rowVisibility.hidden);
-        }
-        invalidateViewport();
-        const grid = requireEl('grid');
-        grid.scrollTop = 0;
-        grid.scrollLeft = 0;
-        updateCanvasSize();
-        await loadViewport(true);
-        if (
-          !current() ||
-          S.sheet !== sheet ||
-          S.sheetEpoch !== epoch ||
-          (preparedRows && S.rowView?.id !== preparedRows.id)
-        ) {
-          return false;
-        }
-        selectInitialCell();
-        frozenPanes.schedule(true);
-        requireEl('filterStatus').hidden = true;
-        requireButton('clearFilterBtn').disabled = true;
-      }
+      const accepted = await this.adoptFilterResult(data, sheet, preparedRows, {
+        guard: current,
+        onCommit: () => {
+          panels.autoFilterUI?.hide();
+          S.autoFilter = table;
+          S.autoFiltersBySheet.set(sheet, table);
+          const keys: SourceSortKey[] = query.sortKeys?.length
+            ? [...query.sortKeys]
+            : query.sortColumn
+              ? [{ column: query.sortColumn, descending: Boolean(query.descending), mode: '' }]
+              : [];
+          if (keys.length) {
+            S.sortKeysBySheet.set(sheet, keys);
+            S.sortHeaderBySheet.set(sheet, query.headerRow);
+          } else {
+            S.sortKeysBySheet.delete(sheet);
+            S.sortHeaderBySheet.delete(sheet);
+          }
+          S.lastRulesBySheet.set(sheet, [...(query.rules ?? [])]);
+          S.pendingFilterSpec = null;
+          S.range = null;
+          S.multiRanges = [];
+          S.rangeAnchor = null;
+          S.traceRefs = [];
+          this.updateAutoFilterButton();
+        },
+      });
+      if (!accepted) return false;
       if (
         S.showStyles &&
         S.conditionalStatsState !== 'done' &&
@@ -2107,6 +2094,7 @@ export class SheetController {
         if (S.filterJob !== jobID) return false;
         if (S.sheet !== sheet || S.sheetEpoch !== epoch) {
           S.filterJob = null;
+          S.pendingFilterSpec = null;
           return false;
         }
         const percent = data.progress ?? 0;
@@ -2131,13 +2119,15 @@ export class SheetController {
               guard: () => S.filterJob === jobID,
               signal: abort.signal,
               onCommit: () => {
-                if (S.pendingFilterSpec?.restore) {
-                  this.installRestoredFilter(sheet, S.pendingFilterSpec.restore);
+                if (S.pendingFilterSpec?.sheet === sheet) {
+                  this.commitFilterSettings(S.pendingFilterSpec);
+                  S.pendingFilterSpec = null;
                 }
               },
             });
           } finally {
             if (S.filterCommitAbort === abort) S.filterCommitAbort = null;
+            if (!accepted && data.filterId && data.filterId !== S.filterId) this.releaseFilter(data.filterId);
           }
           if (S.filterJob !== jobID || S.sheet !== sheet || S.sheetEpoch !== epoch) return false;
           if (!accepted) {
@@ -2148,10 +2138,6 @@ export class SheetController {
             requireEl('filterProgressText').textContent = localize('ui.sheetController.viewChangedFilteringTaskCompleted');
             setStatus(localize('ui.sheetController.openedbb2d14e', { sheet }), true);
             return false;
-          }
-          if (S.pendingFilterSpec?.sheet === sheet) {
-            S.lastRulesBySheet.set(sheet, [...S.pendingFilterSpec.rules]);
-            S.pendingFilterSpec = null;
           }
           requireEl('filterProgressText').textContent =
             localize('ui.sheetController.filterCompletedRowsMeetConditions', { filterTotal: S.filterTotal.toLocaleString(interfaceLocale()) });
@@ -2168,6 +2154,7 @@ export class SheetController {
           return true;
         }
         if (data.status === 'error' || data.status === 'cancelled') {
+          S.pendingFilterSpec = null;
           requireEl('filterProgressText').textContent = data.error || localize('ui.sheetController.filterCancelled');
           requireButton('applyFilterBtn').disabled = false;
           requireEl('cancelFilterJobBtn').hidden = true;
@@ -2192,6 +2179,7 @@ export class SheetController {
       S.filterCommitAbort?.abort();
       S.filterCommitAbort = null;
       S.filterJob = null;
+      S.pendingFilterSpec = null;
       requireButton('applyFilterBtn').disabled = false;
       requireEl('cancelFilterJobBtn').hidden = true;
       requireEl('filterProgressText').textContent = localize('ui.sheetController.filterCancelled');
@@ -2210,99 +2198,30 @@ export class SheetController {
     }
   }
 
-  async clearFilter(): Promise<void> {
-    const {
-      S,
-      api,
-      geometry,
-      toast,
-      invalidateViewport,
-      updateCanvasSize,
-      loadViewport,
-      selectInitialCell,
-      getFrozenPanes,
-      panels,
-    } = this.d;
-    if (!S.filterId || !S.sheet) return;
-    const oldID = S.filterId;
+  async clearFilter(): Promise<boolean> {
+    const { S, toast } = this.d;
     const sheet = S.sheet;
+    if (!sheet) return false;
+    const oldID = S.filterId;
     const epoch = S.sheetEpoch;
     const book = S.workbookKey;
-    if (S.filterJob) await this.cancelFilter(S.filterJob);
-    if (sheet !== S.sheet || epoch !== S.sheetEpoch || book !== S.workbookKey || S.filterId !== oldID) {
-      return;
-    }
-    const ticket = (S.filterRequest = (S.filterRequest || 0) + 1);
-    let rowTicket: number | undefined;
+    const stopping = S.filterJob ? this.cancelFilter(S.filterJob) : null;
+    const ticket = ++S.filterRequest;
     const current = (): boolean =>
-      sheet === S.sheet &&
-      epoch === S.sheetEpoch &&
-      book === S.workbookKey &&
-      ticket === S.filterRequest &&
-      (rowTicket === undefined || rowTicket === panels.rowViews?.serial);
-    let preparedRows: RowViewState | null = null;
+      sheet === S.sheet && epoch === S.sheetEpoch && book === S.workbookKey &&
+      ticket === S.filterRequest && S.filterId === oldID;
+    if (stopping) await stopping;
+    if (!current()) return false;
+    if (!oldID) return true;
     try {
-      if (panels.rowViews) {
-        try {
-          const pending = panels.rowViews.prepareFilter('', { guard: current });
-          rowTicket = panels.rowViews.serial;
-          preparedRows = await pending;
-        } catch (error: unknown) {
-          if (current() && !(error instanceof Error && error.name === 'AbortError')) {
-            toast(localize('ui.sheetController.filterClearingFailed', { detail: errorMessage(error) }), 'error');
-          }
-          return;
-        }
+      return await this.adoptFilterResult(null, sheet, null, {
+        guard: current, onCommit: () => this.resetFilterSettings(sheet),
+      });
+    } catch (error: unknown) {
+      if (current() && !(error instanceof Error && error.name === 'AbortError')) {
+        toast(localize('ui.sheetController.filterClearingFailed', { detail: errorMessage(error) }), 'error');
       }
-      if (!current()) return;
-      try {
-        await api('/api/filter/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: oldID }),
-        });
-      } catch {
-        // Expired filter results are also cleared locally.
-      }
-      if (!current()) return;
-      S.filtersBySheet.delete(sheet);
-      S.filterTotalsBySheet.delete(sheet);
-      S.filterId = '';
-      S.filtered = false;
-      S.filterTotal = 0;
-      if (preparedRows && panels.rowViews) {
-        panels.rowViews.install(preparedRows);
-        if (S.rowVisibility) geometry.rows.setHidden(S.rowVisibility.hidden);
-      }
-      invalidateViewport();
-      S.selected = null;
-      S.traceRefs = [];
-      const grid = requireEl('grid');
-      grid.scrollTop = 0;
-      grid.scrollLeft = 0;
-      updateCanvasSize();
-      await loadViewport(true);
-      if (
-        !current() ||
-        S.filterId ||
-        (preparedRows && S.rowView?.id !== preparedRows.id)
-      ) {
-        return;
-      }
-      selectInitialCell();
-      getFrozenPanes().schedule(true);
-      requireEl('filterStatus').hidden = true;
-      requireButton('clearFilterBtn').disabled = true;
-      if (S.autoFilter) {
-        S.autoFilter.rules.clear();
-        S.autoFilter.sortColumn = 0;
-        S.autoFilter.descending = false;
-        this.refreshAutoFilterHeaders();
-      }
-    } finally {
-      if (preparedRows && panels.rowViews && S.rowView?.id !== preparedRows.id) {
-        panels.rowViews.cleanup(preparedRows.id);
-      }
+      return false;
     }
   }
 }

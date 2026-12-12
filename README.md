@@ -1,4 +1,4 @@
-# ExcelLens 1.26.1
+# ExcelLens 1.26.2
 
 [![Release](https://img.shields.io/github/v/release/habacat/ExcelLens?style=flat-square&color=1f6feb)](https://github.com/habacat/ExcelLens/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4?style=flat-square)](https://github.com/habacat/ExcelLens/releases/latest)
@@ -37,7 +37,7 @@ ExcelLens 是 Windows 上的本地表格工具。可以在大表里查一笔流�
 
 ## 性能基准与对比矩阵
 
-[1.26.1 版本说明与验证范围](docs/releases/1.26.1.md) · [性能测试方法](docs/development/reading-benchmarks.md) · [历次 Excel 和 WPS 同机对照](docs/development/office-wps-performance-matrix.md)
+[1.26.2 版本说明与验证范围](docs/releases/1.26.2.md) · [性能测试方法](docs/development/reading-benchmarks.md) · [历次 Excel 和 WPS 同机对照](docs/development/office-wps-performance-matrix.md)
 
 ## 从源码构建与开发
 

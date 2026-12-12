@@ -312,3 +312,10 @@ func TestDistinctDictionaryFallbackKeepsPriorMatches(t *testing.T) {
 		}
 	}
 }
+
+// Synchronous test inspection. Production scans hold their loans through close.
+func (w *Workbook) cachedColumns(idx *SheetIndex, columns []int) ([]*cachedColumn, bool) {
+	views, all, loans := w.borrowColumns(idx, columns)
+	loans.close()
+	return views, all
+}

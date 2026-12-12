@@ -279,11 +279,24 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job.mu.RLock()
+	loan := job.charge.Retain()
+	if job.charge != nil && loan == nil {
+		job.mu.RUnlock()
+		writeMessage(w, http.StatusNotFound, "service.searchHttp.taskDoesNotExistOr")
+		return
+	}
+	defer loan.Close()
+	// A completed quick result is immutable and pinned for this response.
+	// A running job can still reuse its slice during the next progress update.
+	matches := job.Matches
+	if loan == nil {
+		matches = append([]workbook.SearchResult{}, matches...)
+	}
 	data := map[string]any{
 		"id": job.ID, "sheet": job.Sheet, "query": job.Query, "mode": job.Mode, "scope": job.Scope,
 		"status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "progress": job.Progress, "scanned": job.Scanned, "durationMs": time.Since(job.Started).Milliseconds(),
 		"total": job.Total, "sheetsDone": job.SheetsDone, "sheetsTotal": job.SheetsTotal,
-		"matches": append([]workbook.SearchResult{}, job.Matches...), "truncated": job.Truncated, "error": job.Error,
+		"matches": matches, "truncated": job.Truncated, "error": job.Error,
 		"taskId": job.TaskID,
 	}
 	if job.Full {

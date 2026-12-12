@@ -43,7 +43,9 @@ function setup(values: readonly string[], truncated: boolean, rule?: AutoFilterR
     },
     colName: () => 'A',
     toast: () => undefined,
-    onApply: async () => {
+    onApply: async ({ draft }) => {
+      assert.ok(draft && draft !== state.autoFilter);
+      state.autoFilter = draft;
       applied++;
     },
   });
@@ -51,7 +53,7 @@ function setup(values: readonly string[], truncated: boolean, rule?: AutoFilterR
   return {
     dropdown,
     state,
-    rules,
+    get rules() { return state.autoFilter?.rules ?? rules; },
     anchor,
     get applied(): number {
       return applied;

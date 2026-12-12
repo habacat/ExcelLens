@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,7 @@ type SourceInfo struct {
 }
 
 type externalSource struct {
+	verifiedText      func() (io.ReadSeekCloser, error)
 	ods               *odsBook
 	xlsb              *xlsbBook
 	database          *databaseSource

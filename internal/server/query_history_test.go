@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"excellens/internal/checkpoint"
 	"excellens/internal/formats"
+	"excellens/internal/querycache"
+	"excellens/internal/workbook"
 )
 
 const queryHistoryProbeLimit = formats.QueryTaskHistory
@@ -229,5 +232,94 @@ func TestQueryHistoryCapacityRejectsNewWorkWithoutLeakingOrDeletingRecovery(t *t
 				release()
 			})
 		}
+	}
+}
+
+func TestFilterAdmissionReclaimsOnlyUnborrowedSupersededResults(t *testing.T) {
+	b := querycache.NewBudget(100)
+	results := make(map[string]*FilterResult)
+	for i, name := range []string{"borrowed", "old", "recent", "current", "other"} {
+		path := "a"
+		if name == "other" {
+			path = "b"
+		}
+		r := &FilterResult{ID: name, SheetPath: path, Created: time.Unix(int64(i), 0), Rows: rowOrderFixture(t, 3, 2, 0, 1), charge: b.Reserve(20)}
+		results[name] = r
+		defer r.close()
+	}
+	consumer := results["borrowed"].snapshot()
+	defer consumer.close()
+	if lease := reserveFilterResultLocked(b, results, 41); lease != nil || len(results) != 5 {
+		t.Fatal("failed exchange discarded prior data")
+	}
+	lease := reserveFilterResultLocked(b, results, 20)
+	if lease == nil || len(results) != 4 || results["old"] != nil || consumer.Rows.At(0) != 2 {
+		t.Fatal("wrong history reclaimed")
+	}
+	defer lease.Close()
+	for _, key := range []string{"borrowed", "recent", "current", "other"} {
+		if results[key] == nil || results[key].Rows.Len() != 3 {
+			t.Fatal("lost result", key)
+		}
+	}
+	consumer.close()
+	next := reserveFilterResultLocked(b, results, 40)
+	if next == nil || len(results) != 2 || results["current"] == nil || results["other"] == nil {
+		t.Fatal("lost active sheet")
+	}
+	next.Close()
+}
+
+func TestSlowStatusKeepsPublishedDataChargedAfterOwnerCloses(t *testing.T) {
+	for _, kind := range []string{"filter", "search"} {
+		t.Run(kind, func(t *testing.T) {
+			b := querycache.NewBudget(100)
+			a := queryHistoryFixture(t)
+			done := make(chan struct{})
+			close(done)
+			owner := b.Reserve(60)
+			var drop func()
+			var status http.HandlerFunc
+			if kind == "filter" {
+				a.filterJobs["job"] = &FilterJob{ID: "job", Status: "done", ResultID: "job", done: done, cancel: func() {}}
+				result := &FilterResult{ID: "job", Rows: rowOrderFixture(t, 2, 1, 0), charge: owner}
+				a.filterResults["job"] = result
+				drop = result.close
+				status = a.handleFilterStatus
+			} else {
+				job := &SearchJob{ID: "job", Status: "done", Matches: []workbook.SearchResult{{Value: "text"}}, charge: owner, done: done, cancel: func() {}}
+				a.searchJobs["job"] = job
+				drop = job.closeResults
+				status = a.handleSearchStatus
+			}
+			w := &filterStatusBlockedWriter{header: make(http.Header), entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(w.release) })
+			defer release()
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				status(w, httptest.NewRequest("GET", "/api/"+kind+"/status?id=job", nil))
+			}()
+			select {
+			case <-w.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("response did not start")
+			}
+			a.mu.Lock()
+			delete(a.filterResults, "job")
+			delete(a.searchJobs, "job")
+			a.mu.Unlock()
+			drop()
+			if b.Reserve(41) != nil {
+				t.Fatal("owner release uncharged a pending response")
+			}
+			release()
+			<-finished
+			space := b.Reserve(100)
+			if space == nil {
+				t.Fatal("response leaked its loan")
+			}
+			space.Close()
+		})
 	}
 }

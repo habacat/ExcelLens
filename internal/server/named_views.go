@@ -273,8 +273,8 @@ func (a *App) handleNamedViews(w http.ResponseWriter, r *http.Request) {
 				writeMessage(w, 409, "service.namedViews.currentFilterResultsHaveExpired")
 				return
 			}
+			defer result.close()
 			query = result.Spec
-			result.close()
 		}
 		binding, idx, err := a.captureViewBinding(r.Context(), wb, req.Sheet, query)
 		if err != nil {

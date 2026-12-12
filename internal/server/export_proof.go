@@ -180,23 +180,44 @@ func (v *checkedExport) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func openPublishedExport(r *http.Request, path string, proof *exportProof) (*exportDownload, error) {
+// Opening a report and serving a download must bind the same file identity.
+// The returned descriptor is used directly, even if its name is reassigned.
+func openExportHandle(path string, proof *exportProof) (*os.File, os.FileInfo, bool, error) {
 	if proof == nil || proof.info == nil {
-		return nil, os.ErrInvalid
+		return nil, nil, false, os.ErrInvalid
 	}
 	file, protected, err := fileidentity.Open(path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	info, err := file.Stat()
+	if err == nil && (!os.SameFile(proof.info, info) || info.Size() != proof.info.Size() || !info.ModTime().Equal(proof.info.ModTime()) ||
+		int64(len(proof.blocks)) != (info.Size()+exportBlockBytes-1)/exportBlockBytes) {
+		err = os.ErrInvalid
+	}
+	if err != nil {
+		return nil, nil, false, errors.Join(err, file.Close())
+	}
+	return file, info, protected, nil
+}
+
+// The report parser needs every byte for its content fingerprint. Verify each
+// block as it is consumed, with no redundant preflight pass or path-only read.
+func openReportReader(ctx context.Context, path string, proof *exportProof) (io.ReadSeekCloser, error) {
+	file, info, _, err := openExportHandle(path, proof)
+	if err != nil {
+		return nil, err
+	}
+	checked := &checkedExport{ctx: ctx, src: file, proof: proof, start: -1}
+	return &exportDownload{io.NewSectionReader(checked, 0, info.Size()), file}, nil
+}
+
+func openPublishedExport(r *http.Request, path string, proof *exportProof) (*exportDownload, error) {
+	file, info, protected, err := openExportHandle(path, proof)
 	if err != nil {
 		return nil, err
 	}
 	fail := func(err error) (*exportDownload, error) { return nil, errors.Join(err, file.Close()) }
-	info, err := file.Stat()
-	if err != nil {
-		return fail(err)
-	}
-	if !os.SameFile(proof.info, info) || info.Size() != proof.info.Size() || !info.ModTime().Equal(proof.info.ModTime()) ||
-		int64(len(proof.blocks)) != (info.Size()+exportBlockBytes-1)/exportBlockBytes {
-		return fail(os.ErrInvalid)
-	}
 	var stamp fileidentity.Stamp
 	var reliable bool
 	if protected {

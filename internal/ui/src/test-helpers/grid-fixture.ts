@@ -432,6 +432,7 @@ export function makeDefaultSheetControllerDeps(
     nextVisibleRow: (r) => r,
     previousVisibleRow: (r) => r,
     filteredBodyCount: () => S.rowView?.totalRows ?? S.filterTotal,
+    prepareFilterViewport: async () => () => undefined,
     getVirtualScrollTop: () => 0,
     setVirtualScrollTop: () => undefined,
     updateGeometryBase: () => undefined,

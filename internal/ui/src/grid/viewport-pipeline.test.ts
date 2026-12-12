@@ -301,3 +301,45 @@ test('loadStylePalette resolving during initial preview repaints preview cells w
     dom.restore();
   }
 });
+
+test('preparing a filtered first viewport keeps the current cells visible and reuses the fetched tiles on commit', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    let reads = 0;
+    const deps = makeDefaultViewportPipelineDeps({
+      api: async <T = unknown>(url: string) => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        reads++;
+        const id = params.get('filterId') ?? '';
+        const row = id ? 9 : 1;
+        const res: SheetViewportResponse = {
+          sheet: 'A', offset: 0, limit: 32, totalRows: 1, filtered: Boolean(id), filterId: id,
+          maxRow: 9, maxCol: 1, startCol: 1, colCount: 16,
+          rows: [{ number: row, cells: [makeCellData(1, id || 'old', { ref: 'A' + String(row) })] }],
+        };
+        return res as T;
+      },
+    });
+    const { S } = deps;
+    S.sheet = 'A';
+    S.indexReady = true;
+    S.maxRow = S.maxCol = 1;
+    const pipeline = new ViewportPipeline(deps);
+    await pipeline.loadViewport(true, S.sheetEpoch, true);
+    const original = S.viewportData;
+    const paint = await pipeline.prepareFilterViewport({ filterId: 'new', matchedRows: 1, rows: null });
+    assert.equal(S.viewportData, original);
+    assert.equal(S.filtered, false);
+    assert.ok(document.querySelector('.grid-cell[data-ref="A1"]'));
+    S.filtered = true;
+    S.filterId = 'new';
+    S.filterTotal = 1;
+    pipeline.invalidateViewport();
+    paint();
+    assert.equal(S.viewportData?.request.filterId, 'new');
+    assert.ok(document.querySelector('.grid-cell[data-ref="A9"]'));
+    assert.equal(reads, 2);
+  } finally {
+    dom.restore();
+  }
+});

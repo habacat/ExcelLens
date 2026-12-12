@@ -760,6 +760,7 @@ function bootstrap(): void {
     nextVisibleRow: (row) => pipeline.nextVisibleRow(row),
     previousVisibleRow: (row) => pipeline.previousVisibleRow(row),
     filteredBodyCount: () => pipeline.filteredBodyCount(),
+    prepareFilterViewport: (candidate, signal) => pipeline.prepareFilterViewport(candidate, signal),
     getVirtualScrollTop: () => pipeline.getVirtualScrollTop(),
     setVirtualScrollTop: (logical) => pipeline.setVirtualScrollTop(logical),
     updateGeometryBase: () => pipeline.updateGeometryBase(),
@@ -1409,23 +1410,16 @@ function bootstrap(): void {
     colName: columnName,
     toast,
     openDialog: (id) => gridControls.openDialog(id),
-    submit: async (keys, header) => {
-      const rules = sheetController.currentQueryRules();
-      await sheetController.submitFilterRules(rules, {
-        headerRow: header,
-        sortKeys: keys,
-        recoverable: requireInput('sortRecoverable').checked,
-      });
-    },
+    submit: (keys, header) =>
+      sheetController.submitSort(keys, header, requireInput('sortRecoverable').checked),
     clear: async () => {
       if (S.autoFilter) {
-        S.autoFilter.sortColumn = 0;
-        S.autoFilter.descending = false;
-        await sheetController.applyAutoFilter({ preserveRules: true });
-      } else if ((S.lastRulesBySheet.get(S.sheet ?? '') ?? []).length) {
-        await sheetController.submitFilterRules(S.lastRulesBySheet.get(S.sheet ?? '') ?? [], {
-          headerRow: 0,
+        await sheetController.applyAutoFilter({
+          draft: { ...S.autoFilter, sortColumn: 0, descending: false },
+          preserveRules: true, replaceSort: true,
         });
+      } else if ((S.lastRulesBySheet.get(S.sheet ?? '') ?? []).length) {
+        await sheetController.submitSort([], 0, false);
       } else if (S.filterId) {
         await sheetController.clearFilter();
       }
@@ -2201,7 +2195,7 @@ function bootstrap(): void {
       sheetController.addFilterRule(column, operator, value),
     applyFilter: () => sheetController.applyFilter(),
     cancelFilter: (jobID) => sheetController.cancelFilter(jobID),
-    clearFilter: () => sheetController.clearFilter(),
+    clearFilter: async () => { await sheetController.clearFilter(); },
     filterSelectedValue: () => sheetController.filterSelectedValue(),
     openFreezeDialog: () => sheetController.openFreezeDialog(),
     applyFreeze: (rows, cols) => sheetController.applyFreeze(rows, cols),

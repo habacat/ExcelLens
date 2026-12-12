@@ -29,7 +29,7 @@ function setupTextHeader(apiImpl: (url: string, options?: ApiRequestOptions) => 
   controller.updateAutoFilterButton = () => undefined;
   controller.refreshAutoFilterHeaders = () => undefined;
   controller.cancelFilter = async () => undefined;
-  controller.clearFilter = async () => undefined;
+  controller.clearFilter = async () => true;
   return { S, controller, restore: () => dom.restore() };
 }
 

@@ -112,7 +112,8 @@ func (w *Workbook) SearchColumnValues(idx *SheetIndex, column, headerRow, limit 
 		return nil, false, errors.New("invalid distinct values request")
 	}
 	firstData := idx.FindRowOffset(headerRow + 1)
-	views, cached := w.cachedColumns(idx, []int{column})
+	views, cached, loans := w.borrowColumns(idx, []int{column})
+	defer loans.close()
 	if cached {
 		v := views[0]
 		if v.frequencies != nil && len(v.frequencies) <= limit && v.frequencyStart == firstData {

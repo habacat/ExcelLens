@@ -61,24 +61,35 @@ type columnCacheState struct {
 	store atomic.Pointer[columns]
 }
 
-func (w *Workbook) cachedColumns(idx *SheetIndex, columns []int) ([]*cachedColumn, bool) {
+type columnLoans []*querycache.Lease
+
+func (loans columnLoans) close() {
+	for _, loan := range loans {
+		loan.Close()
+	}
+}
+
+func (w *Workbook) borrowColumns(idx *SheetIndex, columns []int) ([]*cachedColumn, bool, columnLoans) {
+	var loans columnLoans
 	views := make([]*cachedColumn, len(columns))
 	cache := w.columnCache.store.Load()
 	if cache == nil {
-		return views, len(columns) == 0
+		return views, len(columns) == 0, nil
 	}
 	key := columnCacheKey{idx: weak.Make(idx)}
 	all := true
 	for slot, col := range columns {
 		key.column = col
-		v, ok := cache.Get(key)
-		if !ok || v.length() != idx.RowCount() {
+		v, loan := cache.Borrow(key)
+		if loan == nil || v.length() != idx.RowCount() {
+			loan.Close()
 			all = false
 			continue
 		}
+		loans = append(loans, loan)
 		views[slot] = v
 	}
-	return views, all
+	return views, all, loans
 }
 
 func (w *Workbook) cacheColumn(idx *SheetIndex, col int, v *cachedColumn) {
@@ -103,7 +114,7 @@ func (w *Workbook) cacheColumn(idx *SheetIndex, col int, v *cachedColumn) {
 		}
 	}
 	key := columnCacheKey{idx: weak.Make(idx), column: col}
-	if _, ok := cache.Get(key); !ok {
+	if !cache.Touch(key) {
 		cache.Put(key, v, v.bytes+int64(cap(v.dictionary)-len(v.dictionary))*16+512)
 	}
 }

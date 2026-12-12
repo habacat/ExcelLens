@@ -1,13 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
 	"excellens/internal/reconcile"
+	"excellens/internal/workbook"
 )
 
 func TestKeyedVersionReportSeparatesMovesFromInsertedRows(t *testing.T) {
@@ -123,5 +126,71 @@ func TestVersionReportKeepsFormulaTypeCacheAndSparseCoordinates(t *testing.T) {
 	child, err := a.sessionFor(strings.TrimPrefix(view.URL, "/?session="))
 	if err != nil || child.app.currentWorkbook().Format != "csv" {
 		t.Fatal(view, err)
+	}
+}
+
+func TestReportReaderBindsLaunchAndReindexToPublishedBytes(t *testing.T) {
+	isolateTestStorage(t)
+	for _, mode := range []string{"rename", "rewrite"} {
+		t.Run(mode, func(t *testing.T) {
+			job := &ExportJob{ctx: t.Context()}
+			const original = "a,b\n1,2\n"
+			if err := publishExportFile(job, mode+".csv", func(w io.Writer) error { _, err := io.WriteString(w, original); return err }); err != nil {
+				t.Fatal(err)
+			}
+			path, proof := job.FilePath, job.proof
+			want, err := workbook.OpenWorkbook(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			open := func() (io.ReadSeekCloser, error) { return openReportReader(context.Background(), path, proof) }
+			reader, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			swap := func() {
+				if mode == "rename" {
+					if err := os.Rename(path, path+".original"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(path, []byte("a,b\n9,9\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, proof.info.ModTime(), proof.info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "rename" {
+				swap()
+			}
+			wb, err := workbook.OpenVerifiedCSV(path, proof.info, reader, open)
+			if err != nil || wb.Fingerprint != want.Fingerprint {
+				t.Fatalf("launch changed source: %v", err)
+			}
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "rewrite" {
+				swap()
+			}
+			if _, err := wb.BuildIndex(wb.Sheets[0], nil, nil); err == nil {
+				t.Fatal("reindex consumed replacement")
+			}
+			a, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			job.ID, job.auditReport = "id", true
+			job.complete(1)
+			a.exports[job.ID] = job
+			defer delete(a.exports, job.ID)
+			res := analysisRequest(t, a, "POST", "/api/reconcile/report/open", "{\"id\":\"id\"}")
+			if res.Code != 409 {
+				t.Fatal("changed report opened", res.Code)
+			}
+		})
 	}
 }

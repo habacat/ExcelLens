@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ApiRequestOptions } from '../contracts/common.ts';
-import type { RowViewState } from '../contracts/workbook.ts';
+import type { AutoFilterState, RowViewState } from '../contracts/workbook.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import {
   makeDefaultSheetControllerDeps,
@@ -101,6 +101,10 @@ function setupCommitHarness() {
     api: async <T = unknown>(url: string, options?: ApiRequestOptions): Promise<T> =>
       (await apiImpl(url, options)) as T,
     loadViewport: () => loadViewportImpl(),
+    prepareFilterViewport: async () => {
+      await loadViewportImpl();
+      return () => undefined;
+    },
     selectInitialCell: () => {
       selected.push('initial');
     },
@@ -222,17 +226,18 @@ test('an obsolete filter intention cannot adopt a response even if the projectio
 test('a delayed clear cannot remove a newly selected filter or overwrite its selection', async () => {
   const h = setupCommitHarness();
   try {
-    const pending = deferred<Record<string, unknown>>();
+    const pending = deferred();
     h.S.filterJob = null;
-    h.setApi(async (url) => (url === '/api/filter/clear' ? pending.promise : {}));
+    h.setLoadViewport(() => pending.promise);
     const clearing = h.controller.clearFilter();
     await tick();
     h.S.filterRequest++;
     h.S.filterId = 'latest';
     h.S.filtersBySheet.set('A', 'latest');
     h.S.rowView = makeRowViewState({ id: 'latest-view', filterId: 'latest' });
-    pending.resolve({});
-    await clearing;
+    pending.resolve();
+    assert.equal(await clearing, false);
+    assert.equal(h.calls.some((x) => x.url === '/api/filter/clear'), false);
     assert.equal(h.S.filterId, 'latest');
     assert.equal(h.S.filtersBySheet.get('A'), 'latest');
     assert.equal(h.S.rowView.id, 'latest-view');
@@ -286,6 +291,141 @@ test('a successful adoption updates the view before selecting while later viewpo
     assert.deepEqual(h.cardResets, ['old-view']);
     assert.deepEqual(h.quickResets, ['old-view']);
     assert.deepEqual(h.detailResets, ['old-view']);
+  } finally {
+    h.restore();
+  }
+});
+
+function confirmedFilter(h: ReturnType<typeof setupCommitHarness>): AutoFilterState {
+  const old = { column: 1, operator: 'in', value: '', values: ['confirmed'] };
+  const table: AutoFilterState = {
+    row: 1, startCol: 1, endCol: 2, rules: new Map([[1, old]]), sortColumn: 0, descending: false,
+  };
+  h.S.filterJob = null;
+  h.S.pendingFilterSpec = null;
+  h.S.autoFilter = table;
+  h.S.autoFiltersBySheet.set('A', table);
+  h.S.lastRulesBySheet.set('A', [old]);
+  h.S.sortKeysBySheet.set('A', [{ column: 2, descending: true }]);
+  h.S.sortHeaderBySheet.set('A', 1);
+  return table;
+}
+
+test('a rejected recoverable two-column checklist leaves the confirmed predicates, sort and rows intact', async () => {
+  const h = setupCommitHarness();
+  try {
+    const table = confirmedFilter(h);
+    const ids = Array.from({ length: 2000 }, (_, i) => String(i).padStart(43, 'a'));
+    const draft = { ...table, rules: new Map([1, 2].map((column) => [
+      column, { column, operator: 'in', valueIds: ids },
+    ])) };
+    let request = '';
+    h.setApi(async (url, options) => {
+      if (url === '/api/filter/start' && typeof options?.body === 'string') request = options.body;
+      throw new Error('checkpoint capacity');
+    });
+    await h.controller.applyAutoFilter({ draft, recoverable: true });
+    assert.ok(request.length > 128 * 1024);
+    assert.match(request, /"recoverable":true/);
+    assert.equal(h.S.autoFilter, table);
+    assert.equal(h.S.autoFiltersBySheet.get('A'), table);
+    assert.deepEqual(h.controller.currentQueryRules(), [table.rules.get(1)]);
+    assert.equal(h.S.sortKeysBySheet.get('A')?.[0]?.column, 2);
+    assert.equal(h.S.filterId, 'old');
+    assert.equal(h.S.rowView?.id, 'old-view');
+    assert.equal(h.S.pendingFilterSpec, null);
+    assert.equal(h.S.filterJob, null);
+  } finally {
+    h.restore();
+  }
+});
+
+test('filter predicates and sort change only with a ready first viewport, including failure and cancellation', async () => {
+  for (const result of ['error', 'cancel', 'viewport', 'success'] as const) {
+    const h = setupCommitHarness();
+    try {
+      const table = confirmedFilter(h);
+      const draft = { ...table, sortColumn: 1, descending: true };
+      const screen = deferred();
+      const released: string[] = [];
+      h.setApi(async (url, options) => {
+        if (url.endsWith('/start')) return { jobId: 'next' };
+        if (url.endsWith('/clear') && typeof options?.body === 'string') {
+          released.push((JSON.parse(options.body) as { id: string }).id);
+        }
+        if (result === 'error') return { status: 'error', error: 'busy' };
+        return { status: 'done', filterId: 'new', matchedRows: 2 };
+      });
+      h.setLoadViewport(async () => {
+        await screen.promise;
+        if (result === 'viewport') throw new Error('unavailable first tile');
+      });
+      const pending = h.controller.applyAutoFilter({ draft, preserveRules: true, replaceSort: true });
+      await tick();
+      assert.equal(h.S.autoFilter, table);
+      assert.equal(h.S.filterId, 'old');
+      assert.equal(h.S.rowView?.id, 'old-view');
+      assert.deepEqual(released, []);
+      if (result === 'cancel') await h.controller.cancelFilter('next');
+      screen.resolve();
+      await pending;
+      assert.equal(h.S.pendingFilterSpec, null);
+      assert.equal(h.S.filterJob, null);
+      const success = result === 'success';
+      assert.equal(h.S.filterId, success ? 'new' : 'old');
+      assert.equal(h.S.autoFilter, success ? draft : table);
+      assert.equal(h.S.autoFiltersBySheet.get('A'), h.S.autoFilter);
+      assert.equal(h.S.rowView.id, success ? 'prepared' : 'old-view');
+      assert.equal(h.S.sortKeysBySheet.has('A'), !success);
+      assert.equal(h.S.sortHeaderBySheet.has('A'), !success);
+      assert.deepEqual(released, result === 'error' ? [] : [success ? 'old' : 'new']);
+    } finally {
+      h.restore();
+    }
+  }
+});
+
+test('a failed clear keeps the old filter available, and a retry clears all its settings', async () => {
+  const h = setupCommitHarness();
+  try {
+    const table = confirmedFilter(h);
+    h.setLoadViewport(async () => { throw new Error('first tile failed'); });
+    assert.equal(await h.controller.clearFilter(), false);
+    assert.equal(h.S.autoFilter, table);
+    assert.equal(h.S.rowView?.id, 'old-view');
+    assert.equal(h.S.filtersBySheet.get('A'), 'old');
+    assert.deepEqual(h.calls, []);
+    h.setLoadViewport(async () => undefined);
+    assert.equal(await h.controller.clearFilter(), true);
+    assert.equal(h.S.autoFilter.rules.size, 0);
+    assert.equal(h.S.filtered, false);
+    assert.equal(h.S.lastRulesBySheet.has('A'), false);
+    assert.equal(h.S.sortKeysBySheet.has('A'), false);
+    assert.equal(h.S.sortHeaderBySheet.has('A'), false);
+    assert.deepEqual(h.calls, [{ url: '/api/filter/clear', body: { id: 'old' } }]);
+  } finally {
+    h.restore();
+  }
+});
+
+test('editing another checklist preserves both bounds of a committed advanced predicate', async () => {
+  const h = setupCommitHarness();
+  try {
+    const table = confirmedFilter(h);
+    const bounds = [
+      { column: 1, operator: 'gt', value: '10' },
+      { column: 1, operator: 'lt', value: '20' },
+    ];
+    h.S.lastRulesBySheet.set('A', bounds);
+    const draft = { ...table, rules: new Map(table.rules) };
+    draft.rules.set(2, { column: 2, operator: 'in', values: ['keep'] });
+    h.setApi(async (url) => url.endsWith('/start')
+      ? { jobId: 'next' }
+      : { status: 'done', filterId: 'new', matchedRows: 2 });
+    await h.controller.applyAutoFilter({ draft, changedColumn: 2 });
+    assert.deepEqual(h.controller.currentQueryRules(), [
+      ...bounds, { column: 2, operator: 'in', value: '', values: ['keep'] },
+    ]);
   } finally {
     h.restore();
   }

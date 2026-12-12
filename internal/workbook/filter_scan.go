@@ -44,6 +44,7 @@ type filterScanner struct {
 	slotIsSort      []bool
 	slotNeedsFormat []bool
 
+	loans    columnLoans
 	views    []*cachedColumn
 	builders []*cachedColumn
 	parallel bool
@@ -172,7 +173,7 @@ func newFilterScanner(w *Workbook, idx *SheetIndex, rules []FilterRule, keys []S
 		s.prepared = append(s.prepared, compileFilterRule(rule, s.slots[rule.Column]))
 	}
 
-	s.views, s.cached = w.cachedColumns(idx, s.columns)
+	s.views, s.cached, s.loans = w.borrowColumns(idx, s.columns)
 	if nCols == 0 {
 		s.cached = true
 	}
@@ -314,6 +315,7 @@ func newFilterScanner(w *Workbook, idx *SheetIndex, rules []FilterRule, keys []S
 		var err error
 		s.file, err = os.Open(idx.XMLPath)
 		if err != nil {
+			s.loans.close()
 			return nil, err
 		}
 	}
@@ -330,6 +332,9 @@ func newFilterScanner(w *Workbook, idx *SheetIndex, rules []FilterRule, keys []S
 }
 
 func (s *filterScanner) close() {
+	s.loans.close()
+	s.loans = nil
+	s.views = nil
 	s.stream.release()
 	if s.file != nil {
 		_ = s.file.Close()

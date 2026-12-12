@@ -307,6 +307,10 @@ func (a *App) PreparePathForLaunch(path string) (string, error) {
 // in a NEW tab session rather than changing whichever browser tab was active.
 // A normal app/tray launch supplies no workbook and always opens the home page.
 func (a *App) OpenPathForLaunch(path string) (string, error) {
+	return a.openForLaunch(func(child *App) error { return child.OpenPath(path) })
+}
+
+func (a *App) openForLaunch(open func(*App) error) (string, error) {
 	if a.restoreState.pending() {
 		return "", i18n.Error("service.sessions.completeRestorationProcessFirst")
 	}
@@ -321,7 +325,7 @@ func (a *App) OpenPathForLaunch(path string) (string, error) {
 		return "", err
 	}
 	defer a.releaseSession(session)
-	if err := session.app.OpenPath(path); err != nil {
+	if err := open(session.app); err != nil {
 		old := session.app
 		a.sessionsMu.Lock()
 		if old != nil {

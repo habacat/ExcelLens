@@ -122,13 +122,31 @@ func (a *App) handleOpenAuditReport(w http.ResponseWriter, r *http.Request) {
 		writeMessage(w, 409, "service.auditReport.reportNotGeneratedYet")
 		return
 	}
-	file, err := openPublishedExport(r, path, proof)
+	file, err := openReportReader(r.Context(), path, proof)
 	if err != nil {
 		writeMessage(w, http.StatusConflict, "service.export.fileChanged")
 		return
 	}
 	defer func() { _ = file.Close() }()
-	id, err := a.rootApp().OpenPathForLaunch(path)
+	id, err := a.rootApp().openForLaunch(func(child *App) error {
+		release := child.lockCacheRead()
+		defer release()
+		wb, err := workbook.OpenVerifiedCSV(path, proof.info, file, func() (io.ReadSeekCloser, error) {
+			return openReportReader(context.Background(), path, proof)
+		})
+		if err != nil {
+			return i18n.Error("service.export.fileChanged")
+		}
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
+		unpin := child.pinWorkbooks(wb)
+		defer unpin()
+		release()
+		child.replaceWorkbook(wb)
+		child.recordRecent(wb)
+		return nil
+	})
 	if err != nil {
 		writeFailure(w, 409, err)
 		return
