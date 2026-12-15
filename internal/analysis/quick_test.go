@@ -125,3 +125,48 @@ func TestAccountingNumericValueMatchesExistingLiteralRules(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickExactDifferenceAndAtomicSegments(t *testing.T) {
+	for _, pair := range [][2]string{{"0", "-170141183460469231731687303715884105728"}, {"170141183460469231731687303715884105727", "-1"}, {"-0.007", "0.123"}, {"1/7", "-1/3"}, {"1e-308", "1.1"}} {
+		a, ok := ParseExactNum(pair[0], false)
+		b, valid := ParseExactNum(pair[1], false)
+		got, err := a.Sub(b)
+		want := new(big.Rat).Sub(a.Rat(), b.Rat())
+		if !ok || !valid || err != nil || got.Rat().Cmp(want) != 0 {
+			t.Fatal(pair, got, want, err)
+		}
+	}
+	// Adding this value would fit the grand total but overflow only the
+	// second segment. Retrying with a blank must leave both sums intact.
+	s, _ := NewQuickSeries(4, 2)
+	n := new(big.Rat).SetInt(new(big.Int).Lsh(big.NewInt(1), maxRationalBits-1))
+	for i, v := range []*big.Rat{new(big.Rat).Neg(n), nil, n} {
+		if err := s.Add(10-i, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Add(7, n); err == nil {
+		t.Fatal("accepted oversized segment")
+	}
+	if err := s.Add(7, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, parts, err := s.Result()
+	if err != nil || got.Sum != "0" || got.Count != 2 || parts[1].Summary.Sum != n.Num().String() || parts[1].Summary.Count != 1 {
+		t.Fatal(got.Count, err)
+	}
+}
+
+func TestQuickFixedAndRationalTiesKeepFirstSourceRow(t *testing.T) {
+	s, _ := NewQuickSeries(4, 2)
+	for i, v := range []string{"0.25", "1/4", "0.250", "25e-2"} {
+		n, ok := ParseExactNum(v, false)
+		if err := s.AddExact(9-i, n, ok); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _, err := s.Result()
+	if err != nil || got.Sum != "1" || got.Average != "0.25" || got.MaximumRow != 9 || got.MinimumRow != 9 {
+		t.Fatal(got, err)
+	}
+}

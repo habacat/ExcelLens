@@ -285,48 +285,83 @@ export class WorkbookIO {
     }
   }
 
+  private tabSheets?: WorkbookState['sheets'];
+  private tabLocale = '';
+  private readonly tabsByName = new Map<string, HTMLButtonElement>();
+  private activeTab: HTMLButtonElement | undefined;
+  private tabFrame = 0;
+
   renderSheetTabs(): void {
     const { S, selectSheetTab } = this.d;
     const tabs = requireEl('sheetTabs');
-    const fragment = document.createDocumentFragment();
-    S.sheets.forEach((sheet, index) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className =
-        'sheet-tab' +
-        (S.sheet === sheet.name ? ' active' : '') +
-        (sheet.state && sheet.state !== 'visible' ? ' hidden-sheet' : '');
-      if (sheet.tabColor && /^#[0-9A-Fa-f]{6}$/.test(sheet.tabColor)) {
-        button.classList.add('has-tab-color');
-        button.style.setProperty('--sheet-tab-color', sheet.tabColor);
-      }
-      button.textContent = sheet.name;
-      button.title =
-        (sheet.sourceName || sheet.name) +
-        (sheet.state && sheet.state !== 'visible' ? localize('ui.gridWorkbookIo.hiddenWorksheets') : '');
-      button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', S.sheet === sheet.name ? 'true' : 'false');
-      button.addEventListener('click', () => {
-        void selectSheetTab(sheet.name);
+    // Workbook handoff replaces the entire sheet list. A tab switch only
+    // changes the two selection states and must not recreate every listener.
+    const locale = interfaceLocale();
+    if (this.tabSheets !== S.sheets || this.tabLocale !== locale) {
+      this.tabSheets = S.sheets;
+      this.tabLocale = locale;
+      this.activeTab = undefined;
+      this.tabsByName.clear();
+      const fragment = document.createDocumentFragment();
+      S.sheets.forEach((sheet, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className =
+          'sheet-tab' +
+          (sheet.state && sheet.state !== 'visible' ? ' hidden-sheet' : '');
+        if (sheet.tabColor && /^#[0-9A-Fa-f]{6}$/.test(sheet.tabColor)) {
+          button.classList.add('has-tab-color');
+          button.style.setProperty('--sheet-tab-color', sheet.tabColor);
+        }
+        button.textContent = sheet.name;
+        button.title =
+          (sheet.sourceName || sheet.name) +
+          (sheet.state && sheet.state !== 'visible' ? localize('ui.gridWorkbookIo.hiddenWorksheets') : '');
+        button.setAttribute('role', 'tab');
+        button.setAttribute('aria-selected', 'false');
+        this.tabsByName.set(sheet.name, button);
+        button.addEventListener('click', () => {
+          void selectSheetTab(sheet.name);
+        });
+        fragment.appendChild(button);
+        if (index === S.activeTab) button.dataset.activeIndex = String(index);
       });
-      fragment.appendChild(button);
-      if (index === S.activeTab) button.dataset.activeIndex = String(index);
-    });
-    tabs.replaceChildren(fragment);
-    const active = tabs.querySelector('.sheet-tab.active');
-    if (active) active.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
-    requestAnimationFrame(() => this.updateSheetPager());
+      tabs.replaceChildren(fragment);
+    }
+    const active = S.sheet ? this.tabsByName.get(S.sheet) : undefined;
+    if (active !== this.activeTab) {
+      this.activeTab?.classList.remove('active');
+      this.activeTab?.setAttribute('aria-selected', 'false');
+      active?.classList.add('active');
+      active?.setAttribute('aria-selected', 'true');
+      this.activeTab = active;
+    }
+    // Start the index request before measuring the newly visible workspace.
+    // Rapid switches share one frame and scroll only the final active tab.
+    if (!this.tabFrame) {
+      this.tabFrame = requestAnimationFrame(() => {
+        this.tabFrame = 0;
+        if (!S.opened) return;
+        if (tabs.scrollWidth > tabs.clientWidth + 2) {
+          this.activeTab?.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+        }
+        this.updateSheetPager();
+      });
+    }
   }
 
   updateSheetPager(): void {
     const tabs = requireEl('sheetTabs');
-    const hasOverflow = tabs.scrollWidth > tabs.clientWidth + 2;
+    const width = tabs.clientWidth;
+    const extent = tabs.scrollWidth;
+    const left = tabs.scrollLeft;
+    const hasOverflow = extent > width + 2;
     const prevBtn = requireButton('sheetPrevBtn');
     const nextBtn = requireButton('sheetNextBtn');
     prevBtn.hidden = !hasOverflow;
     nextBtn.hidden = !hasOverflow;
-    prevBtn.disabled = tabs.scrollLeft <= 1;
-    nextBtn.disabled = tabs.scrollLeft >= tabs.scrollWidth - tabs.clientWidth - 2;
+    prevBtn.disabled = left <= 1;
+    nextBtn.disabled = left >= extent - width - 2;
   }
 
   pageSheetTabs(direction: number): void {
@@ -420,7 +455,7 @@ export class WorkbookIO {
       panels,
     } = this.d;
     const launch = Boolean(session?.nativeLaunch || session?.restoring);
-    const activity = launch ? beginActivity(localize('ui.common.openingFile'), { priority: 2 }) : null;
+    const activity = launch ? beginActivity(localize('ui.common.openingFile'), { priority: 2, slot: 'viewportActivitySlot' }) : null;
     if (launch) {
       S.opening = true;
       requireButton('openBtn').disabled = true;
@@ -571,7 +606,7 @@ export class WorkbookIO {
     requireButton('homeBtn').disabled = true;
     requireEl('welcomeError').hidden = true;
     setStatus(localize('ui.common.openingFile'));
-    const activity = beginActivity(localize('ui.common.openingFile'), { priority: 2 });
+    const activity = beginActivity(localize('ui.common.openingFile'), { priority: 2, slot: 'viewportActivitySlot' });
     activity?.stage(localize('ui.common.openingFile'), 0, 60);
     try {
       await session?.ready;

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {launch} = require('./browser_harness.cjs');
+const {launch,isProfileCleanupError} = require('./browser_harness.cjs');
 const {workbook} = require('./generated_workbook.cjs');
 
 async function intercept(page, pattern, handle) {
@@ -54,6 +54,14 @@ async function openRecent(page) {
     recentList.querySelector('.recent-item').click();
   });
 }
+async function closeBrowser(h,report) {
+  try { await h.close(); }
+  catch(error) {
+    if(!isProfileCleanupError(error,h.storage))throw error;
+    (report.cleanup??=[]).push({code:error.code,temporaryProfile:path.basename(h.storage)});
+    console.warn('Temporary Chrome profile cleanup deferred:',error.code);
+  }
+}
 async function main() {
   const out=path.resolve(process.argv[2]),errors=[],report={};
   fs.mkdirSync(out,{recursive:true});
@@ -84,8 +92,14 @@ async function main() {
 
     // Short status requests are separated by poll sleeps. The logical
     // search should stay visible and use the measured percentage throughout.
-    const disable=await intercept(b,'*/api/search/status*',async({requestId})=>{
-      await reply(b,requestId,200,{status:'running',progress:40,scanned:40,total:100,stage:'正在搜索',matches:[]});
+    const disable=await intercept(b,'*/api/search/status*',async({requestId,request})=>{
+      const id=new URL(request.url).searchParams.get('id');
+      assert.ok(id,'a real search job must be active');
+      await reply(b,requestId,200,{
+        id,sheet:'明细',query:'测试',mode:'value',scope:'sheet',status:'running',stage:'正在搜索',
+        progress:40,scanned:40,total:100,durationMs:500,sheetsDone:0,sheetsTotal:1,
+        matches:[],truncated:false,error:'',taskId:'',
+      });
     });
     await b.click('#searchOpenBtn');
     await b.run(()=>{searchInput.value='测试';searchBtn.click();});
@@ -121,22 +135,50 @@ async function main() {
       await native.page.wait(ready);
       assert.equal(await native.page.evaluate('ExcelLensSession.nativeLaunch && fileBadge.textContent==="activity.xlsx"'),true);
       report.nativeLaunch=true;
-    } finally { await native.close(); }
+    } finally { await closeBrowser(native,report); }
     await a.call('Page.bringToFront');
-    report.layoutDeadline = await a.evaluate(`(async () => {
-      const task = ExcelLensActivity.begin('正在显示单元格', {priority:2});
-      const start = performance.now();
-      await new Promise(resolve => setTimeout(resolve, 390));
-      while (performance.now() - start < 555) { /* model an indivisible layout */ }
-      task.stage('正在显示单元格', 95, 99);
-      await task.paintIfDue();
-      const painted = !tabActivity.hidden && !tabActivity.hasAttribute('aria-hidden') && tabActivity.checkVisibility({opacityProperty:true,visibilityProperty:true});
-      task.end();
-      return painted;
-    })()`);
+    // Use the production open action. Delay delivery of its actual tile across
+    // the progress deadline and check that the indicator gets a visible frame
+    // before the action ends, even if the timer could not run during layout.
+    const second=path.join(h.storage,'deadline.xlsx');
+    fs.copyFileSync(file,second);
+    await a.run(()=>{
+      const original=window.fetch;
+      const sample=window.deadlineProbe={start:0,held:false,painted:false};
+      document.querySelector('#fileInput').addEventListener('change',()=>{
+        sample.start=performance.now();
+        const frame=()=>{
+          const host=document.getElementById('tabActivity');
+          if(sample.held && host.parentElement?.id==='viewportActivitySlot' &&
+             !host.hidden && !host.hasAttribute('aria-hidden') &&
+             host.checkVisibility({opacityProperty:true,visibilityProperty:true})) sample.painted=true;
+          if(!sample.held || document.getElementById('chooseFileBtn').disabled) requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      },{once:true});
+      window.fetch=async(...args)=>{
+        const response=await original(...args);
+        if(sample.start && !sample.held && String(args[0]).startsWith('/api/sheet?')){
+          window.fetch=original;
+          const elapsed=performance.now()-sample.start;
+          if(elapsed<390)await new Promise(resolve=>setTimeout(resolve,390-elapsed));
+          while(performance.now()-sample.start<555){ /* simulate a long layout */ }
+          sample.held=true;
+        }
+        return response;
+      };
+    });
+    await a.file('#fileInput',second);
+    await a.wait('window.deadlineProbe.held && fileBadge.textContent==="deadline.xlsx" && '+ready);
+    report.layoutDeadline=await a.evaluate('window.deadlineProbe.painted');
     assert.equal(report.layoutDeadline, true);
     assert.equal(await b.evaluate('tabActivity.hidden'), true);
     assert.deepEqual(errors,[]);report.errors=errors;report.result='PASS';
-  } finally { fs.writeFileSync(path.join(out,'browser.json'),JSON.stringify(report,null,2));await h.close(); }
+  } finally {
+    try { await closeBrowser(h,report); }
+    finally {
+      fs.writeFileSync(path.join(out,'browser.json'),JSON.stringify(report,null,2));
+    }
+  }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

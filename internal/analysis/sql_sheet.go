@@ -137,9 +137,17 @@ func (n ExactNum) CanonicalFixed() (lo, hi uint64, scale uint8, ok bool) {
 // Add computes n + other exactly using the zero-allocation fixed128 fast path
 // and falling back to *big.Rat when overflow or rational operands occur.
 func (n ExactNum) Add(other ExactNum) (ExactNum, error) {
+	sum := n.addExact(other)
+	if err := checkRational(sum.rat); err != nil {
+		return ExactNum{}, err
+	}
+	return sum, nil
+}
+
+func (n ExactNum) addExact(other ExactNum) ExactNum {
 	if n.rat == nil && other.rat == nil {
 		if lo, hi, scale, ok := addFixed128(n.lo, n.hi, n.scale, other.lo, other.hi, other.scale); ok {
-			return ExactNum{lo: lo, hi: hi, scale: scale}, nil
+			return ExactNum{lo: lo, hi: hi, scale: scale}
 		}
 	}
 	var sum *big.Rat
@@ -156,10 +164,7 @@ func (n ExactNum) Add(other ExactNum) (ExactNum, error) {
 		sum = fixed128ToRat(n.lo, n.hi, n.scale)
 		sum.Add(sum, fixed128ToRat(other.lo, other.hi, other.scale))
 	}
-	if err := checkRational(sum); err != nil {
-		return ExactNum{}, err
-	}
-	return ExactNum{rat: sum}, nil
+	return ExactNum{rat: sum}
 }
 
 // ExactNumFromFixed constructs an ExactNum directly from a signed 128-bit

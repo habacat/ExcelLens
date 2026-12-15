@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"excellens/internal/analysis"
 	"excellens/internal/checkpoint"
 	"excellens/internal/editdoc"
 	"excellens/internal/editfile"
@@ -83,42 +84,51 @@ func mergeStatIntervals(items []statColInterval) []statColInterval {
 
 // Selection coordinates are source row numbers for ordinary views and visual
 // row indexes for filtered/sorted views. Only actual filtered rows may be read.
-func makeStatRows(req selectionStatRequest, idx *workbook.SheetIndex, filter *FilterResult, views ...*sheetRowView) (map[int][]statColInterval, int64, error) {
+func statRowView(req selectionStatRequest, idx *workbook.SheetIndex, filter *FilterResult, views ...*sheetRowView) (selectionRowView, error) {
 	if req.ViewID != "" && (len(views) != 1 || views[0] == nil || views[0].isClosed() || views[0].data.id != req.ViewID) {
-		return nil, 0, i18n.Error("service.selectionStats.visibleRowViewSelectionInvalid")
+		return selectionRowView{}, i18n.Error("service.selectionStats.visibleRowViewSelectionInvalid")
 	}
 	if len(req.Ranges) == 0 || len(req.Ranges) > maxSelectionRects {
-		return nil, 0, i18n.Error("service.selectionStats.numberSelectionsMustBeBetween")
+		return selectionRowView{}, i18n.Error("service.selectionStats.numberSelectionsMustBeBetween")
 	}
 	if req.ExcludeThroughRow < 0 || req.ExcludeThroughRow > 30 {
-		return nil, 0, i18n.Error("service.selectionStats.frozenRowParametersInvalid")
+		return selectionRowView{}, i18n.Error("service.selectionStats.frozenRowParametersInvalid")
 	}
-	view, err := newSelectionRowView(idx, filter, req.ExcludeThroughRow, views...)
+	return newSelectionRowView(idx, filter, req.ExcludeThroughRow, views...)
+}
+
+func statRange(view selectionRowView, sel selectionStatRect, remaining int64) (selectionRowPlan, statColInterval, int64, error) {
+	c1, r1, e1 := workbook.ParseCellRef(sel.Start)
+	c2, r2, e2 := workbook.ParseCellRef(sel.End)
+	if e1 != nil || e2 != nil {
+		return selectionRowPlan{}, statColInterval{}, 0, i18n.Error("service.selectionStats.invalidSelectionAddress")
+	}
+	span := statColInterval{lo: min(c1, c2), hi: max(c1, c2)}
+	plan, err := view.plan(r1, r2, sel.VisualStart, sel.VisualEnd)
+	if err != nil {
+		return selectionRowPlan{}, span, 0, err
+	}
+	cells := int64(plan.Len()) * int64(span.hi-span.lo+1)
+	if cells < 1 || cells > remaining {
+		return selectionRowPlan{}, span, 0, i18n.Error("service.selectionStats.selectionAreaExceedsCellsReduce")
+	}
+	return plan, span, cells, nil
+}
+
+func makeStatRows(req selectionStatRequest, idx *workbook.SheetIndex, filter *FilterResult, views ...*sheetRowView) (map[int][]statColInterval, int64, error) {
+	view, err := statRowView(req, idx, filter, views...)
 	if err != nil {
 		return nil, 0, err
 	}
 	selected := make(map[int][]statColInterval)
 	var budget int64
 	for _, sel := range req.Ranges {
-		c1, r1, e1 := workbook.ParseCellRef(sel.Start)
-		c2, r2, e2 := workbook.ParseCellRef(sel.End)
-		if e1 != nil || e2 != nil {
-			return nil, 0, i18n.Error("service.selectionStats.invalidSelectionAddress")
-		}
-		if c1 > c2 {
-			c1, c2 = c2, c1
-		}
-		width := int64(c2 - c1 + 1)
-		numbers, err := view.rows(r1, r2, sel.VisualStart, sel.VisualEnd, int((maxQuickStatCells-budget)/width))
+		plan, interval, cells, err := statRange(view, sel, maxQuickStatCells-budget)
 		if err != nil {
-			if errors.Is(err, errSelectionLimit) {
-				return nil, 0, i18n.Error("service.selectionStats.selectionAreaExceedsCellsReduce")
-			}
 			return nil, 0, err
 		}
-		budget += int64(len(numbers)) * width
-		interval := statColInterval{lo: c1, hi: c2}
-		for _, row := range numbers {
+		budget += cells
+		for row := range plan.Iter() {
 			selected[row] = append(selected[row], interval)
 		}
 	}
@@ -191,6 +201,41 @@ func selectionRatText(r *big.Rat) string {
 	return result + " ≈"
 }
 
+type statCollector struct {
+	result      selectionStatResult
+	stats       analysis.ExactStats
+	textAmounts bool
+}
+
+func (c *statCollector) add(cell workbook.CellData) {
+	if cell.Raw == "" && !cell.HasFormula {
+		return
+	}
+	c.result.NonEmpty++
+	if number, ok := sourceCellExact(c.textAmounts, cell); ok {
+		c.stats.Add(0, number)
+	}
+}
+
+func (c *statCollector) finish(total int64) selectionStatResult {
+	res, stats := c.result, &c.stats
+	res.Total, res.Number = total, stats.Count
+	if stats.Count > 0 {
+		sum := stats.Sum.Rat()
+		res.Sum = selectionRatText(sum)
+		res.Average = selectionRatText(new(big.Rat).Quo(sum, big.NewRat(stats.Count, 1)))
+		res.Minimum = selectionRatText(stats.Minimum.Rat())
+		res.Maximum = selectionRatText(stats.Maximum.Rat())
+	}
+	return res
+}
+
+func statReadError(w http.ResponseWriter, err error) {
+	if !errors.Is(err, context.Canceled) {
+		writeMessage(w, 500, "service.selectionStats.readingSelectionFailed", i18n.Args{"detail": err})
+	}
+}
+
 func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)
@@ -246,12 +291,40 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 		}
 		defer visible.close()
 	}
+	collector := statCollector{textAmounts: workbookTextAmounts(wb), result: selectionStatResult{
+		Ranges: len(req.Ranges), Filtered: req.FilterID != "", Sum: "0", Average: "0",
+	}}
+	// The usual single rectangle has neither overlap nor edit patches. Stream
+	// its existing view order directly, counting absent source rows as blanks.
+	if len(req.Ranges) == 1 && req.Edit == nil {
+		view, err := statRowView(req, idx, filter, visible)
+		if err != nil {
+			writeFailure(w, 400, err)
+			return
+		}
+		plan, span, total, err := statRange(view, req.Ranges[0], maxQuickStatCells)
+		if err != nil {
+			writeFailure(w, 400, err)
+			return
+		}
+		err = wb.VisitBorrowedRowsByReferencesContext(r.Context(), idx, plan.Rows(), span.lo, span.hi, workbook.RowReadOptions{OmitRef: true}, func(row workbook.RowData) error {
+			for _, cell := range row.Cells {
+				collector.add(cell)
+			}
+			return nil
+		})
+		if err != nil {
+			statReadError(w, err)
+			return
+		}
+		writeJSON(w, collector.finish(total))
+		return
+	}
 	selected, total, err := makeStatRows(req, idx, filter, visible)
 	if err != nil {
 		writeFailure(w, 400, err)
 		return
 	}
-	res := selectionStatResult{Total: total, Ranges: len(req.Ranges), Filtered: req.FilterID != "", Sum: "0", Average: "0"}
 	var projection *editGridProjection
 	if req.Edit != nil {
 		projection, err = a.selectionProjection(r.Context(), wb, req, selected)
@@ -282,26 +355,6 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 		}
 		return keys[i].lo < keys[j].lo
 	})
-	sum := new(big.Rat)
-	min, max := new(big.Rat), new(big.Rat)
-	add := func(cell workbook.CellData) {
-		if cell.Raw == "" && !cell.HasFormula {
-			return
-		}
-		res.NonEmpty++
-		numeric := sourceCellNumber(wb, cell)
-		if numeric == nil {
-			return
-		}
-		if res.Number == 0 || numeric.Cmp(min) < 0 {
-			min.Set(numeric)
-		}
-		if res.Number == 0 || numeric.Cmp(max) > 0 {
-			max.Set(numeric)
-		}
-		res.Number++
-		sum.Add(sum, numeric)
-	}
 	// Revision patches also include formerly empty cells and rows. Count each
 	// overlay once below and skip the underlying source coordinate during the scan.
 	var patched, calculated map[string]*workbook.CellData
@@ -321,7 +374,7 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 				cell.Raw = ""
 			}
 		}
-		add(cell)
+		collector.add(cell)
 	}
 	for _, span := range keys {
 		positions := groups[span]
@@ -332,7 +385,7 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if projection == nil {
-					add(cell)
+					collector.add(cell)
 				} else {
 					ref := cell.Ref
 					if ref == "" {
@@ -346,9 +399,7 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 		if readErr != nil {
-			if !errors.Is(readErr, context.Canceled) {
-				writeMessage(w, 500, "service.selectionStats.readingSelectionFailed", i18n.Args{"detail": readErr})
-			}
+			statReadError(w, readErr)
 			return
 		}
 	}
@@ -359,15 +410,9 @@ func (a *App) handleSelectionStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, cell := range calculated {
-		add(*cell)
+		collector.add(*cell)
 	}
-	if res.Number > 0 {
-		res.Sum = selectionRatText(sum)
-		res.Average = selectionRatText(new(big.Rat).Quo(sum, new(big.Rat).SetInt64(res.Number)))
-		res.Minimum = selectionRatText(min)
-		res.Maximum = selectionRatText(max)
-	}
-	writeJSON(w, res)
+	writeJSON(w, collector.finish(total))
 }
 
 func (a *App) selectionProjection(ctx context.Context, wb *workbook.Workbook, req selectionStatRequest, rows map[int][]statColInterval) (*editGridProjection, error) {

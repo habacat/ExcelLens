@@ -36,7 +36,7 @@ var fastSmallIntStrings = func() [4096]string {
 	return t
 }()
 
-func internFastNumBytesState(st *streamInternState, intern map[string]string, raw []byte) string {
+func (o RowReadOptions) numericText(raw []byte) string {
 	n := len(raw)
 	if n == 0 {
 		return ""
@@ -61,7 +61,7 @@ func internFastNumBytesState(st *streamInternState, intern map[string]string, ra
 			return fastSmallIntStrings[v]
 		}
 	}
-	return internFastBytesState(st, intern, raw)
+	return o.copyText(raw)
 }
 
 func hasRowStyleAttr(header []byte) bool {

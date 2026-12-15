@@ -46,12 +46,24 @@ func (q *Query) ASCII() bool    { return q.asciiNeedle }
 // decoding the entire span. Callers still handle formatted values and escapes.
 func (q *Query) CanScanRaw() bool { return q.literal || q.asciiNeedle || q.mixedASCII }
 
-// UnmatchedPrefix returns a conservative length, in input bytes. Case
-// conversion can change byte offsets, so only literal queries locate a
-// partial prefix. Other queries can still reject a whole block.
-func (q *Query) UnmatchedPrefix(data []byte) int {
+// RawIndex locates the first match when case conversion preserves offsets.
+// A true second result guarantees byte coordinates, including -1 for a miss.
+// With a width-changing fold, callers must search individual decoded fields.
+func (q *Query) RawIndex(data []byte) (int, bool) {
 	if q.literal {
-		if i := bytes.Index(data, []byte(q.needle)); i >= 0 {
+		return bytes.Index(data, []byte(q.needle)), true
+	}
+	if q.asciiNeedle && !q.mixedASCII && !q.needDotI && !q.needKelvin {
+		return indexASCII(q, data), true
+	}
+	return 0, false
+}
+
+// UnmatchedPrefix returns a conservative length in input bytes. An entire
+// block can still be rejected when the first match cannot be located safely.
+func (q *Query) UnmatchedPrefix(data []byte) int {
+	if i, known := q.RawIndex(data); known {
+		if i >= 0 {
 			return i
 		}
 	} else if !q.CanScanRaw() || q.ContainsBytes(data) {
@@ -192,7 +204,7 @@ func (q *Query) Contains(value string) bool {
 		return containsMixed(q, value)
 	}
 	if q.asciiNeedle {
-		return containsASCII(q, value)
+		return indexASCII(q, value) >= 0
 	}
 	return strings.Contains(strings.ToLower(value), q.needle)
 }
@@ -205,7 +217,7 @@ func (q *Query) ContainsBytes(value []byte) bool {
 		return containsMixed(q, value)
 	}
 	if q.asciiNeedle {
-		return containsASCII(q, value)
+		return indexASCII(q, value) >= 0
 	}
 	return strings.Contains(strings.ToLower(string(value)), q.needle)
 }
@@ -259,13 +271,13 @@ func containsMixed[T string | []byte](q *Query, value T) bool {
 	return mayShrink(q, value) && strings.Contains(strings.ToLower(string(value)), q.needle)
 }
 
-func containsASCII[T string | []byte](q *Query, value T) bool {
+func indexASCII[T string | []byte](q *Query, value T) int {
 	n := len(q.needle)
 	if n == 0 {
-		return true
+		return 0
 	}
 	if len(value) < n {
-		return false
+		return -1
 	}
 	limit := len(value) - n
 	pos := 0
@@ -281,7 +293,7 @@ func containsASCII[T string | []byte](q *Query, value T) bool {
 			sawAnchor = true
 			cand := pos + idx
 			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchASCII(value[cand:cand+n], q.needle)) {
-				return true
+				return cand
 			}
 			pos = cand + 1
 		}
@@ -325,15 +337,18 @@ func containsASCII[T string | []byte](q *Query, value T) bool {
 			}
 			sawAnchor = true
 			if n == 1 || ((q.checkPos < 0 || value[cand+q.checkPos] == q.checkLower || value[cand+q.checkPos] == q.checkUpper) && matchASCII(value[cand:cand+n], q.needle)) {
-				return true
+				return cand
 			}
 			pos = cand + 1
 		}
 	}
 	if !sawAnchor && lo != 'i' && lo != 'k' {
-		return false
+		return -1
 	}
-	return mayShrink(q, value) && strings.Contains(strings.ToLower(string(value)), q.needle)
+	if mayShrink(q, value) {
+		return strings.Index(strings.ToLower(string(value)), q.needle)
+	}
+	return -1
 }
 
 func matchASCII[T string | []byte](s T, lowerNeedle string) bool {

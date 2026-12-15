@@ -10,6 +10,36 @@ import (
 	"testing"
 )
 
+func TestDelimitedPreviewReadsPrefixAndKeepsLongQuotedRecord(t *testing.T) {
+	for _, tc := range []struct{ format, sep string }{{"csv", ","}, {"txt", "|"}} {
+		w := &Workbook{Format: tc.format, source: &externalSource{delimiter: rune(tc.sep[0])}}
+		head := "00001" + tc.sep + "费用\n"
+		long := strings.Repeat("备注", 10000) + "\n下一行"
+		input := head + "00002" + tc.sep + `"` + long + "\"\r\n" + strings.Repeat(head, 100000)
+		r := strings.NewReader(input)
+		preview := func(n int) error {
+			seen := 0
+			return w.streamDelimitedRecordsCore(r, maxTextLine, true, func(fields []string) error {
+				seen++
+				if len(fields) != 2 || (seen == 1 && fields[1] != "费用") || (seen == 2 && (fields[0] != "00002" || fields[1] != long)) {
+					t.Fatalf("%s row %d had incorrect fields", tc.format, seen)
+				}
+				if seen == n {
+					return errPreviewDone
+				}
+				return nil
+			}, nil, nil)
+		}
+		if err := preview(1); !errors.Is(err, errPreviewDone) || len(input)-r.Len() >= len(long) {
+			t.Fatal("read past requested prefix", tc.format, len(input)-r.Len(), err)
+		}
+		r.Reset(input)
+		if err := preview(2); !errors.Is(err, errPreviewDone) {
+			t.Fatal(tc.format, err)
+		}
+	}
+}
+
 func TestInitialPreviewPreservesNativeValuesWithoutCreatingIndex(t *testing.T) {
 	isolateTestStorage(t)
 	header, records := oracleJournalFixture()

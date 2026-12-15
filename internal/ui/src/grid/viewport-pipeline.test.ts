@@ -327,8 +327,12 @@ test('preparing a filtered first viewport keeps the current cells visible and re
     const pipeline = new ViewportPipeline(deps);
     await pipeline.loadViewport(true, S.sheetEpoch, true);
     const original = S.viewportData;
+    const revision = deps.tiles.revision;
+    const resident = [...deps.tiles.entries.keys()];
     const paint = await pipeline.prepareFilterViewport({ filterId: 'new', matchedRows: 1, rows: null });
     assert.equal(S.viewportData, original);
+    assert.equal(deps.tiles.revision, revision, 'uncommitted tiles must not evict the active viewport');
+    assert.deepEqual([...deps.tiles.entries.keys()], resident);
     assert.equal(S.filtered, false);
     assert.ok(document.querySelector('.grid-cell[data-ref="A1"]'));
     S.filtered = true;

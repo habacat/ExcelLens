@@ -659,11 +659,14 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 	colFilter := options.colFilter
 	if count&denseTextRowFlag != 0 {
 		cols := count &^ denseTextRowFlag
-		capacity := min(int(cols), max(0, last-first+1), 32)
+		capacity := min(max(0, int(cols)-first+1), max(0, last-first+1), 80)
 		if colFilter != nil {
 			capacity = min(capacity, colFilter.count)
 		} else if selected != nil {
 			capacity = min(capacity, len(selected))
+		}
+		if options.cellScratch != nil {
+			capacity = min(capacity, 32)
 		}
 		res.Cells = options.cells(capacity)
 		isDB := w.Format == "db-online"
@@ -689,13 +692,17 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 			if options.nativeValueQuery != nil && !options.nativeValueQuery.ContainsBytes(rawBytes) {
 				continue
 			}
-			raw := internFastBytesState(options.internState, options.stringIntern, rawBytes)
+			raw := options.copyText(rawBytes)
 			var ref string
 			if !options.OmitRef {
 				if rowSuffix == "" {
 					rowSuffix = strconv.Itoa(number)
 				}
-				ref = nativeColumnNames[col] + rowSuffix
+				if options.textBlock != nil {
+					ref = options.copyRef([]byte(nativeColumnNames[col] + rowSuffix))
+				} else {
+					ref = nativeColumnNames[col] + rowSuffix
+				}
 			}
 			c := CellData{Col: col, Ref: ref, Raw: raw, Display: raw, Type: "inlineStr"}
 			if isDB {
@@ -719,11 +726,14 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 	if count > formats.ExcelColumns {
 		return res, errors.New("外部行缓存列数损坏")
 	}
-	capacity := min(int(count), max(0, last-first+1), 32)
+	capacity := min(int(count), max(0, last-first+1), 80)
 	if colFilter != nil {
 		capacity = min(capacity, colFilter.count)
 	} else if selected != nil {
 		capacity = min(capacity, len(selected))
+	}
+	if options.cellScratch != nil {
+		capacity = min(capacity, 32)
 	}
 	res.Cells = options.cells(capacity)
 	prev := uint64(0)
@@ -810,7 +820,7 @@ func (w *Workbook) decodeExternalRow(data []byte, number, first, last int, selec
 		}
 		var raw string
 		if kind == 's' || kind == 't' || kind == 'S' || kind == 'F' {
-			raw = internFastBytesState(options.internState, options.stringIntern, rawBytes)
+			raw = options.copyText(rawBytes)
 		} else {
 			raw = string(rawBytes)
 		}

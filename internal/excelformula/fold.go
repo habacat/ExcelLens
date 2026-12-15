@@ -69,3 +69,28 @@ func foldStringSlow(s string, firstDiff int) string {
 	}
 	return out.String()
 }
+
+// InFoldedSet looks up EqualFold-equivalent keys produced by FoldString.
+// Short ASCII fields use the same stack buffer for byte and string input.
+func InFoldedSet[T ~string | ~[]byte](value T, keys map[string]struct{}) bool {
+	var up [128]byte
+	if len(value) <= len(up) {
+		i := 0
+		for ; i < len(value); i++ {
+			c := value[i]
+			if c >= 0x80 {
+				break
+			}
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			up[i] = c
+		}
+		if i == len(value) {
+			_, ok := keys[string(up[:i])]
+			return ok
+		}
+	}
+	_, ok := keys[FoldString(string(value))]
+	return ok
+}

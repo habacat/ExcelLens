@@ -82,6 +82,22 @@ func (n ExactNum) Rat() *big.Rat {
 	return fixed128ToRat(n.lo, n.hi, n.scale)
 }
 
+// Sub subtracts exactly. Negating the least signed 128-bit mantissa needs
+// one more bit, even when the final difference would fit.
+func (n ExactNum) Sub(other ExactNum) (ExactNum, error) {
+	if other.rat == nil && !(other.hi == 1<<63 && other.lo == 0) {
+		lo, borrow := bits.Sub64(0, other.lo, 0)
+		hi, _ := bits.Sub64(0, other.hi, borrow)
+		return n.Add(ExactNum{lo: lo, hi: hi, scale: other.scale})
+	}
+	delta := n.Rat()
+	delta.Sub(delta, other.Rat())
+	if err := checkRational(delta); err != nil {
+		return ExactNum{}, err
+	}
+	return ExactNum{rat: delta}, nil
+}
+
 // Cmp compares n and other exactly, returning -1, 0, or +1.
 func (n ExactNum) Cmp(other ExactNum) int {
 	if n.rat == nil && other.rat == nil {

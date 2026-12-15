@@ -61,3 +61,50 @@ func TestQuotedPhysicalCSVParity(t *testing.T) {
 		}
 	}
 }
+
+func TestPipeReportFastAndFallbackRowsMatchLazyCSV(t *testing.T) {
+	// Cross the read buffer and alternate complete records with multiline,
+	// embedded quotes, Unicode padding, blank lines and an unterminated last row.
+	input := strings.Repeat("  00017 |\u3000金额\u00a0|\" A|B \"|\"内\"\"引号\"|   |\r\n\r\n"+
+		"\"多行\r\n  原文 \"| x\"y |  01.20  \r\n", 15000) + "  尾行 |  09  "
+	w := &Workbook{Format: "txt", source: &externalSource{delimiter: '|'}}
+	for _, asBytes := range []bool{true, false} {
+		ref := csv.NewReader(strings.NewReader(input))
+		ref.Comma = '|'
+		ref.LazyQuotes = true
+		ref.FieldsPerRecord = -1
+		n := 0
+		compare := func(got []string) error {
+			want, err := ref.Read()
+			if err != nil {
+				return err
+			}
+			for i, v := range want {
+				want[i] = strings.TrimSpace(v)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("row %d got %q want %q", n, got, want)
+			}
+			n++
+			return nil
+		}
+		var emit func([][]byte) error
+		if asBytes {
+			emit = func(row [][]byte) error {
+				v := make([]string, len(row))
+				for i, f := range row {
+					v[i] = string(f)
+				}
+				return compare(v)
+			}
+		}
+		if err := w.streamDelimitedRecordsCore(strings.NewReader(input), maxTextLine, true, compare, emit, nil); err != nil || n != 30001 {
+			t.Fatal(n, err)
+		}
+	}
+	for _, bad := range []string{" a |\xff\n", "123456|abc\n", "\"a\nbcdefg\"|1\n"} {
+		if err := w.streamDelimitedRecordsCore(strings.NewReader(bad), 9, true, func([]string) error { return nil }, func([][]byte) error { return nil }, nil); err == nil {
+			t.Fatal("accepted invalid report", bad)
+		}
+	}
+}

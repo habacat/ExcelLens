@@ -105,7 +105,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 						res.errPos = i
 						return res
 					}
-					row, _, err := rs.readRaw(i)
+					row, _, err := rs.readRawOffset(rowOff)
 					if err != nil {
 						res.err = err
 						res.errPos = i
@@ -184,7 +184,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 		if length <= 0 || length > 128<<20 {
 			return state, fmt.Errorf("行 %d 长度超出限制", rowOff.Number)
 		}
-		row, _, err := rs.readRaw(i)
+		row, _, err := rs.readRawOffset(rowOff)
 		if err != nil {
 			return state, err
 		}

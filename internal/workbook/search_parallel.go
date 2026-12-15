@@ -59,6 +59,20 @@ func runParallelSearchChunks(
 	// chunk while earlier lanes finish; dense scans buffer at most one queued
 	// and one in-progress batch per worker, each ending at a row boundary.
 	const batchBytes = 256 << 10
+	// Ownership moves from the worker to the ordered consumer on send. Only
+	// consumed slices go back to this search's pool, with all strings cleared.
+	// A single unusually wide row must not set the retained size for later hits.
+	recycled := make(chan []searchChunkHit, workers*2)
+	recycle := func(hits []searchChunkHit) {
+		if cap(hits) < 32 || cap(hits) > 4096 {
+			return
+		}
+		clear(hits)
+		select {
+		case recycled <- hits[:0]:
+		default:
+		}
+	}
 	hitLimit := limit - len(state.Matches)
 	workCtx, cancelWork := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -94,6 +108,12 @@ func runParallelSearchChunks(
 					}
 				}
 				addRow := func(pos int, row []SearchResult) bool {
+					if hits == nil {
+						select {
+						case hits = <-recycled:
+						default:
+						}
+					}
 					for _, hit := range row {
 						hits = append(hits, searchChunkHit{pos: pos, hit: hit})
 						size += 112 + len(hit.Ref) + len(hit.Sheet) + len(hit.Value) + len(hit.Formula)
@@ -166,6 +186,19 @@ func runParallelSearchChunks(
 				endLimit = res.errPos
 			}
 			for pos := res.startPos; pos < endLimit; pos++ {
+				if stream.checkpointsOnly {
+					// Jump over empty rows, stopping at the next checkpoint or hit.
+					boundary := (pos/formats.CheckpointSearchRows+1)*formats.CheckpointSearchRows - 1
+					if hitIdx < len(res.hits) {
+						boundary = min(boundary, res.hits[hitIdx].pos)
+					}
+					pos = min(endLimit-1, boundary)
+				}
+				if pos&63 == 0 || stream.checkpointsOnly {
+					if err := ctx.Err(); err != nil {
+						return state, err
+					}
+				}
 				for hitIdx < len(res.hits) && res.hits[hitIdx].pos == pos {
 					if err := budget.collect(&matches, res.hits[hitIdx].hit); err != nil {
 						return state, err
@@ -173,10 +206,11 @@ func runParallelSearchChunks(
 					hitIdx++
 				}
 				state.Next, state.Matches, state.Complete = pos+1, matches, pos+1 == total
-				if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {
+				if err := stream.advance(state.Next, state.Complete); err != nil {
 					return state, err
 				}
 			}
+			recycle(res.hits)
 			if res.err != nil {
 				return state, res.err
 			}
@@ -207,6 +241,7 @@ func runParallelSearchChunks(
 				return state, nil
 			}
 		}
+		recycle(res.hits)
 		if res.err != nil {
 			if res.errPos > state.Next {
 				if err := advanceCheckpoints(res.errPos); err != nil {
@@ -220,7 +255,7 @@ func runParallelSearchChunks(
 				return state, err
 			}
 		}
-		if state.Complete && save != nil && state.Next%formats.CheckpointSearchRows != 0 {
+		if res.endPos > res.startPos && state.Complete && save != nil && state.Next%formats.CheckpointSearchRows != 0 {
 			if err := saveSearchCheckpoint(state, save, true, nil); err != nil {
 				return state, err
 			}

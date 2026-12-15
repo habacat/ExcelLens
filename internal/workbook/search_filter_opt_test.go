@@ -665,3 +665,113 @@ func TestParallelFilterSortAndLateMaterializationDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestAdvancedParallelResumeTruncateAndDeliverInOrder(t *testing.T) {
+	savedMin := parallelSearchMinRows
+	t.Cleanup(func() { parallelSearchMinRows = savedMin })
+	w, idx := buildDifferentialXLSX(t, 12341)
+	for _, query := range []string{`E:"multi-match" OR E:"Split-Rich-Token"`, `C>40000 AND NOT E IS EMPTY`, `formula:"SUM" OR raw:"001"`, `E IS EMPTY`, `sheet:"Ledger" AND A IN (North,South,East,West,other,a,b,c,d)`} {
+		for _, limit := range []int{7, 10000} {
+			parallelSearchMinRows = 1 << 30
+			want, err := w.SearchSheetResumable(t.Context(), idx, "Ledger", query, "advanced", limit, SearchCheckpoint{}, nil, nil)
+			if err != nil {
+				t.Fatal(query, err)
+			}
+			parallelSearchMinRows = 1
+			got, err := w.SearchSheetResumable(t.Context(), idx, "Ledger", query, "advanced", limit, SearchCheckpoint{}, nil, nil)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("query %s limit %d: serial %d/%d parallel %d/%d %v", query, limit, len(want.Matches), want.Next, len(got.Matches), got.Next, err)
+			}
+		}
+	}
+	const query = `E:"multi-match"`
+	saved, want := pauseSearch(t, w, idx, query, "advanced")
+	got, err := w.SearchSheetResumable(t.Context(), idx, w.Sheets[0].Name, query, "advanced", 500, saved, nil, nil)
+	if err != nil || !reflect.DeepEqual(got, want) || len(got.Matches) != 2 {
+		t.Fatal(err, got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := 0
+	err = w.StreamSearch(ctx, idx, "Ledger", `sheet:"Ledger"`, "advanced", 0, func(h SearchResult) error {
+		if h.Row != done+1 {
+			t.Fatalf("callback got %d after %d", h.Row, done)
+		}
+		return nil
+	}, func(next int, complete bool) error {
+		done = next
+		if next == 70 {
+			cancel()
+		}
+		return nil
+	}, nil)
+	if !errors.Is(err, context.Canceled) || done > 134 {
+		t.Fatal("late callback after cancellation", done, err)
+	}
+}
+
+func TestCheckpointStreamStopsAtHitRowsAndExactRecoveryBoundaries(t *testing.T) {
+	orig := parallelSearchMinRows
+	t.Cleanup(func() { parallelSearchMinRows = orig })
+	isolateTestStorage(t)
+	var csv strings.Builder
+	for row := 1; row <= 12300; row++ {
+		if row == 4096 || row == 4200 || row == 12111 {
+			csv.WriteString("hit,hit\n")
+		} else {
+			csv.WriteString("plain,blank\n")
+		}
+	}
+	w, idx := openIndexText(t, "sparse.csv", []byte(csv.String()))
+	t.Cleanup(idx.ReleaseMapping)
+	for _, minRows := range []int{1, 1 << 30} {
+		parallelSearchMinRows = minRows
+		for _, mode := range []string{"value", "advanced"} {
+			var next, counts []int
+			hits := 0
+			err := w.StreamSearchCheckpoints(t.Context(), idx, "CSV", "hit", mode, 33, func(h SearchResult) error { hits++; return nil }, func(n int, done bool) error {
+				if done != (n == 12300) {
+					t.Fatal(n, done)
+				}
+				next = append(next, n)
+				counts = append(counts, hits)
+				return nil
+			}, nil)
+			want := []int{1, 2, 2, 3, 3, 3}
+			if mode == "value" {
+				for i := range want {
+					want[i] *= 2
+				}
+			}
+			if err != nil || !slices.Equal(next, []int{4096, 4200, 8192, 12111, 12288, 12300}) || !slices.Equal(counts, want) {
+				t.Fatal(minRows, mode, next, counts, err)
+			}
+		}
+	}
+}
+
+func TestParallelSearchLastRowFillsBatchAndCommitsOnlyOnce(t *testing.T) {
+	orig := parallelSearchMinRows
+	parallelSearchMinRows = 1
+	t.Cleanup(func() { parallelSearchMinRows = orig })
+	isolateTestStorage(t)
+	const rows = 9301
+	// This final hit alone fills a batch. The worker still has to deliver its
+	// terminal message after flushing the batch, without a second commit.
+	value := "needle" + strings.Repeat("z", 256<<10)
+	w, idx := openIndexText(t, "last.csv", []byte(strings.Repeat("no,hit\n", rows-1)+value+",tail\n"))
+	t.Cleanup(idx.ReleaseMapping)
+	for _, mode := range []string{"value", "advanced"} {
+		var saved []int
+		got, err := w.SearchSheetResumable(t.Context(), idx, "Ledger", "needle", mode, 10, SearchCheckpoint{}, func(cp SearchCheckpoint) error {
+			saved = append(saved, cp.Next)
+			if cp.Complete != (cp.Next == rows) {
+				t.Fatal(cp.Next, cp.Complete)
+			}
+			return nil
+		}, nil)
+		if err != nil || !got.Complete || got.Truncated || len(got.Matches) != 1 || got.Matches[0].Ref != "A9301" || !slices.Equal(saved, []int{4096, 8192, rows}) {
+			t.Fatal(mode, saved, err, len(got.Matches))
+		}
+	}
+}

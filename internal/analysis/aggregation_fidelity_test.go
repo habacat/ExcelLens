@@ -2,9 +2,41 @@ package analysis
 
 import (
 	"context"
+	"math/big"
+	"math/rand"
 	"reflect"
 	"testing"
 )
+
+func TestRationalPivotFormattingKeepsOperandsAndExactFractions(t *testing.T) {
+	for _, tc := range []struct{ input, exact string }{
+		{"-30/42", "-5/7"}, {"123/40", "3.075"}, {"-1/200", "-0.005"},
+		{"1/9223372036854775808", new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Lsh(big.NewInt(1), 63)).FloatString(63)},
+		{"1/18446744073709551615", "1/18446744073709551615"},
+		{"1/18446744073709551616", new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Lsh(big.NewInt(1), 64)).FloatString(64)},
+	} {
+		v, ok := new(big.Rat).SetString(tc.input)
+		if !ok {
+			t.Fatal(tc.input)
+		}
+		original := v.RatString()
+		a := accumulator{sum: v, min: v, max: v, numericCount: 2}
+		for _, metric := range []string{"sum", "average", "min", "max", "sum"} {
+			got, err := a.result(t.Context(), metric, 4)
+			if err != nil || got.Count != 2 || v.RatString() != original {
+				t.Fatal(tc.input, metric, got, err)
+			}
+			if metric == "average" {
+				avg, ok := new(big.Rat).SetString(got.Exact)
+				if !ok || avg.Mul(avg, big.NewRat(2, 1)).Cmp(v) != 0 {
+					t.Fatal(tc.input, got)
+				}
+			} else if got.Exact != tc.exact {
+				t.Fatal(tc.input, metric, got)
+			}
+		}
+	}
+}
 
 func TestPivotLabelsCompareValuesRatherThanEncodedKeyLengths(t *testing.T) {
 	fields := []Field{{ID: "C1"}, {ID: "C2"}}
@@ -92,5 +124,29 @@ func TestMissingCacheDiagnosticsCountSourceFieldsOnceAcrossMetrics(t *testing.T)
 	got, err := Run(context.Background(), q, []Field{{ID: "C1"}}, testScan([]Record{{Values: map[string]Value{"C1": {MissingCache: true}}}}), nil)
 	if err != nil || got.MissingFormulaCaches != 1 {
 		t.Fatal(got, err)
+	}
+}
+
+func TestFixedPivotDisplayMatchesIndependentRational(t *testing.T) {
+	check := func(n ExactNum, precision int) {
+		t.Helper()
+		got := fixedCell(n, 17, precision)
+		want, err := rationalCell(n.Rat(), 17, precision)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s precision %d: %+v want %+v, %v", n.ExactString(), precision, got, want, err)
+		}
+	}
+	for _, raw := range []string{"0", "-0.0049", "-0.005", "-0.5", "0.005", "9.999999999999999999", "9999999999999.995", "170141183460469231731687303715884105727", "-170141183460469231731687303715884105728"} {
+		n, ok := ParseExactNum(raw, false)
+		if !ok || !n.IsFixed() {
+			t.Fatal(raw)
+		}
+		for digits := -1; digits <= 11; digits++ {
+			check(n, digits)
+		}
+	}
+	rng := rand.New(rand.NewSource(20261215))
+	for i := range 5000 {
+		check(ExactNumFromFixed(rng.Uint64(), rng.Uint64(), uint8(i%19)), rng.Intn(13)-1)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"excellens/internal/excelformula"
 	"excellens/internal/searchtext"
 )
 
@@ -51,15 +52,18 @@ func (n orNode) allColumns() bool                       { return n.a.allColumns(
 func (n notNode) allColumns() bool                      { return n.inner.allColumns() }
 
 type pred struct {
-	field, op   string
-	args        []string
-	term        *searchtext.Query
-	regex       *regexp.Regexp
-	nums        []*big.Rat
-	floatNums   []float64
-	hasFloat    []bool
-	trimmedArgs []string
-	dates       []*time.Time
+	labels        map[string]struct{}
+	hasNumericArg bool
+	column        int
+	field, op     string
+	args          []string
+	term          *searchtext.Query
+	regex         *regexp.Regexp
+	nums          []*big.Rat
+	floatNums     []float64
+	hasFloat      []bool
+	trimmedArgs   []string
+	dates         []*time.Time
 }
 
 func (n pred) allColumns() bool {
@@ -207,6 +211,20 @@ func makePred(field, op string, args []string) pred {
 			}
 		}
 	}
+	// Numeric cells and dates have their own comparison rules. Only use
+	// this index when every comparison on the current cell is textual.
+	if op == "in" && len(args) >= 8 {
+		for i := range args {
+			if p.dates[i] != nil {
+				return p
+			}
+			p.hasNumericArg = p.hasNumericArg || p.nums[i] != nil
+		}
+		p.labels = make(map[string]struct{}, len(args))
+		for _, v := range args {
+			p.labels[excelformula.FoldString(v)] = struct{}{}
+		}
+	}
 	return p
 }
 
@@ -286,15 +304,15 @@ func (n pred) eval(r Row, s *Schema) bool {
 		}
 		return false
 	}
-	col, ok := s.resolve(n.field)
-	if !ok {
-		return false
+	col := n.column
+	if col == 0 {
+		var ok bool
+		col, ok = s.resolve(n.field)
+		if !ok {
+			return false
+		}
 	}
-	c, ok := r.Cells[col]
-	if !ok {
-		return matchesCell(Cell{}, n)
-	}
-	return matchesCell(c, n)
+	return matchesCell(r.Cells[col], n)
 }
 
 func compareString(v string, n pred) bool { return matchesCell(Cell{Display: v, Raw: v}, n) }
@@ -330,6 +348,9 @@ func matchesCell(c Cell, n pred) bool {
 	case "notempty":
 		return c.Display != "" || c.Raw != ""
 	case "in":
+		if n.labels != nil && (!n.hasNumericArg || !c.Numeric || c.MissingCache) {
+			return n.hasLabel(c.Display) || c.Raw != c.Display && n.hasLabel(c.Raw)
+		}
 		for i, value := range n.args {
 			var argNum *big.Rat
 			var argFloat float64
@@ -372,4 +393,9 @@ func matchesCell(c Cell, n pred) bool {
 			matchCmp(c, n.args[1], hiTrim, hiNum, hiFloat, hasHiFloat, hiDate, "<=")
 	}
 	return false
+}
+
+func (n *pred) hasLabel(s string) bool {
+	// Each EqualFold-equivalent rune occupies at most four input bytes.
+	return len(s) <= 4*MaxQueryLength && excelformula.InFoldedSet(s, n.labels)
 }

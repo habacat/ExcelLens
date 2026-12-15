@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"math/big"
 	"net/http"
 
 	"excellens/internal/analysis"
@@ -42,7 +41,7 @@ type quickCounts struct {
 	Invalid  int64 `json:"invalid"`
 }
 
-func (c *quickCounts) add(wb *workbook.Workbook, cell workbook.CellData) *big.Rat {
+func (c *quickCounts) add(textAmounts bool, cell workbook.CellData) (analysis.ExactNum, bool) {
 	switch {
 	case cell.CacheMissing:
 		c.Missing++
@@ -51,9 +50,9 @@ func (c *quickCounts) add(wb *workbook.Workbook, cell workbook.CellData) *big.Ra
 	case cell.Raw == "" && !cell.HasFormula:
 		c.Blank++
 	default:
-		if n := sourceCellNumber(wb, cell); n != nil {
+		if n, ok := sourceCellExact(textAmounts, cell); ok {
 			c.Number++
-			switch n.Sign() {
+			switch n.Cmp(analysis.ExactNum{}) {
 			case -1:
 				c.Negative++
 			case 0:
@@ -61,7 +60,7 @@ func (c *quickCounts) add(wb *workbook.Workbook, cell workbook.CellData) *big.Ra
 			case 1:
 				c.Positive++
 			}
-			return n
+			return n, true
 		}
 		if cell.Type == "n" || cell.Type == "" {
 			c.Invalid++
@@ -69,7 +68,7 @@ func (c *quickCounts) add(wb *workbook.Workbook, cell workbook.CellData) *big.Ra
 			c.Other++
 		}
 	}
-	return nil
+	return analysis.ExactNum{}, false
 }
 
 type quickColumn struct {
@@ -271,10 +270,12 @@ func readSelectionQuick(ctx context.Context, wb *workbook.Workbook, plan selecti
 		difference, _ = analysis.NewQuickSeries(rows, formats.SelectionQuickSegments)
 		result.Difference = &quickDifference{}
 	}
-	numbers := make([]*big.Rat, len(series))
+	textAmounts := workbookTextAmounts(wb)
+	numbers := make([]analysis.ExactNum, len(series))
+	valid := make([]bool, len(series))
 	cells := make([]workbook.CellData, len(series))
 	textRemaining := int64(formats.SelectionQuickTextBytes)
-	err := wb.VisitRowsByReferencesWithOptionsContext(ctx, idx, quickSourceRows(plan, req.SkipFirstRow), first, last, workbook.RowReadOptions{}, func(row workbook.RowData) error {
+	err := wb.VisitBorrowedRowsByReferencesContext(ctx, idx, quickSourceRows(plan, req.SkipFirstRow), first, last, workbook.RowReadOptions{OmitRef: true}, func(row workbook.RowData) error {
 		clear(cells)
 		for _, cell := range row.Cells {
 			if int64(len(cell.Raw)) > textRemaining {
@@ -284,21 +285,26 @@ func readSelectionQuick(ctx context.Context, wb *workbook.Workbook, plan selecti
 			cells[cell.Col-first] = cell
 		}
 		for i, cell := range cells {
-			numbers[i] = result.Columns[i].Counts.add(wb, cell)
-			if err := series[i].Add(row.Number, numbers[i]); err != nil {
+			numbers[i], valid[i] = result.Columns[i].Counts.add(textAmounts, cell)
+			if err := series[i].AddExact(row.Number, numbers[i], valid[i]); err != nil {
 				return err
 			}
 		}
 		if difference != nil {
-			left, right := numbers[req.Minuend-first], numbers[req.Subtrahend-first]
-			var delta *big.Rat
-			if left != nil && right != nil {
-				delta = new(big.Rat).Sub(left, right)
+			left, right := req.Minuend-first, req.Subtrahend-first
+			paired := valid[left] && valid[right]
+			var delta analysis.ExactNum
+			if paired {
+				var err error
+				delta, err = numbers[left].Sub(numbers[right])
+				if err != nil {
+					return err
+				}
 				result.Difference.Paired++
 			} else {
 				result.Difference.Unpaired++
 			}
-			return difference.Add(row.Number, delta)
+			return difference.AddExact(row.Number, delta, paired)
 		}
 		return nil
 	})

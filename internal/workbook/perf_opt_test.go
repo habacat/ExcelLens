@@ -990,6 +990,19 @@ func TestParallelCSVIndexByteForByteParityAndFallbacks(t *testing.T) {
 		return parRows, parIdx, serRows, serIdx, parCount, serCount
 	}
 
+	t.Run("pipe-report-multiline-fallback", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "export.txt")
+		line := "  000012  |\u3000审计部\u3000|\"备注|带分隔符\"|  1234.50 |   \r\n"
+		data := strings.Repeat(line, 50000) + "000013|尾行|\"跨行\r\n字段\"|  0  |   "
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a, b, c, d, n, m := buildBoth(t, path)
+		if n != 50001 || m != n || !bytes.Equal(a, c) || !bytes.Equal(b, d) {
+			t.Fatalf("pipe report differs: %d / %d", n, m)
+		}
+	})
+
 	// Test 1: 100K-row quoted CSV (>2 MiB) -> byte-for-byte identical .rows and .idx!
 	t.Run("100k-quoted-byte-identical", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "quoted100k.csv")

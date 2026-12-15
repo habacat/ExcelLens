@@ -44,6 +44,7 @@ export class ViewportScheduler<TItem extends SchedulerItem, TResult> {
     if (job.controller && !job.controller.signal.aborted) {
       this.stats.cancelled++;
       job.controller.abort();
+      job.resolve(undefined);
     }
   }
 
@@ -88,6 +89,20 @@ export class ViewportScheduler<TItem extends SchedulerItem, TResult> {
       if (!wanted.has(old.key) && !old.controller) old.resolve(undefined);
     }
     this.wanted = wanted;
+    // Preserve active foreground reads (including promoted predictions). Give
+    // spare slots to predictions in preference to work outside the new plan.
+    // Aborted reads still occupy a physical slot until their promise settles.
+    let spare = Math.max(0, this.limit - required.length);
+    for (const job of wanted.values()) {
+      if (job.foreground || !job.controller || job.controller.signal.aborted) continue;
+      if (spare > 0) spare--;
+      else this.cancel(job);
+    }
+    for (const job of this.active.values()) {
+      if (wanted.has(job.key) || job.controller?.signal.aborted) continue;
+      if (spare > 0) spare--;
+      else this.cancel(job);
+    }
     this.pump();
     return Promise.all(required);
   }
@@ -95,27 +110,23 @@ export class ViewportScheduler<TItem extends SchedulerItem, TResult> {
   private pump(): void {
     for (const job of this.wanted.values()) {
       if (job.controller || this.active.has(job.key)) continue;
-      if (this.active.size >= this.limit) {
-        if (
-          job.foreground &&
-          ![...this.active.values()].some((j) => j.controller?.signal.aborted)
-        ) {
-          const obsolete = [...this.active.values()].find((j) => !this.wanted.has(j.key));
-          if (obsolete) this.cancel(obsolete);
-        }
-        break;
-      }
+      if (this.active.size >= this.limit) break;
       if (!job.foreground && this.active.size >= this.limit - 1) break;
       const controller = new AbortController();
       job.controller = controller;
       this.active.set(job.key, job);
-      this.stats.started++;
       this.stats.peak = Math.max(this.stats.peak, this.active.size);
       Promise.resolve()
-        .then(() => this.read(job, controller.signal))
+        .then(() => {
+          if (this.wanted.get(job.key) !== job) this.cancel(job);
+          if (controller.signal.aborted) return undefined;
+          this.stats.started++;
+          return this.read(job, controller.signal);
+        })
         .then(
           (result) => {
-            if (!controller.signal.aborted) this.stats.completed++;
+            if (controller.signal.aborted) return;
+            this.stats.completed++;
             job.resolve(result);
           },
           (err: unknown) => {

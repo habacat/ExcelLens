@@ -59,7 +59,7 @@ tools/qa                   专项回归、可选性能和私有样本检查
 | 包 | 可以依赖 |
 | --- | --- |
 | fileidentity / filelock / browserlease / formats / i18n / buildinfo / valueconv / branding / instance / recovery | 不依赖其他项目包 |
-| searchdsl | searchtext。行查询与筛选框的单值表达式共用语法解析；单值不解析其他列、公式或工作表。 |
+| searchdsl | searchtext、excelformula。行查询和单值表达式共用语法。每张表单独绑定列号。长 IN 列表的文本比较复用 Unicode 简单折叠，保留精确数值和日期比较。单值不解析其他列、公式或工作表。 |
 | querycache | formats |
 | sourceview | formats |
 | checkpoint | formats、filelock |

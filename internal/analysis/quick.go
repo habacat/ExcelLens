@@ -28,42 +28,37 @@ type QuickSegment struct {
 	Summary  QuickSummary `json:"summary"`
 }
 
-type quickAggregate struct {
-	acc                accumulator
-	minimumRow, maxRow int
+// ExactStats keeps first-in-view ties and immutable numeric snapshots. Status
+// and profile reports historically allow arbitrary rational sums. QuickSeries
+// additionally checks the analysis limit before publishing either accumulator.
+type ExactStats struct {
+	Count                  int64
+	Sum, Minimum, Maximum  ExactNum
+	MinimumRow, MaximumRow int
 }
 
-func (a *quickAggregate) add(value *big.Rat, row int) error {
-	if value == nil {
-		return nil
+func (a *ExactStats) Add(row int, value ExactNum) {
+	a.Sum = a.Sum.addExact(value)
+	if a.Count == 0 || value.Cmp(a.Minimum) < 0 {
+		a.Minimum, a.MinimumRow = value, row
 	}
-	prevMinRow, prevMaxRow := a.minimumRow, a.maxRow
-	if a.acc.min == nil || value.Cmp(a.acc.min) < 0 {
-		a.minimumRow = row
+	if a.Count == 0 || value.Cmp(a.Maximum) > 0 {
+		a.Maximum, a.MaximumRow = value, row
 	}
-	if a.acc.max == nil || value.Cmp(a.acc.max) > 0 {
-		a.maxRow = row
-	}
-	if err := a.acc.add(metricInput{value: Value{Text: "1"}, number: value}, metricNeeds{number: true, sum: true, min: true, max: true}, nil, nil); err != nil {
-		a.minimumRow, a.maxRow = prevMinRow, prevMaxRow
-		return err
-	}
-	return nil
+	a.Count++
 }
 
-func (a *quickAggregate) summary() (QuickSummary, error) {
-	sum, average := "0", ""
-	if a.acc.sum != nil {
-		avg := new(big.Rat).Quo(a.acc.sum, new(big.Rat).SetInt64(a.acc.numericCount))
-		if err := checkRational(avg); err != nil {
-			return QuickSummary{}, err
-		}
-		sum = decimalExact(a.acc.sum)
-		average = decimalExact(avg)
+func (a *ExactStats) summary() (QuickSummary, error) {
+	if a.Count == 0 {
+		return QuickSummary{Sum: "0"}, nil
 	}
-	return QuickSummary{Count: a.acc.numericCount, Sum: sum,
-		Average: average, Minimum: decimalExact(a.acc.min), Maximum: decimalExact(a.acc.max),
-		MinimumRow: a.minimumRow, MaximumRow: a.maxRow}, nil
+	_, average, err := ExactAverage(a.Sum, a.Count)
+	if err != nil {
+		return QuickSummary{}, err
+	}
+	return QuickSummary{Count: a.Count, Sum: a.Sum.ExactString(),
+		Average: average, Minimum: a.Minimum.ExactString(), Maximum: a.Maximum.ExactString(),
+		MinimumRow: a.MinimumRow, MaximumRow: a.MaximumRow}, nil
 }
 
 // QuickSeries consumes every selected row exactly once, including nil values.
@@ -71,8 +66,8 @@ func (a *quickAggregate) summary() (QuickSummary, error) {
 // is unavailable, never zero. Memory depends on the fixed segment budget.
 type QuickSeries struct {
 	rows, seen int
-	total      quickAggregate
-	parts      []quickAggregate
+	total      ExactStats
+	parts      []ExactStats
 	segments   []QuickSegment
 }
 
@@ -81,19 +76,30 @@ func NewQuickSeries(rows, segments int) (*QuickSeries, error) {
 		return nil, errors.New("快速分析行数或分段数无效")
 	}
 	n := min(rows, segments)
-	return &QuickSeries{rows: rows, parts: make([]quickAggregate, n), segments: make([]QuickSegment, n)}, nil
+	return &QuickSeries{rows: rows, parts: make([]ExactStats, n), segments: make([]QuickSegment, n)}, nil
 }
 
 func (s *QuickSeries) Add(row int, value *big.Rat) error {
+	return s.AddExact(row, ExactNumFromRat(value), value != nil)
+}
+
+// AddExact also advances the visual position for an unavailable value.
+func (s *QuickSeries) AddExact(row int, value ExactNum, valid bool) error {
 	if row < 1 || s.seen >= s.rows {
 		return errors.New("快速分析实际行数与选区不符")
 	}
 	at := int(int64(s.seen) * int64(len(s.parts)) / int64(s.rows))
-	if err := s.total.add(value, row); err != nil {
-		return err
-	}
-	if err := s.parts[at].add(value, row); err != nil {
-		return err
+	if valid {
+		total, part := s.total, s.parts[at]
+		total.Add(row, value)
+		if err := checkRational(total.Sum.rat); err != nil {
+			return err
+		}
+		part.Add(row, value)
+		if err := checkRational(part.Sum.rat); err != nil {
+			return err
+		}
+		s.total, s.parts[at] = total, part
 	}
 	p := &s.segments[at]
 	if p.First == 0 {

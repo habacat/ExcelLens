@@ -17,7 +17,12 @@ func (s *indexedStream) readRaw(row int) ([]byte, RowOffset, error) {
 	if row < 0 || row >= s.idx.RowCount() {
 		return nil, RowOffset{}, errors.New("invalid row index")
 	}
-	off := s.idx.RowAt(row)
+	return s.readRawOffset(s.idx.RowAt(row))
+}
+
+// Search already has the index entry for overlap and source-order checks.
+// Keep the same size, file-bound and short-read checks for both callers.
+func (s *indexedStream) readRawOffset(off RowOffset) ([]byte, RowOffset, error) {
 	xmlLimit := s.idx.XMLSize
 	if xmlLimit > 0 && off.End > xmlLimit {
 		return nil, RowOffset{}, errors.New("行缓存范围无效")

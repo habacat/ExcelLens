@@ -458,8 +458,12 @@ func buildResultRows(
 			return nil, err
 		}
 		rr.Total = rr.MetricTotals[0]
+		// Limit each slice's capacity so appending a comparison cannot
+		// overwrite a neighboring bucket in the shared row allocation.
+		cells := make([]Cell, len(colKeys)*count)
 		for j, col := range colKeys {
-			rr.MetricValues[j] = make([]Cell, count)
+			end := (j + 1) * count
+			rr.MetricValues[j] = cells[j*count : end : end]
 			// A sole populated column has the same exact aggregate as its
 			// row total. Give comparisons their own independently writable cells.
 			if len(g.columns) == 1 && g.columns[0] == col {

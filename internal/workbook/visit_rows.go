@@ -30,6 +30,8 @@ type RowReadOptions struct {
 	ConditionalStatsStatus   string
 	Columns                  []int
 	richBudget               *richReadBudget
+	// Owned by one resident viewport. Strings never alias the pooled disk buffer.
+	textBlock *stringSlab
 	// Only a synchronous internal scan that consumes every cell before the
 	// next read supplies storage. Returned public rows always own their cells.
 	cellScratch *[]CellData
@@ -113,6 +115,27 @@ func (f *columnFilter) contains(col int) bool {
 	}
 	_, ok := f.fallback[col]
 	return ok
+}
+
+func (o RowReadOptions) viewportStrings(rows, first, last int) RowReadOptions {
+	if rows >= 8 && last-first >= 1 && o.cellScratch == nil && o.internState == nil && o.stringIntern == nil {
+		o.textBlock = new(stringSlab)
+	}
+	return o
+}
+
+func (o RowReadOptions) copyText(raw []byte) string {
+	if o.textBlock != nil && len(raw) > 1 && len(raw) <= 256 {
+		return o.textBlock.text(raw, 4096)
+	}
+	return internFastBytesState(o.internState, o.stringIntern, raw)
+}
+
+func (o RowReadOptions) copyRef(raw []byte) string {
+	if o.textBlock != nil {
+		return o.textBlock.text(raw, 4096)
+	}
+	return string(raw)
 }
 
 func (o RowReadOptions) cells(capacity int) []CellData {
@@ -281,14 +304,19 @@ func (w *Workbook) VisitRowRangeWithOptionsContext(ctx context.Context, idx *She
 		if err := visit(row); err != nil {
 			return err
 		}
-		if useScratch && len(row.Cells) > 0 {
-			if cap(row.Cells) > cap(scratch) && cap(row.Cells) <= 512 {
-				scratch = row.Cells
-			}
-			clear(scratch[:min(len(row.Cells), cap(scratch))])
+		if useScratch {
+			recycleRowCells(&scratch, row.Cells)
 		}
 	}
 	return ctx.Err()
+}
+
+func recycleRowCells(scratch *[]CellData, cells []CellData) {
+	// A single very wide row must not pin a large buffer for the rest of the scan.
+	if cap(cells) > cap(*scratch) && cap(cells) <= 512 {
+		*scratch = cells[:0]
+	}
+	clear((*scratch)[:min(len(cells), cap(*scratch))])
 }
 
 // DenseExternalRowCallback receives the 1-based row number and aligned slices

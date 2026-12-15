@@ -153,13 +153,20 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 			colMask0 = ((uint64(1) << uint(hi-lo+1)) - 1) << uint(lo)
 		}
 	}
-	// A sparse filter over A, M and XFD must not allocate a 36-cell slice
-	// for each source row when it only materializes three cells.
-	capacity := minInt(lastCol-firstCol+1, 36)
+	// Project before sizing. Wide views used to grow every dense 37–80
+	// cell row, yet reserved 36 cells even for a sparse one. Count only on
+	// short or wide rows, and never rescan a large text payload for a hint.
+	width := max(0, lastCol-firstCol+1)
 	if colFilter != nil {
-		capacity = minInt(colFilter.count, capacity)
+		width = min(width, colFilter.count)
 	} else if selected != nil {
-		capacity = minInt(len(selected), capacity)
+		width = min(width, len(selected))
+	}
+	capacity := min(width, 36)
+	if rowSelfClosing {
+		capacity = 0
+	} else if options.cellScratch == nil && width >= 12 && len(row) <= 64<<10 && (width > 36 || len(row) < width*16) {
+		capacity = min(width, 80, bytes.Count(row, []byte("<c")))
 	}
 	result := RowData{Number: rowNum, Style: style, Cells: options.cells(capacity)}
 	if rowSelfClosing {
@@ -382,7 +389,7 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 			typ := internCellType(cellType)
 			var refStr string
 			if !options.OmitRef {
-				refStr = string(ref)
+				refStr = options.copyRef(ref)
 			}
 			c := CellData{
 				Ref:   refStr,
@@ -426,7 +433,7 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 				typ := internCellType(cellType)
 				var refStr string
 				if !options.OmitRef {
-					refStr = string(ref)
+					refStr = options.copyRef(ref)
 				}
 				cell := w.resolveFastValueCell(refStr, col, typ, cStyle, rawBytes, options)
 				result.Cells = append(result.Cells, cell)
@@ -471,11 +478,11 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 					}
 					var refStr string
 					if !options.OmitRef {
-						refStr = string(ref)
+						refStr = options.copyRef(ref)
 					}
 					var inline string
 					if bytes.IndexByte(rawBytes, '&') < 0 && bytes.IndexByte(rawBytes, '\r') < 0 {
-						inline = internFastBytesState(options.internState, options.stringIntern, rawBytes)
+						inline = options.copyText(rawBytes)
 					} else {
 						inline = xmlUnescape(rawBytes)
 					}
@@ -512,27 +519,13 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 		typ := internCellType(cellType)
 		var refStr string
 		if !options.OmitRef {
-			refStr = string(ref)
+			refStr = options.copyRef(ref)
 		}
 
 		if typ == "inlineStr" && bytes.HasPrefix(body, fastIsTag) && bytes.HasSuffix(body, fastIsCloseTag) {
-			var inline string
-			var rich *RichText
-			if options.RichText && (bytes.Contains(body, fastRTag) || bytes.Contains(body, fastColonRTag)) {
-				var err error
-				inline, rich, err = w.inlineStringStyled(body)
-				if err != nil {
-					return fallback()
-				}
-				if rich != nil && options.richBudget != nil {
-					rich = admitInlineRich(rich, options.richBudget)
-				}
-			} else {
-				var ok bool
-				inline, ok = inlineStringValue(body)
-				if !ok {
-					return fallback()
-				}
+			inline, rich, ok := w.readInlineCell(body, options)
+			if !ok {
+				return fallback()
 			}
 			result.Cells = append(result.Cells, CellData{
 				Ref:      refStr,
@@ -585,23 +578,9 @@ func (w *Workbook) fastDecodeXMLRowWithOptions(f *os.File, idx *SheetIndex, rowI
 
 		var cell CellData
 		if typ == "inlineStr" {
-			var inline string
-			var rich *RichText
-			if options.RichText && (bytes.Contains(body, fastRTag) || bytes.Contains(body, fastColonRTag)) {
-				var err error
-				inline, rich, err = w.inlineStringStyled(body)
-				if err != nil {
-					return fallback()
-				}
-				if rich != nil && options.richBudget != nil {
-					rich = admitInlineRich(rich, options.richBudget)
-				}
-			} else {
-				var ok bool
-				inline, ok = inlineStringValue(body)
-				if !ok {
-					return fallback()
-				}
+			inline, rich, ok := w.readInlineCell(body, options)
+			if !ok {
+				return fallback()
 			}
 			cell = CellData{
 				Ref:           refStr,
@@ -649,7 +628,7 @@ func (w *Workbook) resolveFastValueCell(ref string, col int, typ string, style i
 	case "", "n":
 		var raw string
 		if bytes.IndexByte(rawBytes, '&') < 0 && bytes.IndexByte(rawBytes, '\r') < 0 {
-			raw = internFastNumBytesState(options.internState, options.stringIntern, rawBytes)
+			raw = options.numericText(rawBytes)
 		} else {
 			raw = xmlUnescape(rawBytes)
 		}
@@ -726,7 +705,7 @@ func (w *Workbook) resolveFastValueCell(ref string, col int, typ string, style i
 	default:
 		var raw string
 		if bytes.IndexByte(rawBytes, '&') < 0 && bytes.IndexByte(rawBytes, '\r') < 0 {
-			raw = internFastBytesState(options.internState, options.stringIntern, rawBytes)
+			raw = options.copyText(rawBytes)
 		} else {
 			raw = xmlUnescape(rawBytes)
 		}
@@ -750,7 +729,27 @@ func admitInlineRich(rich *RichText, budget *richReadBudget) *RichText {
 	return rich
 }
 
-func (w *Workbook) inlineStringStyled(body []byte) (string, *RichText, error) {
+func (w *Workbook) readInlineCell(body []byte, options RowReadOptions) (string, *RichText, bool) {
+	if !options.RichText || !(bytes.Contains(body, fastRTag) || bytes.Contains(body, fastColonRTag)) {
+		value, ok := inlineStringValue(body)
+		return value, nil, ok
+	}
+	text, rich, err := w.inlineStringStyled(body, options.richBudget)
+	if err != nil {
+		return "", nil, false
+	}
+	if rich != nil {
+		rich = admitInlineRich(rich, options.richBudget)
+	}
+	return text, rich, true
+}
+
+func (w *Workbook) inlineStringStyled(body []byte, budget *richReadBudget) (string, *RichText, error) {
+	if bytes.HasPrefix(body, []byte("<is>")) && bytes.HasSuffix(body, fastIsCloseTag) {
+		if text, rich, ok := w.flatRichText(body[len("<is>"):len(body)-len(fastIsCloseTag)], budget); ok {
+			return text, rich, nil
+		}
+	}
 	d := xml.NewDecoder(bytes.NewReader(body))
 	for {
 		token, err := d.Token()

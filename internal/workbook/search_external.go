@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +54,7 @@ type externalSearchBuffer struct {
 	cells []CellData
 	hits  []SearchResult
 	last  string
+	shape denseRowShape
 }
 
 func newExternalSearchBuffer(mode string, maxCol int) externalSearchBuffer {
@@ -76,24 +76,12 @@ func (b *externalSearchBuffer) text(raw []byte) string {
 	return b.last
 }
 
-type searchRowRef struct {
-	digits [20]byte
-	n      int
-}
-
-func (r *searchRowRef) address(col, row int) string {
-	if r.n == 0 {
-		r.n = len(strconv.AppendInt(r.digits[:0], int64(row), 10))
-	}
-	return nativeColumnNames[col] + string(r.digits[:r.n])
-}
-
 // scanExternalRow scans one non-ODS external row record directly on borrowed
 // bytes without heap allocations for non-matching rows, while validating every
 // record length and trailing byte identically to decodeExternalRow.
 func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *externalSearchBuffer) error {
 	buf.hits = buf.hits[:0]
-	var ref searchRowRef
+	var ref rowAddresses
 	count, pos, err := externalRowHeader(data)
 	if err != nil {
 		return err
@@ -117,15 +105,37 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *exter
 	// Fast path for ELNROW03 dense text rows (CSV/TSV/TXT/SQLite).
 	if count&denseTextRowFlag != 0 {
 		cols := count &^ denseTextRowFlag
-		search := p.mode == "value" && (!p.canRowReject || p.matcher.query.ContainsBytes(data[pos:]))
+		first := len(data)
+		if p.mode == "value" {
+			if at, known := p.matcher.query.RawIndex(data[pos:]); known {
+				if at >= 0 {
+					first = pos + at
+				}
+			} else if !p.canRowReject || p.matcher.query.ContainsBytes(data[pos:]) {
+				first = pos // No safe byte offset. Check each field.
+			}
+		}
+		if first == len(data) {
+			// Sparse queries reject most rows. Validate their framing with
+			// the same bounded length cache used for whole-block misses.
+			_, err := buf.shape.check(data)
+			return err
+		}
 		for col := 1; col <= int(cols); col++ {
 			start, end, err := denseCellBounds(data, pos)
 			if err != nil {
 				return err
 			}
 			pos = end
+			if end <= first || start == end {
+				continue
+			}
+			// A match may straddle a varint or two fields. Only a match
+			// wholly inside the payload is conclusive. Always validate
+			// every length, even past the last hit or on a rejected row.
 			rawBytes := data[start:end]
-			if !search || len(rawBytes) == 0 || !p.matcher.query.ContainsBytes(rawBytes) {
+			contained := first >= start && len(p.matcher.query.Needle()) <= end-first
+			if !contained && !p.matcher.query.ContainsBytes(rawBytes) {
 				continue
 			}
 			buf.hits = append(buf.hits, SearchResult{
@@ -368,7 +378,6 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					defer rs.release()
 					buf := newExternalSearchBuffer(mode, idx.MaxCol)
 					var prevEnd int64 = -1
-					var shape denseRowShape
 					var blockNoMatchEnd int64 = -1
 					var testedBlockEnd int64 = -1
 					for i := startPos; i < endPos; i++ {
@@ -391,7 +400,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 							res.errPos = i
 							return res
 						}
-						rowBytes, _, err := rs.readRaw(i)
+						rowBytes, _, err := rs.readRawOffset(off)
 						if err != nil {
 							res.err = err
 							res.errPos = i
@@ -409,7 +418,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 							nonDense := false
 							for {
 								rowData := block[off.Start-bStart : off.End-bStart]
-								dense, verr := shape.check(rowData)
+								dense, verr := buf.shape.check(rowData)
 								if verr != nil {
 									res.err = fmt.Errorf("第 %d 行：%w", off.Number, verr)
 									res.errPos = i
@@ -468,7 +477,6 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 		defer rs.release()
 		buf := newExternalSearchBuffer(mode, idx.MaxCol)
 		var prevEnd int64 = -1
-		var shape denseRowShape
 		var blockNoMatchEnd int64 = -1
 		var testedBlockEnd int64 = -1
 		lastReport := time.Now()
@@ -486,7 +494,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 			if size <= 0 || size > maxExternalRowBytes {
 				return state, errors.New("外部行索引损坏")
 			}
-			rowBytes, _, err := rs.readRaw(i)
+			rowBytes, _, err := rs.readRawOffset(off)
 			if err != nil {
 				return state, err
 			}
@@ -503,7 +511,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					nonDense := false
 					for {
 						rowData := block[off.Start-bStart : off.End-bStart]
-						dense, verr := shape.check(rowData)
+						dense, verr := buf.shape.check(rowData)
 						if verr != nil {
 							return state, fmt.Errorf("第 %d 行：%w", off.Number, verr)
 						}
@@ -538,7 +546,7 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 						}
 						continue
 					}
-				} else if dense, verr := validateDenseRowFraming(rowBytes); verr != nil {
+				} else if dense, verr := buf.shape.check(rowBytes); verr != nil {
 					return state, fmt.Errorf("第 %d 行：%w", off.Number, verr)
 				} else if dense {
 					state.Next, state.Matches, state.Complete = i+1, results, i+1 == total

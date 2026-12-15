@@ -174,7 +174,9 @@ export class ViewportDomRenderer {
   resetGridDOM(): void {
     const { S } = this.o.d;
     S.renderedRows = new Map();
-    S.renderedScrollTop = requireEl('grid').scrollTop;
+    // No rows remain relative to the previous scroll position. The next
+    // render captures its own physical offset before mounting anything.
+    S.renderedScrollTop = 0;
     S.renderedHeadersKey = '';
     requireEl('rowsLayer').replaceChildren();
     requireEl('columnHeaders').replaceChildren();

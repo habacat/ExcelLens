@@ -291,31 +291,40 @@ func (s *Schema) resolve(f string) (int, bool) {
 }
 
 func (q *Query) CheckSchema(s *Schema) error {
+	_, err := q.Bind(s)
+	return err
+}
+
+// Bind resolves header names once, without modifying a query that can be
+// reused for other sheets. The returned evaluator is safe for parallel readers.
+func (q *Query) Bind(s *Schema) (func(Row) bool, error) {
 	var missing string
-	var walk func(node)
-	walk = func(n node) {
+	var bind func(node) node
+	bind = func(n node) node {
 		switch x := n.(type) {
 		case pred:
-			if x.field != "" && x.field != "sheet" && x.field != "formula" && x.field != "raw" && x.field != "value" {
-				if _, ok := s.resolve(x.field); !ok {
+			if !x.allColumns() && x.field != "sheet" {
+				col, ok := s.resolve(x.field)
+				if !ok {
 					missing = x.field
 				}
+				x.column = col
 			}
+			return x
 		case andNode:
-			walk(x.a)
-			walk(x.b)
+			return andNode{bind(x.a), bind(x.b)}
 		case orNode:
-			walk(x.a)
-			walk(x.b)
+			return orNode{bind(x.a), bind(x.b)}
 		case notNode:
-			walk(x.inner)
+			return notNode{bind(x.inner)}
 		}
+		return n
 	}
-	walk(q.root)
+	root := bind(q.root)
 	if missing != "" {
-		return fmt.Errorf("找不到列 %q；可使用列字母（例如 C:关键字）或方括号中的表头", missing)
+		return nil, fmt.Errorf("找不到列 %q；可使用列字母（例如 C:关键字）或方括号中的表头", missing)
 	}
-	return nil
+	return func(row Row) bool { return root.eval(row, s) }, nil
 }
 
 func (q *Query) Columns(s *Schema) []int {

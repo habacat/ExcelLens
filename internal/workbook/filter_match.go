@@ -27,57 +27,13 @@ func isTextCell(cell CellData) bool {
 }
 
 func matchInFoldStr(value string, allowedExact, allowed map[string]struct{}) bool {
-	if _, ok := allowedExact[value]; ok {
-		return true
-	}
-	if len(value) <= 128 {
-		var up [128]byte
-		ascii := true
-		for i := 0; i < len(value); i++ {
-			c := value[i]
-			if c >= 0x80 {
-				ascii = false
-				break
-			}
-			if c >= 'a' && c <= 'z' {
-				c -= 'a' - 'A'
-			}
-			up[i] = c
-		}
-		if ascii {
-			_, ok := allowed[string(up[:len(value)])]
-			return ok
-		}
-	}
-	_, ok := allowed[filterFoldKey(value)]
-	return ok
+	_, ok := allowedExact[value]
+	return ok || excelformula.InFoldedSet(value, allowed)
 }
 
 func matchInFoldBytes(value []byte, allowedExact, allowed map[string]struct{}) bool {
-	if _, ok := allowedExact[string(value)]; ok {
-		return true
-	}
-	if len(value) <= 128 {
-		var up [128]byte
-		ascii := true
-		for i := 0; i < len(value); i++ {
-			c := value[i]
-			if c >= 0x80 {
-				ascii = false
-				break
-			}
-			if c >= 'a' && c <= 'z' {
-				c -= 'a' - 'A'
-			}
-			up[i] = c
-		}
-		if ascii {
-			_, ok := allowed[string(up[:len(value)])]
-			return ok
-		}
-	}
-	_, ok := allowed[filterFoldKey(string(value))]
-	return ok
+	_, ok := allowedExact[string(value)]
+	return ok || excelformula.InFoldedSet(value, allowed)
 }
 
 func isBlankStr(s string) bool {

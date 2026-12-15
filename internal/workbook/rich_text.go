@@ -10,36 +10,10 @@ import (
 // readRichTextStyled is opt-in. Ordinary values, indexes, scans and numeric
 // interpretation keep using decodeRichText without allocating run metadata.
 func (w *Workbook) readRichTextStyled(d *xml.Decoder, start xml.StartElement) (string, *RichText, error) {
-	var runs []RichTextRun
-	var notice string
-	truncated := false
-	offset := 0
+	var out richRunBuilder
 	text, hasRuns, err := decodeRichTextContent(d, start, func(text string, font *styles.RichFontXML, inRun bool) {
-		before := offset
-		offset += styles.UTF16TextLength(text)
-		if !inRun && len(runs) == 0 {
-			return
-		}
-		if len(runs) == 0 && before > 0 {
-			runs = append(runs, RichTextRun{End: before})
-		}
-		if truncated {
-			return
-		}
 		resolved, complete := w.resolveRichFont(font)
-		if !complete && notice == "" {
-			notice = "部分富文本字体属性尚未还原，原文保留"
-		}
-		if len(runs) > 0 && styles.SameRichFont(runs[len(runs)-1].Font, resolved) {
-			runs[len(runs)-1].End = offset
-			return
-		}
-		if len(runs) >= formats.MaxCellRichRuns {
-			truncated = true
-			notice = "富文本样式片段超过显示容量，剩余原文保留"
-			return
-		}
-		runs = append(runs, RichTextRun{End: offset, Font: resolved})
+		out.add(text, resolved, complete, inRun)
 	})
 	if err != nil {
 		return "", nil, err
@@ -47,11 +21,45 @@ func (w *Workbook) readRichTextStyled(d *xml.Decoder, start xml.StartElement) (s
 	if !hasRuns {
 		return text, nil, nil
 	}
-	if len(runs) == 0 && offset > 0 {
-		runs = []RichTextRun{{End: offset}}
+	return text, out.finish(), nil
+}
+
+// Both the XML decoder and the flat-run reader use the same UTF-16 offsets,
+// inheritance rules, adjacent-run folding and truncation notice.
+type richRunBuilder struct {
+	runs      []RichTextRun
+	notice    string
+	truncated bool
+	offset    int
+}
+
+func (b *richRunBuilder) add(text string, resolved RichFont, complete, inRun bool) {
+	before := b.offset
+	b.offset += styles.UTF16TextLength(text)
+	if b.truncated || !inRun && len(b.runs) == 0 {
+		return
 	}
-	if notice == "" && (len(runs) == 0 || len(runs) == 1 && styles.SameRichFont(runs[0].Font, RichFont{})) {
-		return text, nil, nil
+	if len(b.runs) == 0 && before > 0 {
+		b.runs = append(b.runs, RichTextRun{End: before})
 	}
-	return text, &RichText{Runs: runs, Notice: notice}, nil
+	if !complete && b.notice == "" {
+		b.notice = "部分富文本字体属性尚未还原，原文保留"
+	}
+	if len(b.runs) > 0 && styles.SameRichFont(b.runs[len(b.runs)-1].Font, resolved) {
+		b.runs[len(b.runs)-1].End = b.offset
+		return
+	}
+	if len(b.runs) >= formats.MaxCellRichRuns {
+		b.truncated = true
+		b.notice = "富文本样式片段超过显示容量，剩余原文保留"
+		return
+	}
+	b.runs = append(b.runs, RichTextRun{End: b.offset, Font: resolved})
+}
+
+func (b *richRunBuilder) finish() *RichText {
+	if b.notice == "" && (len(b.runs) == 0 || len(b.runs) == 1 && styles.SameRichFont(b.runs[0].Font, RichFont{})) {
+		return nil
+	}
+	return &RichText{Runs: b.runs, Notice: b.notice}
 }

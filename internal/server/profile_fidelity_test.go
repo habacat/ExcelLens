@@ -3,9 +3,14 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"testing"
+
+	"excellens/internal/formats"
 )
 
 func TestProfilePreservesExactDecimalsAndNativeErrorKinds(t *testing.T) {
@@ -52,5 +57,28 @@ func TestProfilePreservesExactDecimalsAndNativeErrorKinds(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(content.Bytes(), after) {
 		t.Fatal("source changed", err)
+	}
+}
+
+func TestProfileTopValuesMatchesFullSortWithTies(t *testing.T) {
+	for _, size := range []int{0, 1, formats.ProfileTopValues - 1, formats.ProfileTopValues, formats.ProfileDistinct} {
+		freq := make(map[string]int64, size)
+		want := []valueFrequency{}
+		for i := range size {
+			entry := valueFrequency{Value: fmt.Sprintf("long-value-%06d", size-i), Count: int64(i%7 + 1)}
+			freq[entry.Value] = entry.Count
+			want = append(want, entry)
+		}
+		sort.Slice(want, func(i, j int) bool {
+			if want[i].Count != want[j].Count {
+				return want[i].Count > want[j].Count
+			}
+			return want[i].Value < want[j].Value
+		})
+		want = want[:min(len(want), formats.ProfileTopValues)]
+		got := profileTopValues(freq)
+		if got == nil || !slices.Equal(got, want) || cap(got) > formats.ProfileTopValues {
+			t.Fatal(size, got, want)
+		}
 	}
 }

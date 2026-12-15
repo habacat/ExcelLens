@@ -30,7 +30,8 @@ import type {
   ViewportRequestPosition,
 } from './state.ts';
 import {
-  estimateViewportBytes,
+  prepareTile,
+  type TileCacheEntry,
   sameViewportRows,
   viewportCoversVisible,
   viewportHasHeadroom,
@@ -99,7 +100,7 @@ export class ViewportPipeline {
   private readonly d: ViewportPipelineDeps;
   public readonly cellPresenter: CellPresenter;
   public readonly frozenPresenter: CellPresenter;
-  public readonly scheduler: ViewportScheduler<TileJobItem, ViewportEntry | undefined>;
+  public readonly scheduler: ViewportScheduler<TileJobItem, TileCacheEntry | undefined>;
   public rowHeadWidth = 26;
   private bytesPerCell = 240;
   private columnVisibility: RowVisibility | null = null;
@@ -152,7 +153,7 @@ export class ViewportPipeline {
     };
     this.cellPresenter = new CellPresenter(presenterOptions);
     this.frozenPresenter = new CellPresenter(presenterOptions);
-    this.scheduler = new ViewportScheduler<TileJobItem, ViewportEntry | undefined>((job, signal) =>
+    this.scheduler = new ViewportScheduler<TileJobItem, TileCacheEntry | undefined>((job, signal) =>
       this.readViewportTile(job, signal),
     );
     this.sizing = new GridSizing({
@@ -727,7 +728,7 @@ export class ViewportPipeline {
 
   private projectViewport(
     request: ViewportRequest,
-    received?: readonly ViewportEntry[],
+    received?: readonly TileCacheEntry[],
   ): ViewportEntry | null {
     const { tiles } = this.d;
     const r1 = request.r1 ?? request.displayStart;
@@ -761,12 +762,12 @@ export class ViewportPipeline {
       data.rows = [...rows.values()];
       data.anchors = anchors;
     }
-    return { request: projected.request, data, bounds, bytes: estimateViewportBytes(data) };
+    return { request: projected.request, data, bounds };
   }
 
   private planViewport(
     request: ViewportRequest, needCurrent: boolean, scheduler = this.scheduler,
-  ): Promise<ViewportEntry[]> {
+  ): Promise<TileCacheEntry[]> {
     const { S, tiles, motion } = this.d;
     const tileRows = request.tileRows ?? 32;
     const tileCols = request.tileCols ?? 16;
@@ -777,7 +778,8 @@ export class ViewportPipeline {
     const reqC2 = request.c2 ?? reqC1;
     const current: TileJobItem[] = [];
     const predicted: TileJobItem[] = [];
-    const resident: ViewportEntry[] = [];
+    const resident: TileCacheEntry[] = [];
+    const staged = scheduler !== this.scheduler;
     const first = (rank: number, step: number): number =>
       Math.floor((Math.max(1, rank) - 1) / step) * step + 1;
     const currentMinR = first(reqR1, tileRows);
@@ -788,7 +790,7 @@ export class ViewportPipeline {
     const add = (list: TileJobItem[], r: number, c: number): void => {
       const band = this.viewportBand(request, r, r + tileRows - 1, c, c + tileCols - 1);
       const key = this.viewportKey(band);
-      const hit = tiles.find(key, band);
+      const hit = tiles.find(key, band, !staged);
       if (hit) {
         if (list === current) resident.push(hit);
       } else {
@@ -798,7 +800,7 @@ export class ViewportPipeline {
     if (needCurrent) {
       for (const band of this.mergeParts(request).parts) {
         const key = this.viewportKey(band);
-        const hit = tiles.find(key, band);
+        const hit = tiles.find(key, band, !staged);
         if (hit) resident.push(hit);
         else current.push({ key, request: band, sheet, epoch: S.sheetEpoch });
       }
@@ -808,9 +810,9 @@ export class ViewportPipeline {
     }
     // A staged filter has no speculative work and must not cancel requests
     // for the currently displayed grid while the user is still scrolling it.
-    if (scheduler !== this.scheduler) {
+    if (staged) {
       const results = scheduler.plan(current, []);
-      return results.then((items) => resident.concat(items.filter((e): e is ViewportEntry => Boolean(e))));
+      return results.then((items) => resident.concat(items.filter((e): e is TileCacheEntry => Boolean(e))));
     }
     if (!needCurrent && motion.time !== null) {
       for (let r = currentMinR; r <= reqR2; r += tileRows) {
@@ -841,7 +843,7 @@ export class ViewportPipeline {
     return this.scheduler
       .plan(current, predicted.slice(0, Math.floor(cap / (tileRows * tileCols))))
       .then((results) =>
-        resident.concat(results.filter((entry): entry is ViewportEntry => Boolean(entry))),
+        resident.concat(results.filter((entry): entry is TileCacheEntry => Boolean(entry))),
       );
   }
 
@@ -1187,8 +1189,9 @@ export class ViewportPipeline {
   private async readViewportTile(
     job: TileJobItem,
     signal: AbortSignal,
-  ): Promise<ViewportEntry | undefined> {
-    const { S, api, tiles, motion, startConditionalStats } = this.d;
+    staged = false,
+  ): Promise<TileCacheEntry | undefined> {
+    const { S, api, tiles, motion } = this.d;
     const request = job.request;
     const t = performance.now();
     const withConditional = S.showStyles;
@@ -1228,19 +1231,23 @@ export class ViewportPipeline {
     ) {
       throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
     }
-    if (!withConditional) {
-      if (S.showStyles) return undefined;
-      S.tilesSkippedConditional = true;
-    }
-    if (!job.foreground && estimateViewportBytes(data) > VIEWPORT_CACHE_BUDGET / 4) {
-      return undefined;
-    }
-    const entry = tiles.store(job.key, data, request);
+    if (!withConditional && S.showStyles) return undefined;
+    const entry = prepareTile(data, request);
+    if (staged) return entry;
+    if (!job.foreground && entry.bytes > VIEWPORT_CACHE_BUDGET / 4) return undefined;
+    if (!withConditional) S.tilesSkippedConditional = true;
+    tiles.admit(job.key, entry);
     this.bytesPerCell =
       this.bytesPerCell * 0.75 + Math.max(64, entry.bytes / (request.cols * request.limit)) * 0.25;
     motion.observe('read', performance.now() - t);
     this.fallback.markDirty(entry.bounds);
     this.scheduleStylePaint();
+    this.startTileStatistics(data, job.sheet, job.epoch);
+    return entry;
+  }
+
+  private startTileStatistics(data: SheetViewportResponse, sheet: string, epoch: number): void {
+    const { S, startConditionalStats } = this.d;
     if (
       S.showStyles &&
       data.conditionalStatsPending &&
@@ -1248,9 +1255,8 @@ export class ViewportPipeline {
       S.conditionalStatsState !== 'cancelled' &&
       S.conditionalStatsState !== 'error'
     ) {
-      void startConditionalStats(job.sheet, job.epoch, { refreshOnReady: true });
+      void startConditionalStats(sheet, epoch, { refreshOnReady: true });
     }
-    return entry;
   }
 
   // Prepare the first visible tiles without replacing the active filter, row
@@ -1258,8 +1264,9 @@ export class ViewportPipeline {
   async prepareFilterViewport(candidate: FilterViewport, signal?: AbortSignal): Promise<() => void> {
     const { S, tiles } = this.d;
     const request = this.getViewportRequest(candidate);
-    const scheduler = new ViewportScheduler<TileJobItem, ViewportEntry | undefined>(
-      (job, abort) => this.readViewportTile(job, abort),
+    const withConditional = S.showStyles;
+    const scheduler = new ViewportScheduler<TileJobItem, TileCacheEntry | undefined>(
+      (job, abort) => this.readViewportTile(job, abort, true),
     );
     const cancel = (): void => scheduler.reset();
     signal?.throwIfAborted();
@@ -1269,13 +1276,16 @@ export class ViewportPipeline {
       await S.stylesReady;
       signal?.throwIfAborted();
       const entry = this.projectViewport(request, received);
-      if (!entry || request.context !== this.viewportContext()) {
+      if (!entry || withConditional !== S.showStyles || request.context !== this.viewportContext()) {
         throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
       }
       return () => {
         this.lastViewportDemand = request;
-        for (const tile of received) tiles.store(this.viewportKey(tile.request), tile.data, tile.request);
+        if (!withConditional) S.tilesSkippedConditional = true;
+        for (const tile of received) tiles.admit(this.viewportKey(tile.request), tile);
         this.paintViewportEntry(entry);
+        const pending = received.find((tile) => tile.data.conditionalStatsPending);
+        if (pending) this.startTileStatistics(pending.data, pending.data.sheet, S.sheetEpoch);
       };
     } finally {
       signal?.removeEventListener('abort', cancel);
@@ -1307,7 +1317,7 @@ export class ViewportPipeline {
       this.foregroundHits++;
       void this.planViewport(request, false);
     } else {
-      let received: ViewportEntry[];
+      let received: TileCacheEntry[];
       try {
         received = await this.planViewport(request, true);
       } catch (error: unknown) {

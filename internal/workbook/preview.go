@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"path"
 	"strconv"
@@ -65,6 +64,7 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 		number := 0
 		emitStyled := func(fields []string, styles []int) error {
 			number++
+			var refs rowAddresses
 			row := RowData{Number: number, Cells: make([]CellData, 0, min(columns, len(fields)))}
 			for i, raw := range fields[:min(columns, len(fields))] {
 				style := 0
@@ -72,7 +72,7 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 					style = styles[i]
 				}
 				if raw != "" || style != 0 {
-					cell := CellData{Col: i + 1, Style: style, Ref: fmt.Sprintf("%s%d", ColumnName(i+1), number), Raw: raw, Display: raw, Type: "inlineStr"}
+					cell := CellData{Col: i + 1, Style: style, Ref: refs.address(i+1, number), Raw: raw, Display: raw, Type: "inlineStr"}
 					if w.Format == "xls-html" {
 						converted := htmlExternalCell(raw, style, i+1)
 						cell.Raw = converted.Raw
@@ -158,6 +158,7 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 				}
 			}
 			row := RowData{Number: number, Style: style, Cells: make([]CellData, 0, min(columns, len(parsed.Cells)))}
+			var refs rowAddresses
 			previous := 0
 			for _, cell := range parsed.Cells {
 				col := previous + 1
@@ -173,7 +174,7 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 					continue
 				}
 				if cell.Ref == "" {
-					cell.Ref = fmt.Sprintf("%s%d", ColumnName(col), number)
+					cell.Ref = refs.address(col, number)
 				}
 				if !cell.StyleDefined {
 					cell.Style = style
@@ -182,9 +183,6 @@ func (w *Workbook) PreviewRows(ctx context.Context, meta SheetMeta, limit, colum
 					anchors[cell.Formula.SharedIndex] = SharedFormulaAnchor{Ref: cell.Ref, Formula: cell.Formula.Text}
 				}
 				resolved := w.resolveCell(cell, col, anchors, true, true)
-				if resolved.Ref == "" {
-					resolved.Ref = fmt.Sprintf("%s%d", ColumnName(col), number)
-				}
 				row.Cells = append(row.Cells, resolved)
 			}
 			err = appendRow(row)

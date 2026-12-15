@@ -9,12 +9,15 @@ import { estimateConditionalBytes } from './conditional.ts';
 import { estimateRichTextBytes } from './richtext.ts';
 import type { ViewportBounds, ViewportEntry, ViewportRequest } from './state.ts';
 
-export type TileCacheEntry = ViewportEntry;
+export interface TileCacheEntry extends ViewportEntry {
+  readonly bytes: number;
+  rowMap?: Map<number, RowData>;
+}
 
-export interface TileProjectedResult {
-  readonly request: ViewportRequest;
-  readonly data: SheetViewportResponse;
-  readonly bounds: ViewportBounds;
+// Preparation is side-effect free. A staged filter may be abandoned before
+// publication, and a speculative response may exceed its admission budget.
+export function prepareTile(data: SheetViewportResponse, request: ViewportRequest): TileCacheEntry {
+  return { data, request, bounds: viewportBounds(data, request), bytes: estimateViewportBytes(data) };
 }
 
 export interface SourcePointHit {
@@ -190,9 +193,43 @@ export function rowColumns(
 }
 
 function tileRow(entry: TileCacheEntry, visual: number): RowData | undefined {
-  if (entry.bounds.filtered) return entry.data.rows[visual - entry.bounds.displayStart];
-  entry.rowMap ??= new Map(entry.data.rows.map((row) => [row.number, row]));
+  const direct = entry.data.rows[visual - entry.bounds.displayStart];
+  if (entry.bounds.filtered || direct?.number === visual) return direct;
+  if (!entry.rowMap) {
+    entry.rowMap = new Map();
+    for (const row of entry.data.rows) entry.rowMap.set(row.number, row);
+  }
   return entry.rowMap.get(visual);
+}
+
+interface ColumnRun {
+  readonly owner: TileCacheEntry;
+  readonly start: number;
+  end: number;
+  readonly first: number;
+  last: number;
+}
+
+// Rows can also come from a restored view with appended merge anchors. Only
+// take a slice of an ordered source. The index fallback preserves last-wins
+// handling of repeated or unordered coordinates and skips hidden columns.
+const orderedRows = new WeakMap<RowData, boolean>();
+
+function orderedCells(row: RowData): boolean {
+  let ordered = orderedRows.get(row);
+  if (ordered === undefined) {
+    let previous = 0;
+    ordered = true;
+    for (const cell of row.cells) {
+      if (cell.col <= previous) {
+        ordered = false;
+        break;
+      }
+      previous = cell.col;
+    }
+    orderedRows.set(row, ordered);
+  }
+  return ordered;
 }
 
 function indexAtPixel(pixel: number, last: number, edge: (idx: number) => number): number {
@@ -230,19 +267,19 @@ export class TileCache {
   }
 
   store(key: string, data: SheetViewportResponse, request: ViewportRequest): TileCacheEntry {
+    const entry = prepareTile(data, request);
+    this.admit(key, entry);
+    return entry;
+  }
+
+  admit(key: string, entry: TileCacheEntry): void {
     this.revision++;
     const old = this.entries.get(key);
     if (old) {
       this.entries.delete(key);
       this.bytes -= old.bytes;
     }
-    const entry: TileCacheEntry = {
-      data,
-      request,
-      bounds: viewportBounds(data, request),
-      bytes: estimateViewportBytes(data),
-    };
-    if (entry.bytes > this.budget) return entry;
+    if (entry.bytes > this.budget) return;
     this.entries.set(key, entry);
     this.bytes += entry.bytes;
     while (this.size > 1 && (this.size > this.maxTiles || this.bytes > this.budget)) {
@@ -251,7 +288,6 @@ export class TileCache {
       this.bytes -= this.entries.get(oldest)?.bytes ?? 0;
       this.entries.delete(oldest);
     }
-    return entry;
   }
 
   reader(
@@ -305,7 +341,7 @@ export class TileCache {
     request: ViewportRequest,
     visuals: readonly number[],
     received: readonly TileCacheEntry[] = [],
-  ): TileProjectedResult | null {
+  ): ViewportEntry | null {
     const columns =
       request.selectedCols ?? Array.from({ length: request.cols }, (_, i) => request.startCol + i);
     const firstCol = columns[0];
@@ -323,52 +359,72 @@ export class TileCache {
     if (!firstEntry) return null;
     const meta = firstEntry.data;
     const rows: RowData[] = [];
-    let owners: (TileCacheEntry | undefined)[] = [];
+    const runs: ColumnRun[] = [];
     let until = -1;
     let linkError = false;
 
     for (const visual of visuals) {
       if (request.filtered && visual > meta.totalRows) break;
       if (visual > until) {
-        const available = entries.filter(
-          ({ bounds: b }) => b.displayStart <= visual && b.displayEnd >= visual,
-        );
-        owners = columns.map((col) => available.find((e) => containsCol(e.bounds, col)));
-        if (owners.some((owner) => !owner)) return null;
-        until = Math.min(
-          ...owners.map((e) => e?.bounds.displayEnd ?? 0),
-          ...entries
-            .filter((e) => e.bounds.displayStart > visual)
-            .map((e) => e.bounds.displayStart - 1),
-        );
+        runs.length = 0;
+        until = Infinity;
+        for (const { bounds } of entries) {
+          if (bounds.displayStart > visual) until = Math.min(until, bounds.displayStart - 1);
+        }
+        let run: ColumnRun | undefined;
+        let index = 0;
+        for (const col of columns) {
+          const owner = entries.find(({ bounds: b }) =>
+            b.displayStart <= visual && visual <= b.displayEnd && containsCol(b, col),
+          );
+          if (!owner) return null;
+          if (run?.owner === owner) {
+            run.last = col;
+            run.end = ++index;
+          } else {
+            run = { owner, first: col, last: col, start: index, end: ++index };
+            runs.push(run);
+            until = Math.min(until, owner.bounds.displayEnd);
+            linkError ||= Boolean(owner.data.hyperlinkError);
+          }
+        }
       }
       let model: RowData | undefined;
-      let owner: TileCacheEntry | undefined;
-      let byCol: Record<number, CellData | undefined> | null = null;
       let notice = '';
-      const cells: CellData[] = [];
-      for (let i = 0; i < columns.length; i++) {
-        const nextOwner = owners[i];
-        if (!nextOwner) return null;
-        if (nextOwner !== owner) {
-          owner = nextOwner;
-          const source = tileRow(owner, visual);
-          if (request.filtered && (!source || (model && model.number !== source.number))) {
-            return null;
-          }
-          model ??= source;
-          byCol = rowColumns(source);
-          if (source?.presentationNotice && !notice.includes(source.presentationNotice)) {
-            notice = joinClauses([notice, source.presentationNotice]);
-          }
-          linkError ||= Boolean(owner.data.hyperlinkError);
+      let cells: CellData[] | undefined;
+      for (const { owner, start, end, first, last } of runs) {
+        const source = tileRow(owner, visual);
+        if (request.filtered && (!source || (model && model.number !== source.number))) return null;
+        if (!source) continue;
+        model ??= source;
+        if (source.presentationNotice && !notice.includes(source.presentationNotice)) {
+          notice = joinClauses([notice, source.presentationNotice]);
         }
-        const col = columns[i];
-        const cell = col !== undefined ? byCol?.[col] : undefined;
-        if (cell) cells.push(cell);
+        const row = source.cells;
+        if (!row.length) continue;
+        if (
+          last - first + 1 === end - start &&
+          (row[0]?.col ?? 0) >= first &&
+          (row.at(-1)?.col ?? Infinity) <= last &&
+          orderedCells(source)
+        ) {
+          // Keep the array local: merge anchors may be appended by the caller.
+          if (cells) cells.push(...row);
+          else cells = row.slice();
+        } else {
+          const byCol = rowColumns(source);
+          cells ??= [];
+          for (let i = start; i < end; i++) {
+            const col = columns[i];
+            const cell = col === undefined ? undefined : byCol?.[col];
+            if (cell) cells.push(cell);
+          }
+        }
       }
       if (model) {
-        rows.push(notice ? { ...model, cells, presentationNotice: notice } : { ...model, cells });
+        const row = { ...model, cells: cells ?? [] };
+        if (notice) row.presentationNotice = notice;
+        rows.push(row);
       }
     }
     const data: SheetViewportResponse = {
@@ -382,7 +438,7 @@ export class TileCache {
     return { request, data, bounds: viewportBounds(data, request) };
   }
 
-  find(key: string, request: ViewportRequest): TileCacheEntry | null {
+  find(key: string, request: ViewportRequest, touch = true): TileCacheEntry | null {
     let foundKey = key;
     let entry: TileCacheEntry | null = this.entries.get(key) ?? null;
     if (entry && !viewportCoversRequest(entry.bounds, request)) entry = null;
@@ -394,7 +450,7 @@ export class TileCache {
         }
       }
     }
-    if (!entry) return null;
+    if (!entry || !touch) return entry;
     this.entries.delete(foundKey);
     this.entries.set(foundKey, entry);
     return entry;

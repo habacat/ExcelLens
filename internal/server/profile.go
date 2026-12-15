@@ -9,7 +9,7 @@ import (
 	"iter"
 	"math/big"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"excellens/internal/analysis"
@@ -275,10 +275,10 @@ func readProfile(ctx context.Context, wb *workbook.Workbook, idx *workbook.Sheet
 	var frequencyBytes int64
 	limited := false
 	textBytes := int64(0)
-	sum := new(big.Rat)
-	var minimum, maximum *big.Rat
+	textAmounts := workbookTextAmounts(wb)
+	var stats analysis.ExactStats
 	scan := func(ctx context.Context, emit func(workbook.KeyRecord) error) error {
-		return wb.VisitRowsByReferencesWithOptionsContext(ctx, idx, rows, first, last, workbook.RowReadOptions{FormatValue: true, IncludeFormula: true}, func(row workbook.RowData) error {
+		return wb.VisitBorrowedRowsByReferencesContext(ctx, idx, rows, first, last, workbook.RowReadOptions{FormatValue: true, IncludeFormula: true}, func(row workbook.RowData) error {
 			for _, cell := range row.Cells {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -308,22 +308,10 @@ func readProfile(ctx context.Context, wb *workbook.Workbook, idx *workbook.Sheet
 						report.ErrorRefs = append(report.ErrorRefs, cell.Ref)
 					}
 				}
-				n := sourceCellNumber(wb, cell)
-				if n != nil {
-					report.Number++
-					sum.Add(sum, n)
-					if minimum == nil {
-						minimum, maximum = new(big.Rat).Set(n), new(big.Rat).Set(n)
-					} else {
-						if n.Cmp(minimum) < 0 {
-							minimum.Set(n)
-						}
-						if n.Cmp(maximum) > 0 {
-							maximum.Set(n)
-						}
-					}
+				if n, ok := sourceCellExact(textAmounts, cell); ok {
+					stats.Add(row.Number, n)
 					if emit != nil {
-						if err := emit(workbook.KeyRecord{Position: int(report.Number - 1), Key: n.RatString()}); err != nil {
+						if err := emit(workbook.KeyRecord{Position: int(stats.Count - 1), Key: n.Rat().RatString()}); err != nil {
 							return err
 						}
 					}
@@ -352,7 +340,7 @@ func readProfile(ctx context.Context, wb *workbook.Workbook, idx *workbook.Sheet
 		err = workbook.SortRationalKeyStream(ctx, wb.CacheDir, int(report.Total), formats.ProfileSortMemoryBytes, scan, func(record workbook.KeyRecord) error {
 			if distribution == nil {
 				var err error
-				distribution, err = analysis.NewSortedDistribution(report.Number, minimum, maximum, formats.ProfileHistogramBins)
+				distribution, err = analysis.NewSortedDistribution(stats.Count, stats.Minimum.Rat(), stats.Maximum.Rat(), formats.ProfileHistogramBins)
 				if err != nil {
 					return err
 				}
@@ -377,10 +365,13 @@ func readProfile(ctx context.Context, wb *workbook.Workbook, idx *workbook.Sheet
 	if err != nil {
 		return nil, err
 	}
+	report.Number = stats.Count
 	report.Blank = report.Total - report.NonEmpty
+	sum := stats.Sum.Rat()
 	report.Sum = selectionRatText(sum)
 	report.SumExact = analysis.ExactDecimalString(sum)
 	if report.Number > 0 {
+		minimum, maximum := stats.Minimum.Rat(), stats.Maximum.Rat()
 		average := new(big.Rat).Quo(sum, big.NewRat(report.Number, 1))
 		report.Average = selectionRatText(average)
 		report.Minimum = selectionRatText(minimum)
@@ -390,20 +381,37 @@ func readProfile(ctx context.Context, wb *workbook.Workbook, idx *workbook.Sheet
 		report.MaximumExact = analysis.ExactDecimalString(maximum)
 	}
 	report.Unique, report.UniqueTruncated = len(freq), limited
-	for value, count := range freq {
-		report.TopValues = append(report.TopValues, valueFrequency{value, count})
-	}
-	sort.Slice(report.TopValues, func(i, j int) bool {
-		if report.TopValues[i].Count == report.TopValues[j].Count {
-			return report.TopValues[i].Value < report.TopValues[j].Value
-		}
-		return report.TopValues[i].Count > report.TopValues[j].Count
-	})
-	if len(report.TopValues) > formats.ProfileTopValues {
-		report.TopValues = report.TopValues[:formats.ProfileTopValues]
-	}
+	report.TopValues = profileTopValues(freq)
 	if limited {
 		report.Warning = "常见值及不同值数量只覆盖已纳入的值；数值统计覆盖完整选区。"
 	}
 	return report, nil
+}
+
+// Only 12 values are displayed. Keep the prefix in report order so omitted
+// values cannot retain the entire frequency table through a backing array.
+func profileTopValues(freq map[string]int64) []valueFrequency {
+	before := func(a, b valueFrequency) int {
+		if a.Count > b.Count {
+			return -1
+		}
+		if a.Count < b.Count {
+			return 1
+		}
+		return strings.Compare(a.Value, b.Value)
+	}
+	top := make([]valueFrequency, 0, min(len(freq), formats.ProfileTopValues))
+	for value, count := range freq {
+		entry := valueFrequency{Value: value, Count: count}
+		if len(top) == formats.ProfileTopValues && before(entry, top[len(top)-1]) >= 0 {
+			continue
+		}
+		at, _ := slices.BinarySearchFunc(top, entry, before)
+		if len(top) < formats.ProfileTopValues {
+			top = append(top, valueFrequency{})
+		}
+		copy(top[at+1:], top[at:])
+		top[at] = entry
+	}
+	return top
 }

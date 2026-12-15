@@ -134,7 +134,7 @@ func (p Plan) Scan(ctx context.Context, wb *workbook.Workbook, results *searchre
 				}
 				return commit(stage, last)
 			}
-			if err = wb.StreamSearch(ctx, idx, sheet.Name, p.Query, p.Mode, c.Next, results.Append, advance, func(n, _ int, _ []workbook.SearchResult) { update(n) }); err != nil {
+			if err = wb.StreamSearchCheckpoints(ctx, idx, sheet.Name, p.Query, p.Mode, c.Next, results.Append, advance, func(n, _ int, _ []workbook.SearchResult) { update(n) }); err != nil {
 				return err
 			}
 		}

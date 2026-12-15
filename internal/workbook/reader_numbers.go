@@ -68,6 +68,17 @@ func (w *Workbook) VisitRowsByReferencesWithOptionsContext(ctx context.Context, 
 	return w.visitSourceReferences(ctx, idx, refs, first, last, options, nil, false, visit)
 }
 
+// VisitBorrowedRowsByReferencesContext is for synchronous scans only. Cells
+// may be reused immediately after visit returns. Copy the slice to retain it.
+// Strings remain immutable. ODS retains ownership of its decoded rows.
+func (w *Workbook) VisitBorrowedRowsByReferencesContext(ctx context.Context, idx *SheetIndex, refs iter.Seq[SourceRowReference], first, last int, options RowReadOptions, visit func(RowData) error) error {
+	if idx != nil && idx.ODSRuns() == nil && (w.source == nil || w.source.ods == nil) {
+		var scratch []CellData
+		options.cellScratch = &scratch
+	}
+	return w.visitSourceReferences(ctx, idx, refs, first, last, options, nil, false, visit)
+}
+
 func (w *Workbook) visitSourceReferences(ctx context.Context, idx *SheetIndex, refs iter.Seq[SourceRowReference], first, last int, options RowReadOptions, result *[]RowData, knownBlanks bool, visit func(RowData) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -108,9 +119,9 @@ func (w *Workbook) visitSourceReferences(ctx context.Context, idx *SheetIndex, r
 	}
 	defer presentation.closeStatistics()
 	if result != nil {
-		options = prepareRichRead(options)
+		options = prepareRichRead(options).viewportStrings(cap(*result), first, last)
 	}
-	stream := indexedStream{f: f, idx: idx}
+	stream := indexedStream{f: f, idx: idx, enableIntern: options.cellScratch != nil}
 	defer stream.release()
 
 	for ref := range refs {
@@ -149,6 +160,9 @@ func (w *Workbook) visitSourceReferences(ctx context.Context, idx *SheetIndex, r
 		}
 		if err := visit(row); err != nil {
 			return err
+		}
+		if options.cellScratch != nil {
+			recycleRowCells(options.cellScratch, row.Cells)
 		}
 	}
 	if result != nil {

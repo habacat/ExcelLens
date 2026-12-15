@@ -38,11 +38,11 @@ func decodeSharedStringsFast(data []byte) (values []string, ok bool) {
 
 // Each builder is append-only. Strings already returned stay valid across
 // writes and Reset, including when the sliding input window is overwritten.
-type sstStringSlab struct {
+type stringSlab struct {
 	buf strings.Builder
 }
 
-func (s *sstStringSlab) text(contents []byte, capacity int) string {
+func (s *stringSlab) text(contents []byte, capacity int) string {
 	if len(contents) == 0 {
 		return ""
 	}
@@ -251,7 +251,7 @@ func decodeSharedStringsStreamWithPresentation(r io.Reader, sizeHint uint64, pre
 
 	result := make([]string, 0, capHint)
 	slabSize := min(256<<10, max(64, initSize/2))
-	var slab sstStringSlab
+	var slab stringSlab
 	for {
 		if err := skipSpace(); err != nil {
 			return nil, false, err

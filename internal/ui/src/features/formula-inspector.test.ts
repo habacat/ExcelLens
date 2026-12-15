@@ -137,3 +137,37 @@ test('a previous workbook index reply cannot read a cell or evict a pending look
     dom.restore();
   }
 });
+
+
+test('formula bar resets a scrolled value and clears active references without rescanning for ordinary cells', () => {
+  const dom = installDom();
+  try {
+    const element = dom.register('bar', 'div');
+    const state = createInitialWorkbookState(100, 20);
+    state.sheet = 'Ledger';
+    const inspector = new FormulaInspector({
+      state, element, tooltip: dom.register('popover', 'div'), api: createTransport({ token: 'test' }).api,
+      getCell: async () => ({ ref: 'A1', col: 1, raw: '1', display: '1', hasFormula: false }),
+      sheetExists: () => true, notify: () => undefined, copy: () => true, navigate: async () => true,
+    });
+    const cell = { ref: 'B1', col: 2, raw: '1', display: '1', hasFormula: false };
+    const before = state.decorVersion;
+    inspector.show(cell, state.sheet);
+    inspector.clear();
+    assert.equal(state.decorVersion, before);
+    inspector.show({ ...cell, formula: '=A1', hasFormula: true }, state.sheet);
+    inspector.activate();
+    assert.ok(inspector.matchAt(1, 1, 'Ledger'));
+    element.scrollLeft = 85;
+    element.scrollTop = 25;
+    element.dispatchEvent(new Event('scroll'));
+    inspector.show(cell, state.sheet);
+    assert.equal(element.scrollLeft, 0);
+    assert.equal(element.scrollTop, 0);
+    assert.equal(inspector.matchAt(1, 1, 'Ledger'), null);
+    assert.equal(element.textContent, '1');
+    assert.equal(element.classList.contains('formula-focused'), false);
+  } finally {
+    dom.restore();
+  }
+});

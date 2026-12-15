@@ -308,10 +308,7 @@ func (w *Workbook) ReadRowsWithOptionsContext(ctx context.Context, idx *SheetInd
 	if limit < 0 {
 		limit = 0
 	}
-	end := start + limit
-	if end > idx.RowCount() {
-		end = idx.RowCount()
-	}
+	end := start + min(limit, idx.RowCount()-start)
 	selected, cf, err := w.prepareSparseColumns(firstCol, lastCol, options)
 	if err != nil {
 		return nil, err

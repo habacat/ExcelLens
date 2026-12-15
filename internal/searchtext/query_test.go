@@ -116,6 +116,27 @@ func TestAdjacentCaseAnchorsAdvance(t *testing.T) {
 	}
 }
 
+func TestRawIndexUsesSourceOffsetsAcrossCaseChanges(t *testing.T) {
+	for _, tail := range []string{"", strings.Repeat("x", 128)} {
+		for _, tc := range []struct{ prefix, hit, query string }{
+			{"İK费用", "NoRTh", "north"}, {"Z", "za", "za"},
+			{"中K", "费用", "费用"}, {"\xffX", "456", "456"},
+		} {
+			q := CompileLower(tc.query)
+			data := []byte(tc.prefix + tc.hit + tail + tc.hit)
+			if i, known := q.RawIndex(data); !known || i != len(tc.prefix) || q.UnmatchedPrefix(data) != i {
+				t.Fatal(tc, i, known)
+			}
+		}
+	}
+	for _, needle := range []string{"ik", "k", "i", "σ", "a123i"} {
+		q := CompileLower(needle)
+		if _, known := q.RawIndex([]byte("İKΣ")); known {
+			t.Fatal("unsafe source offset", needle)
+		}
+	}
+}
+
 func TestSearchMixedCJKASCII(t *testing.T) {
 	queries := []string{
 		"北京abc",

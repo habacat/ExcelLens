@@ -451,3 +451,47 @@ test('loadStatus clears workbookKey, book, and resets pictures when backend repo
     dom.restore();
   }
 });
+
+
+test('rapid sheet switches reuse controls, reveal only the final tab and rebuild on workbook replacement', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const selected: string[] = [];
+    const deps = makeDefaultWorkbookIODeps({
+      selectSheetTab: async (name) => { selected.push(name); return true; },
+    });
+    const { S } = deps;
+    const tabs = dom.document.getElementById('sheetTabs');
+    assert.ok(tabs);
+    tabs.clientWidth = 90;
+    tabs.scrollWidth = 500;
+    S.opened = true;
+    S.sheets = [{ name: 'A' }, { name: 'B', state: 'hidden', tabColor: '#012345' }];
+    S.sheet = 'A';
+    const io = new WorkbookIO(deps);
+    io.renderSheetTabs();
+    const [a, b] = document.querySelectorAll<HTMLElement>('#sheetTabs .sheet-tab');
+    assert.ok(a && b);
+    const revealed: string[] = [];
+    a.scrollIntoView = () => { revealed.push('A'); };
+    b.scrollIntoView = () => { revealed.push('B'); };
+    S.sheet = 'B';
+    io.renderSheetTabs();
+    assert.equal(document.querySelector('#sheetTabs .active'), b);
+    assert.equal(a.getAttribute('aria-selected'), 'false');
+    assert.equal(b.getAttribute('aria-selected'), 'true');
+    assert.ok(b.classList.contains('hidden-sheet'));
+    b.click();
+    assert.deepEqual(selected, ['B']);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    assert.deepEqual(revealed, ['B']);
+    S.sheets = [{ name: 'B', sourceName: 'replacement' }];
+    io.renderSheetTabs();
+    const next = document.querySelector<HTMLElement>('#sheetTabs .active');
+    assert.notEqual(next, b);
+    assert.equal(next?.title, 'replacement');
+    assert.equal(tabs.childElementCount, 1);
+  } finally {
+    dom.restore();
+  }
+});

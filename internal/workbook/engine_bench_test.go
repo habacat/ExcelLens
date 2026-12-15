@@ -11,6 +11,27 @@ import (
 
 const engineBenchRows = 16384
 
+// Time the first, bounded draw separately from a whole-file parse. The
+// preview must neither warm an index nor read through the remaining rows.
+func BenchmarkLedgerPreview(b *testing.B) {
+	for _, format := range []string{"csv", "txt"} {
+		b.Run(format, func(b *testing.B) {
+			w, err := OpenWorkbook(engineLedger(b, format))
+			if err != nil {
+				b.Fatal(err)
+			}
+			w.CacheDir = b.TempDir()
+			meta := w.Sheets[0]
+			for b.Loop() {
+				rows, err := w.PreviewRows(b.Context(), meta, 80, 40)
+				if err != nil || len(rows) != 80 || len(rows[79].Cells) != 5 || rows[79].Cells[0].Raw != "00000079" || rows[79].Cells[4].Ref != "E80" || w.GetCachedIndex(meta.Path) != nil {
+					b.Fatal("incorrect initial preview", err)
+				}
+			}
+		})
+	}
+}
+
 func engineLedger(b *testing.B, format string) string {
 	b.Helper()
 	sep := ","
@@ -198,5 +219,33 @@ func BenchmarkEngineLiteralSearch(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// Every iteration opens a fresh index directory. The input exceeds the
+// parallel reader threshold and includes whitespace and a quoted separator.
+func BenchmarkOpenPipeReport(b *testing.B) {
+	const rows = 200000
+	path := filepath.Join(b.TempDir(), "report.txt")
+	line := []byte("  000012  |\u3000Ledger\u3000|\"note|detail\"|  1234.50 |   \r\n")
+	if err := os.WriteFile(path, bytes.Repeat(line, rows), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(rows * int64(len(line)))
+	for b.Loop() {
+		w, err := OpenWorkbook(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		w.CacheDir = b.TempDir()
+		idx, err := w.BuildIndex(w.Sheets[0], nil, nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		last, err := w.ReadRowsContext(b.Context(), idx, rows-1, 1, 1, 5)
+		idx.ReleaseMapping()
+		if err != nil || idx.RowCount() != rows || len(last) != 1 || last[0].Number != rows || len(last[0].Cells) != 4 || last[0].Cells[0].Raw != "000012" || last[0].Cells[1].Raw != "Ledger" || last[0].Cells[2].Raw != "note|detail" || last[0].Cells[3].Raw != "1234.50" {
+			b.Fatal("report mismatch", err, last)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package analysis
 import (
 	"fmt"
 	"math/big"
+	"math/bits"
 	"strings"
 )
 
@@ -33,6 +34,20 @@ func decimalExact(v *big.Rat) string {
 	// finite decimal. Otherwise retain the exact fraction for traceability.
 	den := v.Denom()
 	two := den.TrailingZeroBits()
+	if den.IsUint64() {
+		rest := den.Uint64() >> two
+		var five uint
+		for rest%5 == 0 {
+			rest /= 5
+			five++
+		}
+		if rest != 1 {
+			return v.RatString()
+		}
+		// Rats are reduced, so the shortest non-integral finite decimal
+		// has a non-zero last digit.
+		return v.FloatString(int(max(two, five)))
+	}
 	if two > 320 {
 		return v.RatString()
 	}
@@ -53,14 +68,49 @@ func decimalExact(v *big.Rat) string {
 	}
 	return v.RatString()
 }
+
+func displayPrecision(precision int) int {
+	if precision < 0 || precision > 10 {
+		return 2
+	}
+	return precision
+}
+
+// fixedCell renders the exact value once and rounds only its display. Like
+// Rat.FloatString, halfway values round away from zero. Magnitude division by
+// at least ten leaves ample headroom for the carry, including at -2^127.
+func fixedCell(n ExactNum, count int64, precision int) Cell {
+	precision = displayPrecision(precision)
+	exact := n.ExactString()
+	display := exact
+	if drop := int(n.scale) - precision; drop > 0 {
+		lo, hi, neg := absInt128(n.lo, n.hi)
+		divisor := pow10[drop]
+		lo, hi, remainder := divUint128ByUint64(lo, hi, divisor)
+		if remainder >= divisor/2 {
+			var carry uint64
+			lo, carry = bits.Add64(lo, 1, 0)
+			hi += carry
+		}
+		lo, hi, _ = uint128ToSigned(lo, hi, neg)
+		display = ExactNumFromFixed(lo, hi, uint8(precision)).ExactString()
+	}
+	if precision > 0 {
+		const zeros = "0000000000"
+		if dot := strings.IndexByte(display, '.'); dot < 0 {
+			display += "." + zeros[:precision]
+		} else if pad := precision - (len(display) - dot - 1); pad > 0 {
+			display += zeros[:pad]
+		}
+	}
+	return Cell{Display: display, Exact: exact, Count: count}
+}
+
 func decimalDisplay(v *big.Rat, precision int) string {
 	if v == nil {
 		return ""
 	}
-	if precision < 0 || precision > 10 {
-		precision = 2
-	}
-	out := v.FloatString(precision)
+	out := v.FloatString(displayPrecision(precision))
 	// Normalize the visual -0 after display rounding, never the underlying value.
 	if strings.HasPrefix(out, "-") && strings.Trim(out[1:], "0.") == "" {
 		out = out[1:]

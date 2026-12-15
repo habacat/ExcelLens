@@ -7,6 +7,20 @@ import (
 	"excellens/internal/formats"
 )
 
+// A single source row may contribute many preview cells or search hits.
+// Format its digits once and only allocate the final A1 addresses.
+type rowAddresses struct {
+	digits [20]byte
+	n      int
+}
+
+func (r *rowAddresses) address(col, row int) string {
+	if r.n == 0 {
+		r.n = len(strconv.AppendInt(r.digits[:0], int64(row), 10))
+	}
+	return nativeColumnNames[col] + string(r.digits[:r.n])
+}
+
 func ParseCellRef(ref string) (col, row int, err error) {
 	_, row, col, err = parseCellRef(ref)
 	return

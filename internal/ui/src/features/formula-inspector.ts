@@ -350,38 +350,43 @@ export class FormulaInspector {
     this.clear();
   }
 
-  clear(): void {
+  // Avoid layout-dependent scroll writes while resetting an empty bar. When
+  // the user did scroll it, restore the origin before replacing the content.
+  private scrolled = false;
+
+  private resetInteraction(): void {
     this.generation++;
     this.previewID++;
     if (this.pendingTimer !== undefined) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = undefined;
     }
+    const decorated = this.active;
     this.active = false;
+    this.hoverIndex = -1;
+    this.pinIndex = -1;
+    this.pop.hidden = true;
+    if (this.scrolled) {
+      this.el.scrollLeft = 0;
+      this.el.scrollTop = 0;
+      this.scrolled = false;
+    }
+    this.el.classList.remove('formula-focused');
+    if (decorated) this.decorateAll();
+  }
+
+  clear(): void {
+    this.resetInteraction();
     this.tokens = [];
     this.tokensBySheet.clear();
     this.sheet = '';
-    this.hoverIndex = -1;
-    this.pinIndex = -1;
     this.el.textContent = '';
-    this.el.scrollLeft = 0;
-    this.el.scrollTop = 0;
-    this.el.classList.remove('formula-focused', 'is-null-value');
-    this.pop.hidden = true;
-    this.decorateAll();
+    this.el.title = '';
+    this.el.classList.remove('is-null-value');
   }
 
   show(cell: CellData | null | undefined, sheet: string | null | undefined): void {
-    this.generation++;
-    this.previewID++;
-    if (this.pendingTimer !== undefined) {
-      clearTimeout(this.pendingTimer);
-      this.pendingTimer = undefined;
-    }
-    this.active = false;
-    this.hoverIndex = -1;
-    this.pinIndex = -1;
-    this.pop.hidden = true;
+    this.resetInteraction();
     this.sheet = sheet ?? '';
     const isNull = !cell?.hasFormula && isNullSourceCell(cell);
     const text = cell?.hasFormula ? (cell.formula ?? '') : (isNull ? 'NULL' : (cell?.raw ?? ''));
@@ -410,8 +415,6 @@ export class FormulaInspector {
       this.tokens.length >= 256 ? localize('ui.formulaInspector.frequentlyReferencedCurrentlyOnlyFirst') : '';
     if (!this.tokens.length) {
       this.el.textContent = text;
-      this.el.classList.remove('formula-focused');
-      this.decorateAll();
       return;
     }
     const f = document.createDocumentFragment();
@@ -435,10 +438,6 @@ export class FormulaInspector {
     }
     if (pos < text.length) f.appendChild(document.createTextNode(text.slice(pos)));
     this.el.replaceChildren(f);
-    this.el.scrollLeft = 0;
-    this.el.scrollTop = 0;
-    this.el.classList.remove('formula-focused');
-    this.decorateAll();
   }
 
   setExpanded(expanded: boolean): void {
@@ -459,6 +458,9 @@ export class FormulaInspector {
   }
 
   private bind(): void {
+    this.el.addEventListener('scroll', () => {
+      this.scrolled = this.el.scrollLeft !== 0 || this.el.scrollTop !== 0;
+    }, { passive: true });
     this.expandButton?.addEventListener('click', () => this.setExpanded(!this.expanded));
     // A normal mouse wheel can be used with Shift to reveal text beyond the
     // end of the one-line bar. No visible or overlapping scrollbar is needed.
@@ -469,6 +471,7 @@ export class FormulaInspector {
         if (event.deltaY) {
           event.preventDefault();
           this.el.scrollLeft += event.deltaY;
+          this.scrolled = true;
         }
       },
       { passive: false },

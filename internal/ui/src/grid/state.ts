@@ -16,7 +16,6 @@ import type {
   IndexStartResponse,
   IndexStatusResponse,
   PreviewResponse,
-  RowData,
   RowViewState,
   SearchHit,
   SearchHistoryItem,
@@ -182,8 +181,6 @@ export interface ViewportEntry {
   readonly data: SheetViewportResponse;
   readonly request: ViewportRequest;
   readonly bounds: ViewportBounds;
-  readonly bytes: number;
-  rowMap?: Map<number, RowData>;
 }
 
 export interface HistoryEntry {

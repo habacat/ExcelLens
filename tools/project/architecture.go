@@ -43,7 +43,7 @@ var allowedInternalImports = map[string][]string{
 	"reconcile":     {"analysis", "workbook", "formats"},
 	"recovery":      {},
 	"rowindex":      {"formats", "sourceview", "excelformula"},
-	"searchdsl":     {"searchtext"},
+	"searchdsl":     {"searchtext", "excelformula"},
 	"separated":     {},
 	"searchresults": {"formats", "separated", "searchtext"},
 	"searchtext":    {},

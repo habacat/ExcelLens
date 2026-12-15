@@ -22,6 +22,11 @@ import (
 )
 
 var (
+	previewReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, 32<<10)
+		},
+	}
 	bufioReader1MPool = sync.Pool{
 		New: func() any {
 			return bufio.NewReaderSize(nil, 1<<20)
@@ -308,12 +313,10 @@ func (w *Workbook) streamTextRowsToWriter(writer *externalRowWriter, cancel <-ch
 	return w.streamTextRowsCore(emitStrings, emitBytes, writer, cancel, progress)
 }
 
-func isParallelCSVDelimiter(format string, delim rune) bool {
+func isParallelCSVDelimiter(delim rune) bool {
 	switch delim {
-	case ',', '\t', ';':
+	case ',', '\t', ';', '|':
 		return true
-	case '|':
-		return format != "txt"
 	default:
 		return false
 	}
@@ -341,7 +344,7 @@ func (w *Workbook) streamTextRowsCore(emitStrings func([]string) error, emitByte
 	if writer != nil && !disableParallelCSVIndex &&
 		w.source.fixed == nil && w.source.oracle == nil &&
 		w.source.textReadLimit == 0 && directUTF8 &&
-		isParallelCSVDelimiter(w.Format, w.source.delimiter) &&
+		isParallelCSVDelimiter(w.source.delimiter) &&
 		totalSize >= parallelCSVMinBytes && runtime.GOMAXPROCS(0) > 1 {
 		return w.streamDelimitedParallelToWriter(f, totalSize, writer, emitStrings, emitBytes, cancel, progress)
 	}
@@ -443,7 +446,7 @@ func putCSVChunkBuf(target int, bp *[]byte) {
 	}
 }
 
-func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
+func encodeCSVChunk(job csvChunkJob, delim byte, trimPipe bool) csvChunkResult {
 	defer putCSVChunkBuf(job.chunkTarget, job.pooled)
 	if job.readErr != nil {
 		return csvChunkResult{id: job.id, startOff: job.startOff, readErr: job.readErr}
@@ -562,6 +565,9 @@ func encodeCSVChunk(job csvChunkJob, delim byte) csvChunkResult {
 			releaseEnc()
 			return csvChunkResult{id: job.id, startOff: job.startOff, failed: true}
 		}
+		if trimPipe {
+			trimReportFields(fieldBytes)
+		}
 		if len(fieldBytes) > maxCols {
 			maxCols = len(fieldBytes)
 		}
@@ -648,6 +654,7 @@ func (w *Workbook) streamDelimitedParallelToWriter(
 	}
 	maxInFlight := workers * 2
 	delim := byte(w.source.delimiter)
+	trimPipe := w.Format == "txt" && delim == '|'
 
 	stop := make(chan struct{})
 	var stopOnce sync.Once
@@ -752,7 +759,7 @@ func (w *Workbook) streamDelimitedParallelToWriter(
 					if !ok {
 						return
 					}
-					res := encodeCSVChunk(job, delim)
+					res := encodeCSVChunk(job, delim, trimPipe)
 					select {
 					case results <- res:
 					case <-stop:
@@ -937,20 +944,27 @@ func (w *Workbook) streamDelimitedRecordsCore(source io.Reader, limit int, valid
 
 func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, validateUTF8 bool, startRecord, skippedLines int, trackStrings func([]string) error, trackBytes func([][]byte) error, onProgress func()) error {
 	bufSize := 1 << 20
+	pool := &bufioReader1MPool
+	if trackBytes == nil {
+		// Preview and header detection stop after a short prefix. Avoid
+		// reading and UTF-8 validating a full indexer's buffer up front.
+		bufSize, pool = 32<<10, &previewReaderPool
+	}
 	if limit < bufSize {
 		bufSize = max(4096, limit)
+		pool = nil
 	}
 	// encoding/csv reuses this bufio.Reader directly (since bufSize >= 4096).
 	// Account for one buffer of read-ahead while parsing, then enforce the exact
 	// logical record length.
 	recordGuard := &boundedRecordReader{r: source, limit: limit + bufSize}
 	var buffer *bufio.Reader
-	if bufSize == 1<<20 {
-		buffer = bufioReader1MPool.Get().(*bufio.Reader)
+	if pool != nil {
+		buffer = pool.Get().(*bufio.Reader)
 		buffer.Reset(recordGuard)
 		defer func() {
 			buffer.Reset(nil)
-			bufioReader1MPool.Put(buffer)
+			pool.Put(buffer)
 		}()
 	} else {
 		buffer = bufio.NewReaderSize(recordGuard, bufSize)
@@ -961,9 +975,9 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 	reader.LazyQuotes = w.Format == "txt"
 	reader.ReuseRecord = true
 
-	canFastUnquoted := w.source.delimiter > 0 && w.source.delimiter < 0x80 &&
-		w.source.delimiter != '"' && w.source.delimiter != '\r' && w.source.delimiter != '\n' &&
-		(w.Format != "txt" || w.source.delimiter != '|')
+	trimPipe := w.Format == "txt" && w.source.delimiter == '|'
+	canFastLine := (!trimPipe || trackBytes != nil) && w.source.delimiter > 0 && w.source.delimiter < 0x80 &&
+		w.source.delimiter != '"' && w.source.delimiter != '\r' && w.source.delimiter != '\n'
 	fastDelim := byte(w.source.delimiter)
 	var quotedScratch []byte
 	var fieldBytes [][]byte
@@ -974,7 +988,7 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 	skipFastProbe := 0
 
 	for record := startRecord; ; {
-		if canFastUnquoted && skipFastProbe == 0 {
+		if canFastLine && skipFastProbe == 0 {
 			avail := buffer.Buffered()
 			if avail == 0 {
 				recordGuard.used = 0
@@ -1080,6 +1094,11 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 						}
 					}
 				}
+				// Pipe-delimited reports trim each decoded field, including quoted
+				// fields. The slow reader below owns ambiguous and multiline input.
+				if trimPipe {
+					trimReportFields(fieldBytes)
+				}
 				if trackBytes != nil {
 					if err := trackBytes(fieldBytes); err != nil {
 						return err
@@ -1090,8 +1109,27 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 					} else {
 						fieldStrings = fieldStrings[:len(fieldBytes)]
 					}
-					for i, fb := range fieldBytes {
-						fieldStrings[i] = string(fb)
+					// Preview keeps strings after the input buffer is reused. Copy
+					// one logical record, as encoding/csv does, without retaining
+					// trimmed padding or the full read-ahead block.
+					var recordText strings.Builder
+					size := 0
+					for _, field := range fieldBytes {
+						size += len(field)
+					}
+					if size > 32<<10 {
+						// A preview can keep just the first few columns. Do not pin a
+						// large off-screen field through a tiny visible substring.
+						for i, field := range fieldBytes {
+							fieldStrings[i] = string(field)
+						}
+					} else {
+						recordText.Grow(size)
+						for i, field := range fieldBytes {
+							start := recordText.Len()
+							recordText.Write(field)
+							fieldStrings[i] = recordText.String()[start:]
+						}
 					}
 					if err := trackStrings(fieldStrings); err != nil {
 						return err
@@ -1187,7 +1225,7 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 		} else {
 			validatedBytes = 0
 		}
-		if w.Format == "txt" && w.source.delimiter == '|' {
+		if trimPipe {
 			for i, v := range fields {
 				fields[i] = strings.TrimSpace(v)
 			}
@@ -1211,6 +1249,12 @@ func (w *Workbook) streamDelimitedRecordsCoreFrom(source io.Reader, limit int, v
 			skipFastProbe = 256
 			consecutiveSlow = 0
 		}
+	}
+}
+
+func trimReportFields(fields [][]byte) {
+	for i, field := range fields {
+		fields[i] = bytes.TrimSpace(field)
 	}
 }
 

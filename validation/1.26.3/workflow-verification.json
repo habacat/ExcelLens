@@ -1,0 +1,421 @@
+{
+  "version": "1.26.3",
+  "result": "PASS",
+  "host": "Windows amd64, Intel Core i7-9750H, Go 1.27.4, Node 26.13.1, Chrome 158",
+  "scope": "Synthetic fixtures. Diagnostics compare successive implementation stages on the same machine, alternating old and new. No Office or WPS desktop acceptance. Tagged build measurements are delivered separately in Performance.json.",
+  "units": [
+    "median ns/op",
+    "median allocated bytes/op",
+    "median allocations/op"
+  ],
+  "stages": {
+    "reading": {
+      "BenchmarkInlinePresentationViewport/four_runs/styled_true": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          21894358,
+          5996075,
+          171013
+        ],
+        "after": [
+          4739893,
+          423879,
+          4630
+        ]
+      },
+      "BenchmarkVariedRichViewport": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          8375563,
+          2598412,
+          55787
+        ],
+        "after": [
+          2174319,
+          507637,
+          5270
+        ]
+      },
+      "BenchmarkOrderedViewport/step_-1": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          568553,
+          47700,
+          404
+        ],
+        "after": [
+          177500,
+          50621,
+          86
+        ]
+      },
+      "BenchmarkViewportRead": {
+        "pairs": 5,
+        "fasterPairs": 2,
+        "before": [
+          627261,
+          539593,
+          4245
+        ],
+        "after": [
+          645655,
+          533479,
+          93
+        ]
+      }
+    },
+    "openAndIndexPipeTXT": {
+      "BenchmarkOpenPipeReport": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          97979825,
+          23091082,
+          200317
+        ],
+        "after": [
+          34141711,
+          21206147,
+          402
+        ]
+      }
+    },
+    "indexedSearchWithCallbacks": {
+      "BenchmarkSearchLedgerQueries/advanced-columns": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          143079825,
+          7432136,
+          936097
+        ],
+        "after": [
+          37021369,
+          1222830,
+          6868
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/advanced-membership": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          658457900,
+          10901640,
+          1266693
+        ],
+        "after": [
+          38114060,
+          1304822,
+          7558
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/advanced-tail": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          171153667,
+          21889752,
+          600095
+        ],
+        "after": [
+          33089531,
+          631513,
+          398
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/value-tail": {
+        "pairs": 5,
+        "fasterPairs": 4,
+        "before": [
+          8864636,
+          155503,
+          152
+        ],
+        "after": [
+          8934350,
+          124856,
+          153
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/value-sparse": {
+        "pairs": 5,
+        "fasterPairs": 2,
+        "before": [
+          18206194,
+          9716663,
+          30443
+        ],
+        "after": [
+          18522885,
+          5168910,
+          30320
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/value-dense": {
+        "pairs": 5,
+        "fasterPairs": 3,
+        "before": [
+          105316620,
+          103347229,
+          303078
+        ],
+        "after": [
+          105793720,
+          9348384,
+          300361
+        ]
+      }
+    },
+    "indexedSelections": {
+      "BenchmarkLedgerSixMetrics": {
+        "pairs": 5,
+        "fasterPairs": 2,
+        "before": [
+          6510191,
+          301709,
+          2611
+        ],
+        "after": [
+          6811919,
+          292152,
+          2611
+        ]
+      },
+      "BenchmarkSelectionLedger/status": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          154265150,
+          101242152,
+          2098429
+        ],
+        "after": [
+          25265854,
+          1141744,
+          50194
+        ]
+      },
+      "BenchmarkSelectionLedger/quick-paired": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          341105000,
+          235832240,
+          5688631
+        ],
+        "after": [
+          40546900,
+          1160839,
+          50831
+        ]
+      },
+      "BenchmarkSelectionLedger/profile": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          145769700,
+          95015157,
+          2108139
+        ],
+        "after": [
+          41024362,
+          3860016,
+          260191
+        ]
+      }
+    },
+    "pivot": {
+      "BenchmarkAnalysisPreparedMetrics/single-sum": {
+        "pairs": 5,
+        "fasterPairs": 3,
+        "before": [
+          3533480,
+          3846236,
+          11750
+        ],
+        "after": [
+          3469490,
+          3826526,
+          10897
+        ]
+      },
+      "BenchmarkAnalysisPreparedMetrics/six-metrics-one-field": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          4865589,
+          3969980,
+          14920
+        ],
+        "after": [
+          4435029,
+          3880762,
+          11128
+        ]
+      },
+      "BenchmarkAnalysisUniqueGroups": {
+        "pairs": 5,
+        "fasterPairs": 2,
+        "before": [
+          4677415,
+          2927914,
+          63119
+        ],
+        "after": [
+          4971403,
+          2927920,
+          63119
+        ]
+      },
+      "BenchmarkAnalysisAccountGroups": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          25499053,
+          13242167,
+          441464
+        ],
+        "after": [
+          7195720,
+          5266409,
+          46116
+        ]
+      }
+    }
+  },
+  "followUpGOMAXPROCS4": {
+    "initialPreview80Rows": {
+      "BenchmarkLedgerPreview/csv": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          1048886,
+          156063,
+          997
+        ],
+        "after": [
+          352483,
+          121603,
+          597
+        ]
+      },
+      "BenchmarkLedgerPreview/txt": {
+        "pairs": 5,
+        "fasterPairs": 5,
+        "before": [
+          972115,
+          153511,
+          1006
+        ],
+        "after": [
+          371023,
+          121872,
+          606
+        ]
+      }
+    },
+    "indexedSearchWithCallbacks": {
+      "BenchmarkSearchLedgerQueries/value-tail": {
+        "pairs": 5,
+        "fasterPairs": 2,
+        "before": [
+          10991430,
+          95962,
+          140
+        ],
+        "after": [
+          14873710,
+          144109,
+          140
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/value-sparse": {
+        "pairs": 5,
+        "fasterPairs": 4,
+        "before": [
+          26785540,
+          4200218,
+          30285
+        ],
+        "after": [
+          25011016,
+          4249402,
+          30285
+        ]
+      },
+      "BenchmarkSearchLedgerQueries/value-dense": {
+        "pairs": 5,
+        "fasterPairs": 4,
+        "before": [
+          119783425,
+          6278804,
+          300286
+        ],
+        "after": [
+          72095929,
+          6319457,
+          300284
+        ]
+      }
+    },
+    "fractionPivot": {
+      "BenchmarkAnalysisUniqueGroups": {
+        "pairs": 7,
+        "fasterPairs": 4,
+        "before": [
+          8310603,
+          2928067,
+          63119
+        ],
+        "after": [
+          7708672,
+          2807788,
+          56105
+        ]
+      }
+    }
+  },
+  "browserDiagnosticsBeforeVersionChange": {
+    "appJS": "b1e424d5ec5c37273054322ca5cc2b6ea5f06343e3c2fcc06283201ebb33e4ab",
+    "independentTabs": true,
+    "longTextRows": 2907951,
+    "scrollChecks": 24,
+    "openingMedianMs": {
+      "before": 979.2000000029802,
+      "after": 942,
+      "pairs": 5,
+      "fasterPairs": 3
+    },
+    "cachedProjectionMicroseconds": {
+      "dense": {
+        "pairs": 7,
+        "before": 108.419,
+        "after": 19.598
+      },
+      "split": {
+        "pairs": 7,
+        "before": 138.338,
+        "after": 47.233
+      },
+      "sparse": {
+        "pairs": 7,
+        "before": 125.014,
+        "after": 18.298
+      },
+      "partial": {
+        "pairs": 7,
+        "before": 95.185,
+        "after": 46.939
+      },
+      "hidden": {
+        "pairs": 7,
+        "before": 75.352,
+        "after": 38.753
+      }
+    }
+  },
+  "limitations": "Search timings exclude persistence and painting. Selection status includes HTTP handler encoding. Preview excludes upload and browser layout. Single keyword and fraction timings fluctuated under load. Allocation bytes are cumulative, not peak memory."
+}

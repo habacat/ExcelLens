@@ -2,6 +2,8 @@ package workbook
 
 import (
 	"encoding/xml"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -50,4 +52,41 @@ func FuzzFlatRichValueAgreesWithXML(f *testing.F) {
 			t.Fatalf("accepted fast value differs from XML: %q / %q (%v), input %s", got, item.Text, err, strings.TrimSpace(input))
 		}
 	})
+}
+
+func TestStyledFlatRunsShareFontsWithoutSharingCellState(t *testing.T) {
+	w := &Workbook{ThemeColors: []string{"#112233"}}
+	b := &richReadBudget{remaining: 1 << 20}
+	const body = `<is><r><rPr><b/><color theme="0"/></rPr><t>中😀</t></r><r><rPr><b val="0"/></rPr><t xml:space="preserve"> 001 </t></r></is>`
+	compare := func(input string) *RichText {
+		t.Helper()
+		want, ref, err := styledText(t, w, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, rich, err := w.inlineStringStyled([]byte(input), b)
+		if err != nil || want != got || !reflect.DeepEqual(rich, ref) {
+			t.Fatalf("%s: %q %+v != %q %+v (%v)", input, got, rich, want, ref, err)
+		}
+		return rich
+	}
+	first := compare(body)
+	second := compare(strings.Replace(body, "中😀", "不同", 1))
+	if len(b.fonts) != 2 {
+		t.Fatal("fonts were not shared", len(b.fonts))
+	}
+	*first.Runs[0].Font.Bold = false
+	if !*second.Runs[0].Font.Bold {
+		t.Fatal("cell font aliases another cell")
+	}
+	compare(body)
+	for _, v := range []string{`<r><rPr><i/><i val="0"/></rPr><t>重复</t></r>`, `<r><t>无</t></r><r><rPr><u/></rPr><t>样式</t></r>`, `<r><rPr><b/></rPr><t>头</t></r><rPh><t>注音</t></rPh>`, `<r><rPr><i/></rPr><t> &amp; </t></r>`, `<r><rPr><shadow/></rPr><t></t></r><r><t>尾</t></r>`, `<r><rPr><color rgb="FF124466"/></rPr><t>甲</t></r><r><t><![CDATA[<乙>]]></t></r>`} {
+		compare("<is>" + v + "</is>")
+	}
+	for i := range 70 {
+		compare(fmt.Sprintf(`<is><r><rPr><rFont val="Font%d"/></rPr><t>%d</t></r></is>`, i, i))
+	}
+	if len(b.fonts) != 64 {
+		t.Fatal("font dictionary grew past its limit", len(b.fonts))
+	}
 }

@@ -139,3 +139,44 @@ func TestSearchDSLContainsFoldUnicode(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundQueryUsesItsOwnSheetAndPreservesComparisonKinds(t *testing.T) {
+	first := NewSchema(map[int]string{1: "单位", 2: "编号"}, 2)
+	second := NewSchema(map[int]string{2: "单位", 1: "编号"}, 2)
+	q, err := Parse(`[单位] IN ("K","σ","ſ","ABC","",01,1.2,9007199254740993) AND NOT [编号] IS EMPTY`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := q.Bind(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := q.Bind(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Bind(NewSchema(nil, 2)); err == nil {
+		t.Fatal("missing header accepted")
+	}
+	for _, v := range []struct {
+		cell  Cell
+		match bool
+	}{
+		{Cell{Display: "K", Raw: "K"}, true}, {Cell{Display: "ς", Raw: "ς"}, true}, {Cell{Display: "S", Raw: "S"}, true},
+		{Cell{Display: "different", Raw: "aBc"}, true}, {Cell{}, true}, {Cell{Display: "1", Raw: "1"}, false},
+		{Cell{Numeric: true, Display: "1", Raw: "1"}, true}, {Cell{Numeric: true, Display: "1", Raw: "9007199254740992"}, false},
+		{Cell{Numeric: true, Display: "1", Raw: "9007199254740993.0"}, true},
+	} {
+		row := Row{Cells: map[int]Cell{1: v.cell, 2: {Display: "ZZ", Raw: "ZZ"}}}
+		if a(row) != v.match || b(row) || q.Matches(row, first) != v.match {
+			t.Fatalf("wrong comparison %+v", v)
+		}
+	}
+	dateQuery, err := Parse(`A IN (a,b,c,d,e,f,g,2024-09-01)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dateQuery.Matches(Row{Cells: map[int]Cell{1: {Display: " 2024-09-01 ", Raw: "45536"}}}, first) {
+		t.Fatal("date comparison was treated as label equality")
+	}
+}

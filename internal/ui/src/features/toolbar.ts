@@ -413,6 +413,9 @@ export class AdaptiveToolbar {
   }
 
   fit(): void {
+    // The home screen hides the entire toolbar. The body observer schedules
+    // a fresh fit when the workspace becomes visible.
+    if (document.body.classList.contains('home-view')) return;
     if (!this.ribbon) {
       if (!this.classic.clientWidth) return;
       const children = [...this.classic.children].filter(

@@ -535,7 +535,6 @@ test('ViewportPipeline releases inactive caches, overlay background, and full we
           endCol: 4,
           columns: null,
         },
-        bytes: 1024,
       },
       frozen: new Map(),
       selected: null,

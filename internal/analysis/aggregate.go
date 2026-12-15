@@ -714,12 +714,40 @@ func (a *accumulator) result(ctx context.Context, agg string, precision int) (Ce
 		value := strconv.FormatInt(n, 10)
 		return Cell{Display: value, Exact: value, Count: a.count}, nil
 	}
-	if agg == "sum" {
-		s := a.sumRat()
-		if s == nil {
+	if !a.isRatMode() {
+		count := a.numericCount
+		switch agg {
+		case "sum":
+			return fixedCell(ExactNumFromFixed(a.sumLo, a.sumHi, a.sumScale), count, precision), nil
+		case "average":
+			if count > 0 && a.flags&accFlagHasFixedSum != 0 {
+				sum := ExactNumFromFixed(a.sumLo, a.sumHi, a.sumScale)
+				if avg, ok := exactAverageFixed128(sum, uint64(count)); ok {
+					return fixedCell(avg, count, precision), nil
+				}
+			}
+		case "min":
+			if a.flags&accFlagHasFixedMin != 0 {
+				return fixedCell(ExactNumFromFixed(a.minLo, a.minHi, a.minScale), count, precision), nil
+			}
+		case "max":
+			if a.flags&accFlagHasFixedMax != 0 {
+				return fixedCell(ExactNumFromFixed(a.maxLo, a.maxHi, a.maxScale), count, precision), nil
+			}
+		}
+	}
+	// Formatting only reads the accumulator. Keep the owned copies returned
+	// by exactRat for calculations that modify their operands, such as mean.
+	switch agg {
+	case "sum":
+		if a.sum == nil {
 			return rationalCell(new(big.Rat), a.numericCount, precision)
 		}
-		return rationalCell(s, a.numericCount, precision)
+		return rationalCell(a.sum, a.numericCount, precision)
+	case "min":
+		return rationalCell(a.min, a.numericCount, precision)
+	case "max":
+		return rationalCell(a.max, a.numericCount, precision)
 	}
 	v, count, err := a.exactRat(ctx, agg)
 	if err != nil {

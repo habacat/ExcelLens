@@ -56,13 +56,16 @@ func (budget *searchHitBudget) add(hit SearchResult) error {
 
 // In streaming mode the callback owns each hit before the scanner advances.
 type searchStream struct {
-	hit func(SearchResult) error
-	row func(int, bool) error
+	hit             func(SearchResult) error
+	row             func(int, bool) error
+	checkpointsOnly bool
+	rowHasHit       bool
 }
 
 func (b *searchHitBudget) collect(out *[]SearchResult, h SearchResult) error {
 	b.hits++
 	if b.stream != nil {
+		b.stream.rowHasHit = true
 		return b.stream.hit(h)
 	}
 	if err := b.add(h); err != nil {
@@ -75,8 +78,27 @@ func (w *Workbook) StreamSearch(ctx context.Context, idx *SheetIndex, sheet, que
 	if hit == nil || row == nil {
 		return errors.New("搜索缺少结果接收器")
 	}
-	_, err := w.scanSearch(ctx, idx, sheet, query, mode, 500, SearchCheckpoint{Next: start}, nil, progress, &searchStream{hit, row})
+	_, err := w.scanSearch(ctx, idx, sheet, query, mode, 500, SearchCheckpoint{Next: start}, nil, progress, &searchStream{hit: hit, row: row})
 	return err
+}
+
+// StreamSearchCheckpoints reports complete hit rows, recovery boundaries and
+// the final row. No output bytes can accrue in a skipped gap. StreamSearch
+// retains the one-callback-per-row contract for other consumers.
+func (w *Workbook) StreamSearchCheckpoints(ctx context.Context, idx *SheetIndex, sheet, query, mode string, start int, hit func(SearchResult) error, row func(int, bool) error, progress func(int, int, []SearchResult)) error {
+	if hit == nil || row == nil {
+		return errors.New("搜索缺少结果接收器")
+	}
+	_, err := w.scanSearch(ctx, idx, sheet, query, mode, 500, SearchCheckpoint{Next: start}, nil, progress, &searchStream{hit: hit, row: row, checkpointsOnly: true})
+	return err
+}
+
+func (s *searchStream) advance(next int, complete bool) error {
+	if s.checkpointsOnly && !s.rowHasHit && !complete && next%formats.CheckpointSearchRows != 0 {
+		return nil
+	}
+	s.rowHasHit = false
+	return s.row(next, complete)
 }
 
 func cloneSearchCheckpoint(state SearchCheckpoint) SearchCheckpoint {
@@ -109,7 +131,7 @@ func prepareSearchCheckpoint(idx *SheetIndex, sheet, mode string, limit int, sta
 
 func saveSearchCheckpoint(state SearchCheckpoint, save SearchCheckpointSave, force bool, stream *searchStream) error {
 	if stream != nil {
-		return stream.row(state.Next, state.Complete)
+		return stream.advance(state.Next, state.Complete)
 	}
 	if save != nil && (force || state.Next%formats.CheckpointSearchRows == 0) {
 		return save(cloneSearchCheckpoint(state))

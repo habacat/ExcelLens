@@ -59,6 +59,7 @@ func TestSelectionStatsExactDisjointAndOverlapping(t *testing.T) {
 		cells, nonempty, numbers int64
 		sum, avg                 string
 	}{
+		{"reversed-with-absent-rows", `{"sheet":"First","ranges":[{"start":"B1000","end":"A3"}]}`, 1996, 3, 3, "-0.2", "-0.066666666666667 ≈"},
 		{"disjoint", `{"sheet":"First","ranges":[{"start":"A1","end":"A1"},{"start":"B1","end":"B1"},{"start":"C2","end":"C2"}]}`, 3, 3, 3, "6.6", "2.2"},
 		{"overlap", `{"sheet":"First","ranges":[{"start":"A1","end":"B2"},{"start":"B2","end":"C3"}]}`, 7, 6, 5, "9007199254740999.7", "1801439850948199.94"},
 		{"scientific-precision", `{"sheet":"First","ranges":[{"start":"D1","end":"D1"},{"start":"A4","end":"B4"}]}`, 3, 3, 3, "0.00000000000001", "0.0000000000000033333333333333 ≈"},

@@ -259,6 +259,43 @@ test('queued old-generation work cannot start or strand a new job with the same 
   assert.deepEqual(Array.from(await next), ['fresh']);
 });
 
+test('a jump preempts enough obsolete and predicted reads without displacing a promoted tile', async () => {
+  const pending = new Map<string, { signal: AbortSignal; done: (value: string) => void }>();
+  const scheduler = new ViewportScheduler<SchedulerItem, string>((job, signal) =>
+    new Promise((done) => { pending.set(job.key, { signal, done }); }),
+  );
+  const items = (...keys: string[]): SchedulerItem[] => keys.map((key) => ({ key }));
+  await scheduler.plan([], items('promote', 'ahead'));
+  const old = scheduler.plan(items('old'), items('promote', 'ahead'));
+  await turn();
+  assert.equal(pending.size, 3);
+  const next = scheduler.plan(items('promote', 'new1', 'new2'), items('ahead'));
+  assert.equal(pending.get('old')?.signal.aborted, true);
+  assert.equal(pending.get('ahead')?.signal.aborted, true);
+  assert.equal(pending.get('promote')?.signal.aborted, false);
+  pending.get('old')?.done('late');
+  pending.get('ahead')?.done('late');
+  assert.deepEqual(await old, [undefined]);
+  await turn();
+  for (const key of ['promote', 'new1', 'new2']) pending.get(key)?.done(key);
+  assert.deepEqual(await next, ['promote', 'new1', 'new2']);
+  assert.equal(scheduler.stats.peak, 3);
+  scheduler.reset();
+});
+
+test('changing demand before dispatch skips the abandoned read', async () => {
+  const reads: string[] = [];
+  const scheduler = new ViewportScheduler<SchedulerItem, string>(async ({ key }) => {
+    reads.push(key);
+    return key;
+  }, 1);
+  const old = scheduler.plan([{ key: 'old' }], []);
+  const next = scheduler.plan([{ key: 'new' }], []);
+  assert.deepEqual(await old, [undefined]);
+  assert.deepEqual(await next, ['new']);
+  assert.deepEqual(reads, ['new']);
+});
+
 test('prediction uses logical scroll distance, reverses immediately and stays capped after slow reads', () => {
   const s = new VirtualScroll(1000);
   s.configure(100000, 100);
@@ -295,4 +332,26 @@ test('an offscreen merge uses bounded perimeter work regardless of anchor distan
   assert.equal(probes, 21);
   assert.ok(Array.isArray(edges));
   assert.equal(edges.length, 3);
+});
+
+test('projection skips hidden columns and keeps the last repeated coordinate without sharing mutable rows', () => {
+  const cache = new TileCache(100000);
+  const req = makeRequest({ displayEnd: 1, cols: 5 });
+  const cell = (col: number, raw = String(col)) => ({
+    col, ref: `R1C${col}`, raw, display: raw, formula: '', hasFormula: false, style: 0,
+  });
+  for (const values of [
+    [cell(1), cell(2), cell(3), cell(5)],
+    [cell(1), cell(3, 'old'), cell(5), cell(2), cell(3)],
+  ]) {
+    const data = makeResponse({ rows: [{ number: 1, cells: values }], colCount: 5 });
+    cache.store('all', data, req);
+    const all = cache.project(req, [1]);
+    assert.ok(all);
+    assert.deepEqual(all.data.rows[0]?.cells.map((c) => c.raw), ['1', '2', '3', '5']);
+    all.data.rows[0].cells.push(cell(4));
+    const hidden = cache.project({ ...req, selectedCols: [1, 3, 4, 5], cols: 4 }, [1]);
+    assert.deepEqual(hidden?.data.rows[0]?.cells.map((c) => c.raw), ['1', '3', '5']);
+    assert.equal(cache.reader(req)(1, 4)?.cell, undefined);
+  }
 });

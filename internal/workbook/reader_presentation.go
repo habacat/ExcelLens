@@ -1,11 +1,11 @@
 package workbook
 
-import (
-	"encoding/json"
-	"excellens/internal/formats"
-)
+import "excellens/internal/formats"
 
-type richReadBudget struct{ remaining int }
+type richReadBudget struct {
+	remaining int
+	fonts     map[string]inlineFont
+}
 
 func (b *richReadBudget) admit(bytes int) bool {
 	if bytes < 0 || bytes > b.remaining {
@@ -32,10 +32,7 @@ func (w *Workbook) resolveCellWithPresentation(source xmlCell, col int, anchors 
 	if source.Type == "inlineStr" {
 		cell.RichText = source.RichText
 		if cell.RichText != nil && options.richBudget != nil {
-			encoded, err := json.Marshal(cell.RichText)
-			if err != nil || !options.richBudget.admit(len(encoded)) {
-				cell.RichText = richReadLimitNotice()
-			}
+			cell.RichText = admitInlineRich(cell.RichText, options.richBudget)
 		}
 	}
 	if source.Type == "s" && w.richShared != nil {
