@@ -1,0 +1,2020 @@
+{
+  "schema": 2,
+  "profile": "release",
+  "version": "1.26.4",
+  "checkoutHead": "0ff094ca2a1a202ab09d2d528a4b7ad18aeecbec",
+  "modifiedBuildInputs": false,
+  "started": "2026-12-15T12:54:05.768Z",
+  "host": {
+    "platform": "win32",
+    "os": "10.0.19045",
+    "cpu": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+    "logicalCPUs": 12,
+    "ramBytes": 68516704256,
+    "node": "v26.13.1",
+    "go": "go version go1.27.4 windows/amd64",
+    "browser": "Chrome/158.0.8127.109"
+  },
+  "samples": [
+    {
+      "name": "csv-1000000.csv",
+      "rows": 1000000,
+      "bytes": 33889637,
+      "sha256": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735"
+    },
+    {
+      "name": "csv-5000000.csv",
+      "rows": 5000000,
+      "bytes": 169448280,
+      "sha256": "f2e710b6af6f80d9f3448333c5f7075617e6cf4becab9578d75d94bd02c6598c"
+    },
+    {
+      "name": "csv-10000000.csv",
+      "rows": 10000000,
+      "bytes": 338896585,
+      "sha256": "a2eaee440518956af6f7630ff4e7352c9dfc292cc8695a2953a0d55e1ffbe335"
+    },
+    {
+      "name": "xlsx-100000.xlsx",
+      "rows": 100000,
+      "bytes": 1847499,
+      "sha256": "17cf16ea964db6a26e6b037a30060eabbc9669b54ed1b65d24d03099966aa2b3"
+    },
+    {
+      "name": "xlsx-500000.xlsx",
+      "rows": 500000,
+      "bytes": 9111803,
+      "sha256": "14620a0356ff47e3540bc735279ba0305f7719c892a5e09c5b7b71b1be32899c"
+    },
+    {
+      "name": "xlsx-1000000.xlsx",
+      "rows": 1000000,
+      "bytes": 18192593,
+      "sha256": "719dea4e03588ceee6634c4febbf7cfd22cd5e3c31c4364f4d4041d96d01b4ef"
+    },
+    {
+      "name": "csv-1000001.csv",
+      "rows": 1000001,
+      "bytes": 33889669,
+      "sha256": "8023679d08338f38a23fc4053360280ac7ea20773c836de321c94a149566c9d2"
+    },
+    {
+      "name": "csv-1000001-right.csv",
+      "rows": 1000001,
+      "bytes": 33889670,
+      "sha256": "84de01017f8469210ddbbc9eccf0c3e0008e46f4053606371cb30312d7b7e69b"
+    },
+    {
+      "name": "csv-501.csv",
+      "rows": 501,
+      "bytes": 16909,
+      "sha256": "4699181fb40162ae28505c6c4161e340fde8013313d3d68c20b7737682a5f978"
+    }
+  ],
+  "readings": [
+    {
+      "format": "csv",
+      "rows": 1000000,
+      "firstVisibleMs": 670.3999999910593,
+      "indexRequestToReadyMs": 342.70000000298023,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 670.3999999910593,
+      "peakServiceRSSBytes": 74211328,
+      "sampledPeakServiceRSSBytes": 74207232,
+      "initialServiceRSSBytes": 32710656
+    },
+    {
+      "format": "csv",
+      "rows": 5000000,
+      "firstVisibleMs": 1212.2000000029802,
+      "indexRequestToReadyMs": 272.59999999403954,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 1212.2000000029802,
+      "peakServiceRSSBytes": 93544448,
+      "sampledPeakServiceRSSBytes": 93540352,
+      "initialServiceRSSBytes": 33001472
+    },
+    {
+      "format": "csv",
+      "rows": 10000000,
+      "firstVisibleMs": 2665.8999999910593,
+      "indexRequestToReadyMs": 793.7000000029802,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 3149.8999999910593,
+      "peakServiceRSSBytes": 97427456,
+      "sampledPeakServiceRSSBytes": 96808960,
+      "initialServiceRSSBytes": 34168832
+    },
+    {
+      "format": "xlsx",
+      "rows": 100000,
+      "firstVisibleMs": 1280.1000000089407,
+      "indexRequestToReadyMs": 332.09999999403954,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 1280.1000000089407,
+      "peakServiceRSSBytes": 44183552,
+      "sampledPeakServiceRSSBytes": 44179456,
+      "initialServiceRSSBytes": 32866304
+    },
+    {
+      "format": "xlsx",
+      "rows": 500000,
+      "firstVisibleMs": 915.9000000059605,
+      "indexRequestToReadyMs": 412.90000000596046,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 915.9000000059605,
+      "peakServiceRSSBytes": 46387200,
+      "sampledPeakServiceRSSBytes": 46383104,
+      "initialServiceRSSBytes": 32731136
+    },
+    {
+      "format": "xlsx",
+      "rows": 1000000,
+      "firstVisibleMs": 1199.2000000029802,
+      "indexRequestToReadyMs": 1045.5,
+      "indexReadyResponse": "status",
+      "visibleCoverageMs": 1386.5,
+      "peakServiceRSSBytes": 45506560,
+      "sampledPeakServiceRSSBytes": 45502464,
+      "initialServiceRSSBytes": 31969280
+    }
+  ],
+  "cleanup": [
+    {
+      "scenario": "csv-1000000",
+      "code": "EPERM"
+    },
+    {
+      "scenario": "lifecycle",
+      "code": "EPERM"
+    }
+  ],
+  "result": "PASS",
+  "productionSHA256": "b787c8265987570b472afcc7bf9fd34d88f51121e8c62dd2d376dcf532d89569",
+  "suiteSHA256": "28e439a5427d47ffe90e711b1e8b085a367a497bd2bf20e65618616abdf4c665",
+  "scroll": {
+    "durationMs": 60015.59999999702,
+    "logicalVelocityPxPerSec": 900,
+    "virtualScrollScale": 1.6667394044661008,
+    "frames": 3586,
+    "fps": 59.75113137251278,
+    "p95FrameMs": 16.900000000001455,
+    "noCoverageFrames": 1,
+    "emptyFrames": 0
+  },
+  "fullSearch": {
+    "rows": 5000000,
+    "hits": 50000,
+    "searchMs": 140.28,
+    "csvStreamAndVerifyMs": 61.38,
+    "everyCoordinateVerified": true
+  },
+  "reconcile": {
+    "rowsPerLedger": 1000000,
+    "elapsedMs": 8618.74,
+    "peakServiceRSSBytes": 119287808,
+    "peakAdditionalDataBytes": 96000480,
+    "counts": {
+      "withinTolerance": 0,
+      "equal": 999999,
+      "different": 1,
+      "leftOnly": 0,
+      "rightOnly": 0,
+      "duplicate": 0,
+      "review": 0,
+      "invalidKeys": 0,
+      "leftRecords": 1000000,
+      "rightRecords": 1000000
+    }
+  },
+  "tabs": [
+    {
+      "pages": 10,
+      "perWorkbookRows": 501,
+      "browser": {
+        "reportedProcesses": 19,
+        "sampledProcesses": 19,
+        "sumWorkingSetBytes": 1715576832,
+        "sumHandles": 7350
+      },
+      "requests": 30,
+      "p95StatusMs": 29.1,
+      "serviceRSSBytes": 44642304,
+      "serviceHandles": 198,
+      "initialRSSBytes": 34762752,
+      "peakRSSBytes": 44642304
+    },
+    {
+      "pages": 30,
+      "perWorkbookRows": 501,
+      "browser": {
+        "reportedProcesses": 36,
+        "sampledProcesses": 36,
+        "sumWorkingSetBytes": 4033855488,
+        "sumHandles": 14380
+      },
+      "requests": 90,
+      "p95StatusMs": 86.52,
+      "serviceRSSBytes": 54206464,
+      "serviceHandles": 206,
+      "initialRSSBytes": 44642304,
+      "peakRSSBytes": 54206464
+    },
+    {
+      "pages": 64,
+      "perWorkbookRows": 501,
+      "browser": {
+        "reportedProcesses": 70,
+        "sampledProcesses": 70,
+        "sumWorkingSetBytes": 8134242304,
+        "sumHandles": 28041
+      },
+      "requests": 192,
+      "p95StatusMs": 159.15,
+      "serviceRSSBytes": 65064960,
+      "serviceHandles": 206,
+      "initialRSSBytes": 54206464,
+      "peakRSSBytes": 65064960
+    }
+  ],
+  "lifecycle": {
+    "rounds": 100,
+    "method": "close actual tab then release detached session through the task center",
+    "baseline": {
+      "rssBytes": 32980992,
+      "processPeakRSSBytes": 32985088,
+      "handles": 180
+    },
+    "samples": [
+      {
+        "round": 10,
+        "rssBytes": 43823104,
+        "processPeakRSSBytes": 43827200,
+        "handles": 203
+      },
+      {
+        "round": 20,
+        "rssBytes": 47345664,
+        "processPeakRSSBytes": 47349760,
+        "handles": 204
+      },
+      {
+        "round": 30,
+        "rssBytes": 46026752,
+        "processPeakRSSBytes": 47366144,
+        "handles": 204
+      },
+      {
+        "round": 40,
+        "rssBytes": 50245632,
+        "processPeakRSSBytes": 51740672,
+        "handles": 205
+      },
+      {
+        "round": 50,
+        "rssBytes": 47083520,
+        "processPeakRSSBytes": 51740672,
+        "handles": 204
+      },
+      {
+        "round": 60,
+        "rssBytes": 48816128,
+        "processPeakRSSBytes": 51740672,
+        "handles": 205
+      },
+      {
+        "round": 70,
+        "rssBytes": 47722496,
+        "processPeakRSSBytes": 51740672,
+        "handles": 204
+      },
+      {
+        "round": 80,
+        "rssBytes": 48689152,
+        "processPeakRSSBytes": 51740672,
+        "handles": 205
+      },
+      {
+        "round": 90,
+        "rssBytes": 47812608,
+        "processPeakRSSBytes": 51740672,
+        "handles": 204
+      },
+      {
+        "round": 100,
+        "rssBytes": 49750016,
+        "processPeakRSSBytes": 51740672,
+        "handles": 204
+      }
+    ],
+    "deltaRSSBytes": 16769024,
+    "deltaHandles": 24
+  },
+  "edit": {
+    "rows": 100000,
+    "saveAndVerifyMs": 397.33,
+    "peakServiceRSSBytes": 51404800,
+    "fidelity": {
+      "recalcMetadataVerified": true,
+      "dependentFormulaPreservedAndCacheCleared": true,
+      "otherPartsMatched": 4,
+      "unchangedCells": 300000,
+      "sheetFeaturesMatched": 3,
+      "editedCell": "B3",
+      "value": "4242.5"
+    }
+  },
+  "rowQuery": {
+    "sourceRows": 1000000,
+    "matchedDataRows": 10000,
+    "filterAndSortMs": 42.27860000001965,
+    "warmPageSamplesMs": [
+      7.252999999967869,
+      6.072200000053272,
+      6.247900000016671,
+      5.660299999988638,
+      6.24900000001071,
+      26.68540000001667,
+      6.665199999988545,
+      6.56539999996312,
+      6.346900000004098,
+      7.322600000014063,
+      8.028999999980442,
+      6.460599999991246,
+      6.057000000029802,
+      7.258900000015274,
+      8.255799999984447,
+      5.656399999978021
+    ],
+    "warmPageMedianMs": 6.512999999977183,
+    "warmPageP95Ms": 26.68540000001667,
+    "peakServiceRSSBytes": 108138496,
+    "peakAdditionalDataBytes": 0,
+    "everyCoordinateAndRawValueVerified": true
+  },
+  "conditional": {
+    "statistics": [
+      {
+        "rows": 1000000,
+        "distinctKeys": 10000,
+        "repetitions": 3,
+        "sourceSHA256": "2536fecb8552e6b94bf2b7258ff89f4f2a27668ef44d8f7163881996707072bc",
+        "sourceIndexMedianMs": 263,
+        "preparationMedianMs": 289.9852,
+        "firstViewportMedianMs": 1.0182,
+        "warmViewportMedianMs": 1.549,
+        "warmViewportP95Ms": 2.5207,
+        "reopenAndIndexMedianMs": 13.246,
+        "reopenedViewportMedianMs": 2.49,
+        "sharedIndexBytes": 2097152,
+        "runs": [
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 10000,
+            "firstViewportMs": 1.0182,
+            "reopenAndIndexMs": 13.8489,
+            "reopenedViewportMs": 1.0151,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=100",
+              "SUMIF($A:$A,$A2,$C:$C)=200",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=50",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=100",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,10000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 2097152,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 257,
+            "sourceSHA256": "2536fecb8552e6b94bf2b7258ff89f4f2a27668ef44d8f7163881996707072bc",
+            "statisticsPreparationMs": 287.1633,
+            "warmViewportMaxMs": 2.4951,
+            "warmViewportMedianMs": 0.8828499999999999,
+            "warmViewportSamplesMs": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0.8755,
+              0.8902,
+              0.9987,
+              1.0142,
+              2.0171,
+              2.0468,
+              2.1939,
+              2.4869,
+              2.4951
+            ],
+            "warmViewports": 16
+          },
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 10000,
+            "firstViewportMs": 2.7053,
+            "reopenAndIndexMs": 13.246,
+            "reopenedViewportMs": 2.5761,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=100",
+              "SUMIF($A:$A,$A2,$C:$C)=200",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=50",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=100",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,10000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 2097152,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 282,
+            "sourceSHA256": "2536fecb8552e6b94bf2b7258ff89f4f2a27668ef44d8f7163881996707072bc",
+            "statisticsPreparationMs": 290.6694,
+            "warmViewportMaxMs": 2.1377,
+            "warmViewportMedianMs": 1.54365,
+            "warmViewportSamplesMs": [
+              0.5085,
+              1.0216,
+              1.0216,
+              1.0344,
+              1.0519,
+              1.1452,
+              1.528,
+              1.543,
+              1.5443,
+              1.5537,
+              1.5841,
+              1.6191,
+              1.7191,
+              1.8967,
+              2.1373,
+              2.1377
+            ],
+            "warmViewports": 16
+          },
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 10000,
+            "firstViewportMs": 0,
+            "reopenAndIndexMs": 12.6972,
+            "reopenedViewportMs": 2.49,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=100",
+              "SUMIF($A:$A,$A2,$C:$C)=200",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=50",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=100",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,10000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 2097152,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 263,
+            "sourceSHA256": "2536fecb8552e6b94bf2b7258ff89f4f2a27668ef44d8f7163881996707072bc",
+            "statisticsPreparationMs": 289.9852,
+            "warmViewportMaxMs": 3.8543,
+            "warmViewportMedianMs": 2.4817,
+            "warmViewportSamplesMs": [
+              0,
+              0,
+              0,
+              0,
+              1.6587,
+              1.6691,
+              2.4615,
+              2.4695,
+              2.4939,
+              2.4941,
+              2.4979,
+              2.4992,
+              2.4996,
+              2.5207,
+              2.5279,
+              3.8543
+            ],
+            "warmViewports": 16
+          }
+        ]
+      },
+      {
+        "rows": 1000000,
+        "distinctKeys": 500000,
+        "repetitions": 3,
+        "sourceSHA256": "59394ee4b6c2ffb53d5e8f02a539efa4f2b2c0938f2e2e8566535660a5e7e41d",
+        "sourceIndexMedianMs": 271,
+        "preparationMedianMs": 3660.2209,
+        "firstViewportMedianMs": 1.2186,
+        "warmViewportMedianMs": 1.06755,
+        "warmViewportP95Ms": 1.9286,
+        "reopenAndIndexMedianMs": 9.5837,
+        "reopenedViewportMedianMs": 0,
+        "sharedIndexBytes": 134217728,
+        "runs": [
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 500000,
+            "firstViewportMs": 1.1143,
+            "reopenAndIndexMs": 9.3909,
+            "reopenedViewportMs": 0,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=2",
+              "SUMIF($A:$A,$A2,$C:$C)=4",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=1",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=2",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,500000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 134217728,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 307,
+            "sourceSHA256": "59394ee4b6c2ffb53d5e8f02a539efa4f2b2c0938f2e2e8566535660a5e7e41d",
+            "statisticsPreparationMs": 3843.5447,
+            "warmViewportMaxMs": 1.2234,
+            "warmViewportMedianMs": 0.8995,
+            "warmViewportSamplesMs": [
+              0.5071,
+              0.5263,
+              0.5457,
+              0.5479,
+              0.5738,
+              0.5876,
+              0.6496,
+              0.773,
+              1.026,
+              1.0517,
+              1.0591,
+              1.0639,
+              1.099,
+              1.1042,
+              1.1051,
+              1.2234
+            ],
+            "warmViewports": 16
+          },
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 500000,
+            "firstViewportMs": 1.2186,
+            "reopenAndIndexMs": 10.127,
+            "reopenedViewportMs": 2.1606,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=2",
+              "SUMIF($A:$A,$A2,$C:$C)=4",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=1",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=2",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,500000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 134217728,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 271,
+            "sourceSHA256": "59394ee4b6c2ffb53d5e8f02a539efa4f2b2c0938f2e2e8566535660a5e7e41d",
+            "statisticsPreparationMs": 3634.5506,
+            "warmViewportMaxMs": 2.6164,
+            "warmViewportMedianMs": 1.13105,
+            "warmViewportSamplesMs": [
+              0,
+              0.542,
+              0.988,
+              1.0185,
+              1.0467,
+              1.0705,
+              1.0919,
+              1.0973,
+              1.1648,
+              1.1791,
+              1.1839,
+              1.6248,
+              1.6663,
+              1.9286,
+              2.5344,
+              2.6164
+            ],
+            "warmViewports": 16
+          },
+          {
+            "cellsPerViewport": 120,
+            "distinctKeys": 500000,
+            "firstViewportMs": 2.2894,
+            "reopenAndIndexMs": 9.5837,
+            "reopenedViewportMs": 0,
+            "result": "PASS",
+            "rows": 1000000,
+            "rules": [
+              "COUNTIF($A:$A,$A2)=2",
+              "SUMIF($A:$A,$A2,$C:$C)=4",
+              "COUNTIFS($A:$A,$A2,$B:$B,$B2)=1",
+              "SUMIFS($C:$C,$A:$A,$A2,$B:$B,$B2)=2",
+              "MATCH($A2,$A:$A,0)=MOD(ROW()-2,500000)+2",
+              "SUM($C2:$C4)=6"
+            ],
+            "sharedIndexBytes": 134217728,
+            "sharedIndexUnchangedOnWarmAndReopen": true,
+            "sourceIndexMs": 259,
+            "sourceSHA256": "59394ee4b6c2ffb53d5e8f02a539efa4f2b2c0938f2e2e8566535660a5e7e41d",
+            "statisticsPreparationMs": 3660.2209,
+            "warmViewportMaxMs": 1.6622,
+            "warmViewportMedianMs": 1.0825,
+            "warmViewportSamplesMs": [
+              0.9255,
+              0.9711,
+              1.019,
+              1.0275,
+              1.0314,
+              1.0395,
+              1.0646,
+              1.075,
+              1.09,
+              1.0996,
+              1.1983,
+              1.3013,
+              1.3313,
+              1.5484,
+              1.5545,
+              1.6622
+            ],
+            "warmViewports": 16
+          }
+        ]
+      }
+    ],
+    "inlinePresentation": {
+      "simple/styled_true": [
+        {
+          "nsPerViewport": 309787,
+          "bytesPerViewport": 189199,
+          "allocationsPerViewport": 89
+        },
+        {
+          "nsPerViewport": 329437,
+          "bytesPerViewport": 191905,
+          "allocationsPerViewport": 89
+        },
+        {
+          "nsPerViewport": 318822,
+          "bytesPerViewport": 189848,
+          "allocationsPerViewport": 89
+        }
+      ],
+      "simple/styled_false": [
+        {
+          "nsPerViewport": 337298,
+          "bytesPerViewport": 190250,
+          "allocationsPerViewport": 88
+        },
+        {
+          "nsPerViewport": 348309,
+          "bytesPerViewport": 190031,
+          "allocationsPerViewport": 88
+        },
+        {
+          "nsPerViewport": 324980,
+          "bytesPerViewport": 189544,
+          "allocationsPerViewport": 88
+        }
+      ],
+      "four_runs/styled_true": [
+        {
+          "nsPerViewport": 4769761,
+          "bytesPerViewport": 449517,
+          "allocationsPerViewport": 4630
+        },
+        {
+          "nsPerViewport": 4604540,
+          "bytesPerViewport": 449157,
+          "allocationsPerViewport": 4631
+        },
+        {
+          "nsPerViewport": 4713780,
+          "bytesPerViewport": 437155,
+          "allocationsPerViewport": 4631
+        }
+      ],
+      "four_runs/styled_false": [
+        {
+          "nsPerViewport": 3998557,
+          "bytesPerViewport": 245285,
+          "allocationsPerViewport": 2006
+        },
+        {
+          "nsPerViewport": 3799378,
+          "bytesPerViewport": 245285,
+          "allocationsPerViewport": 2006
+        },
+        {
+          "nsPerViewport": 3822934,
+          "bytesPerViewport": 254458,
+          "allocationsPerViewport": 2006
+        }
+      ]
+    },
+    "conditionalViewports": {
+      "column_step_1": [
+        {
+          "nsPerViewport": 1416524,
+          "bytesPerViewport": 1243079,
+          "allocationsPerViewport": 5329
+        },
+        {
+          "nsPerViewport": 1372224,
+          "bytesPerViewport": 1259697,
+          "allocationsPerViewport": 5329
+        },
+        {
+          "nsPerViewport": 1404701,
+          "bytesPerViewport": 1255174,
+          "allocationsPerViewport": 5329
+        }
+      ],
+      "column_step_7": [
+        {
+          "nsPerViewport": 819243,
+          "bytesPerViewport": 580105,
+          "allocationsPerViewport": 5565
+        },
+        {
+          "nsPerViewport": 815232,
+          "bytesPerViewport": 564645,
+          "allocationsPerViewport": 5565
+        },
+        {
+          "nsPerViewport": 810594,
+          "bytesPerViewport": 569270,
+          "allocationsPerViewport": 5565
+        }
+      ]
+    },
+    "sourceNumberReads": {
+      "single": [
+        {
+          "nsPerViewport": 187766,
+          "bytesPerViewport": 2400,
+          "allocationsPerViewport": 16
+        },
+        {
+          "nsPerViewport": 214096,
+          "bytesPerViewport": 3569,
+          "allocationsPerViewport": 16
+        },
+        {
+          "nsPerViewport": 206771,
+          "bytesPerViewport": 2007,
+          "allocationsPerViewport": 16
+        }
+      ],
+      "forward": [
+        {
+          "nsPerViewport": 308524,
+          "bytesPerViewport": 36996,
+          "allocationsPerViewport": 174
+        },
+        {
+          "nsPerViewport": 286510,
+          "bytesPerViewport": 33215,
+          "allocationsPerViewport": 174
+        },
+        {
+          "nsPerViewport": 344521,
+          "bytesPerViewport": 32967,
+          "allocationsPerViewport": 174
+        }
+      ],
+      "reverse": [
+        {
+          "nsPerViewport": 351879,
+          "bytesPerViewport": 32976,
+          "allocationsPerViewport": 174
+        },
+        {
+          "nsPerViewport": 299761,
+          "bytesPerViewport": 35920,
+          "allocationsPerViewport": 174
+        },
+        {
+          "nsPerViewport": 327672,
+          "bytesPerViewport": 33927,
+          "allocationsPerViewport": 174
+        }
+      ],
+      "scattered": [
+        {
+          "nsPerViewport": 286903,
+          "bytesPerViewport": 8494,
+          "allocationsPerViewport": 34
+        },
+        {
+          "nsPerViewport": 297913,
+          "bytesPerViewport": 4975,
+          "allocationsPerViewport": 34
+        },
+        {
+          "nsPerViewport": 281405,
+          "bytesPerViewport": 6244,
+          "allocationsPerViewport": 34
+        }
+      ]
+    },
+    "perCell": {
+      "runs": [
+        {
+          "nsPerCell": 665.6,
+          "bytesPerCell": 264,
+          "allocationsPerCell": 3
+        },
+        {
+          "nsPerCell": 676.2,
+          "bytesPerCell": 264,
+          "allocationsPerCell": 3
+        },
+        {
+          "nsPerCell": 674.4,
+          "bytesPerCell": 264,
+          "allocationsPerCell": 3
+        }
+      ],
+      "medianNs": 674.4,
+      "medianBytes": 264,
+      "medianAllocs": 3
+    },
+    "browser": [
+      {
+        "mode": "complex",
+        "sourceFile": "complex-conditional-fixture.xlsx",
+        "sourceSHA256": "652f0a9cb6fc91f6fc58d8a7a747eeed0a027c972b7ec5400ba2a5fcc3f7773f",
+        "cpu": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+        "platform": "win32",
+        "node": "v26.13.1",
+        "viewport": [
+          1120,
+          780
+        ],
+        "desktopManualAcceptance": false,
+        "passes": [
+          {
+            "originalFormat": true,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 816.5,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 27,
+                "checkedFrames": 26,
+                "fps": 33.07,
+                "settleMs": 5.2,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 26,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 26,
+                "conditionalReadyFrames": 26,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 7,
+                "foregroundHits": 7,
+                "requests": 1,
+                "cancels": 0,
+                "maxNodes": 690,
+                "maxCacheBytes": 1952944,
+                "end": [
+                  0,
+                  760
+                ],
+                "p95FrameMs": 50.1,
+                "p99FrameMs": 66.8
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 900.0999999999999,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 21,
+                "checkedFrames": 20,
+                "fps": 23.33,
+                "settleMs": 37,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 2,
+                "textReadyFrames": 20,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 20,
+                "conditionalReadyFrames": 20,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 18,
+                "foregroundHits": 18,
+                "requests": 4,
+                "cancels": 0,
+                "maxNodes": 1005,
+                "maxCacheBytes": 5943920,
+                "end": [
+                  0,
+                  6160
+                ],
+                "p95FrameMs": 66.8,
+                "p99FrameMs": 83.4
+              },
+              {
+                "phase": "fastHorizontal",
+                "durationMs": 833.3000000000002,
+                "logicalDeltaX": 2768,
+                "logicalDeltaY": 0,
+                "actualLogicalDeltaY": 0,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 3460,
+                "frames": 19,
+                "checkedFrames": 18,
+                "fps": 22.8,
+                "settleMs": 4.1,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 1,
+                "textReadyFrames": 18,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 6,
+                "conditionalReadyFrames": 6,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 6,
+                "foregroundHits": 6,
+                "requests": 2,
+                "cancels": 0,
+                "maxNodes": 1044,
+                "maxCacheBytes": 6382704,
+                "end": [
+                  2768,
+                  6160
+                ],
+                "p95FrameMs": 83.4,
+                "p99FrameMs": 83.4
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 866.5,
+                "logicalDeltaX": -2352,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 5787,
+                "frames": 20,
+                "checkedFrames": 19,
+                "fps": 23.08,
+                "settleMs": 47,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 19,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 1,
+                "conditionalReadyFrames": 1,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 19,
+                "foregroundHits": 19,
+                "requests": 3,
+                "cancels": 0,
+                "maxNodes": 792,
+                "maxCacheBytes": 7030448,
+                "end": [
+                  416,
+                  1840
+                ],
+                "p95FrameMs": 66.7,
+                "p99FrameMs": 66.7
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.599999999999454,
+                "logicalDeltaX": 968,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 24000,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 60.24,
+                "settleMs": 506.6,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": 0,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 0,
+                "requests": 6,
+                "cancels": 0,
+                "maxNodes": 686,
+                "maxCacheBytes": 7030448,
+                "end": [
+                  1384,
+                  25840
+                ],
+                "p95FrameMs": 16.6,
+                "p99FrameMs": 16.6
+              }
+            ],
+            "visual": {
+              "sampledFrames": 13,
+              "eligiblePixels": 7604787,
+              "correctStylePct": 85.34,
+              "whitePct": 0,
+              "samples": [
+                {
+                  "id": 1,
+                  "phase": "normal",
+                  "x": 0,
+                  "y": 16,
+                  "eligible": 574349,
+                  "correct": 574129,
+                  "white": 13,
+                  "correctStylePct": 99.96,
+                  "whitePct": 0
+                },
+                {
+                  "id": 14,
+                  "phase": "normal",
+                  "x": 0,
+                  "y": 427,
+                  "eligible": 576536,
+                  "correct": 576536,
+                  "white": 0,
+                  "correctStylePct": 100,
+                  "whitePct": 0
+                },
+                {
+                  "id": 27,
+                  "phase": "normal",
+                  "x": 0,
+                  "y": 760,
+                  "eligible": 575854,
+                  "correct": 575854,
+                  "white": 0,
+                  "correctStylePct": 100,
+                  "whitePct": 0
+                },
+                {
+                  "id": 28,
+                  "phase": "fastVertical",
+                  "x": 0,
+                  "y": 860,
+                  "eligible": 575439,
+                  "correct": 575439,
+                  "white": 0,
+                  "correctStylePct": 100,
+                  "whitePct": 0
+                },
+                {
+                  "id": 38,
+                  "phase": "fastVertical",
+                  "x": 0,
+                  "y": 3760,
+                  "eligible": 567161,
+                  "correct": 399748,
+                  "white": 0,
+                  "correctStylePct": 70.48,
+                  "whitePct": 0
+                },
+                {
+                  "id": 48,
+                  "phase": "fastVertical",
+                  "x": 0,
+                  "y": 6160,
+                  "eligible": 566450,
+                  "correct": 486584,
+                  "white": 0,
+                  "correctStylePct": 85.9,
+                  "whitePct": 0
+                },
+                {
+                  "id": 55,
+                  "phase": "fastHorizontal",
+                  "x": 577,
+                  "y": 6160,
+                  "eligible": 601019,
+                  "correct": 601019,
+                  "white": 0,
+                  "correctStylePct": 100,
+                  "whitePct": 0
+                },
+                {
+                  "id": 61,
+                  "phase": "fastHorizontal",
+                  "x": 1672,
+                  "y": 6160,
+                  "eligible": 595355,
+                  "correct": 595147,
+                  "white": 0,
+                  "correctStylePct": 99.97,
+                  "whitePct": 0
+                },
+                {
+                  "id": 67,
+                  "phase": "fastHorizontal",
+                  "x": 2768,
+                  "y": 6160,
+                  "eligible": 594802,
+                  "correct": 594217,
+                  "white": 0,
+                  "correctStylePct": 99.9,
+                  "whitePct": 0
+                },
+                {
+                  "id": 68,
+                  "phase": "reverse",
+                  "x": 2722,
+                  "y": 6076,
+                  "eligible": 594790,
+                  "correct": 594790,
+                  "white": 0,
+                  "correctStylePct": 100,
+                  "whitePct": 0
+                },
+                {
+                  "id": 77,
+                  "phase": "reverse",
+                  "x": 1661,
+                  "y": 4127,
+                  "eligible": 595029,
+                  "correct": 364461,
+                  "white": 0,
+                  "correctStylePct": 61.25,
+                  "whitePct": 0
+                },
+                {
+                  "id": 87,
+                  "phase": "reverse",
+                  "x": 416,
+                  "y": 1840,
+                  "eligible": 607999,
+                  "correct": 552317,
+                  "white": 0,
+                  "correctStylePct": 90.84,
+                  "whitePct": 0
+                },
+                {
+                  "id": 88,
+                  "phase": "jump",
+                  "x": 1384,
+                  "y": 25840,
+                  "eligible": 580004,
+                  "correct": 0,
+                  "white": 0,
+                  "correctStylePct": 0,
+                  "whitePct": 0
+                }
+              ]
+            }
+          },
+          {
+            "originalFormat": false,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 800.1000000000004,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 48,
+                "checkedFrames": 47,
+                "fps": 59.99,
+                "settleMs": 1.4,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 47,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 8,
+                "foregroundHits": 8,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 600,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  0,
+                  760
+                ],
+                "p95FrameMs": 17.1,
+                "p99FrameMs": 17.6
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 916.6999999999989,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 55,
+                "checkedFrames": 54,
+                "fps": 60,
+                "settleMs": 1.9,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 54,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 19,
+                "foregroundHits": 19,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 720,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  0,
+                  6160
+                ],
+                "p95FrameMs": 17,
+                "p99FrameMs": 17.1
+              },
+              {
+                "phase": "fastHorizontal",
+                "durationMs": 800,
+                "logicalDeltaX": 2768,
+                "logicalDeltaY": 0,
+                "actualLogicalDeltaY": 0,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 3460,
+                "frames": 48,
+                "checkedFrames": 47,
+                "fps": 60,
+                "settleMs": 1.4,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 47,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 8,
+                "foregroundHits": 8,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 756,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  2768,
+                  6160
+                ],
+                "p95FrameMs": 17,
+                "p99FrameMs": 17.1
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 866.7000000000007,
+                "logicalDeltaX": -2352,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 5787,
+                "frames": 52,
+                "checkedFrames": 51,
+                "fps": 60,
+                "settleMs": 2.5,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 51,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 17,
+                "foregroundHits": 17,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 1008,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  416,
+                  1840
+                ],
+                "p95FrameMs": 17,
+                "p99FrameMs": 17.1
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.599999999998545,
+                "logicalDeltaX": 968,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 24000,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 60.24,
+                "settleMs": 103.8,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 1,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 966,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  1384,
+                  25840
+                ],
+                "p95FrameMs": 16.6,
+                "p99FrameMs": 16.6
+              }
+            ],
+            "visual": null
+          },
+          {
+            "originalFormat": true,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 816.3999999999978,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 48,
+                "checkedFrames": 47,
+                "fps": 58.79,
+                "settleMs": 3.4,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 47,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 47,
+                "conditionalReadyFrames": 47,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 8,
+                "foregroundHits": 8,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 600,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  0,
+                  760
+                ],
+                "p95FrameMs": 16.8,
+                "p99FrameMs": 33.6
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 1016.6000000000022,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 17,
+                "checkedFrames": 16,
+                "fps": 16.72,
+                "settleMs": 42.1,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 4,
+                "textReadyFrames": 15,
+                "textReadyPct": 93.75,
+                "conditionalCheckedFrames": 16,
+                "conditionalReadyFrames": 15,
+                "conditionalReadyPct": 93.75,
+                "foregroundLookups": 14,
+                "foregroundHits": 14,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 855,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  0,
+                  6160
+                ],
+                "p95FrameMs": 149.9,
+                "p99FrameMs": 149.9
+              },
+              {
+                "phase": "fastHorizontal",
+                "durationMs": 833.2999999999993,
+                "logicalDeltaX": 2768,
+                "logicalDeltaY": 0,
+                "actualLogicalDeltaY": 0,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 3460,
+                "frames": 18,
+                "checkedFrames": 17,
+                "fps": 21.6,
+                "settleMs": 20.9,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 17,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 5,
+                "conditionalReadyFrames": 5,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 7,
+                "foregroundHits": 7,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 995,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  2768,
+                  6160
+                ],
+                "p95FrameMs": 116.5,
+                "p99FrameMs": 116.5
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 866.7000000000007,
+                "logicalDeltaX": -2352,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 5787,
+                "frames": 15,
+                "checkedFrames": 14,
+                "fps": 17.31,
+                "settleMs": 249,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 1,
+                "textReadyFrames": 14,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 1,
+                "conditionalReadyFrames": 1,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 15,
+                "foregroundHits": 15,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 756,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  416,
+                  1840
+                ],
+                "p95FrameMs": 83.4,
+                "p99FrameMs": 83.4
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.599999999998545,
+                "logicalDeltaX": 968,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 24000,
+                "virtualScrollScale": 1,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 60.24,
+                "settleMs": 417.7,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": 0,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 1,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 673,
+                "maxCacheBytes": 11045464,
+                "end": [
+                  1384,
+                  25840
+                ],
+                "p95FrameMs": 16.6,
+                "p99FrameMs": 16.6
+              }
+            ],
+            "visual": null
+          }
+        ],
+        "openToInteractiveGridMs": 924,
+        "interactiveSnapshot": {
+          "gridInert": false,
+          "pendingCells": 124,
+          "conditionalStatsVisible": false,
+          "conditionalStatsText": "",
+          "k2MatchedImmediately": 0
+        },
+        "openToStyledGridMs": 1080,
+        "strategyVerification": {
+          "directExpr": {
+            "ref": "A2",
+            "text": "K0000",
+            "matched": 1,
+            "fill": "#F4B6C2",
+            "pending": false
+          },
+          "viewportCacheShortSum": {
+            "ref": "B2",
+            "text": "2",
+            "matched": 1,
+            "fill": "#A8D8B9",
+            "pending": false
+          },
+          "slidingWindow24Sum": {
+            "ref": "C2",
+            "text": "3",
+            "matched": 1,
+            "fill": "#FCE38A",
+            "pending": false
+          },
+          "sharedAggregateFixedSum": {
+            "ref": "D2",
+            "text": "20",
+            "matched": 1,
+            "fill": "#B5D3E7",
+            "pending": false
+          },
+          "diskPrefixDynamicSum": {
+            "ref": "E12",
+            "text": "24",
+            "matched": 1,
+            "fill": "#D4B5E7",
+            "pending": false
+          },
+          "diskGroupCountIf": {
+            "ref": "F2",
+            "text": "G0",
+            "matched": 1,
+            "fill": "#F6C89F",
+            "pending": false
+          },
+          "diskMatchPositions": [
+            "G2",
+            "G402"
+          ]
+        },
+        "storageConditionalSummary": "当前 256 KB / 上限 2 GB（在用 1 个）",
+        "storageBudgetUpdateStatus": "条件统计缓存上限已设为 512.0 MB。",
+        "resources": {
+          "peakServiceRSSBytes": 49221632,
+          "peakDataBytes": 9066761,
+          "peakHandles": 212
+        },
+        "profileCleanup": "complete",
+        "sourceUnchanged": true,
+        "result": "PASS"
+      },
+      {
+        "mode": "external",
+        "sourceFile": "conditional-ledger.xlsx",
+        "sourceSHA256": "2536fecb8552e6b94bf2b7258ff89f4f2a27668ef44d8f7163881996707072bc",
+        "cpu": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+        "platform": "win32",
+        "node": "v26.13.1",
+        "viewport": [
+          1120,
+          780
+        ],
+        "desktopManualAcceptance": false,
+        "passes": [
+          {
+            "originalFormat": true,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 800.0999999999999,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760.0238143795783,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 47,
+                "checkedFrames": 46,
+                "fps": 58.74,
+                "settleMs": 3.5,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 46,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 46,
+                "conditionalReadyFrames": 46,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 10,
+                "foregroundHits": 10,
+                "requests": 2,
+                "cancels": 0,
+                "maxNodes": 484,
+                "maxCacheBytes": 1381004,
+                "end": [
+                  0,
+                  570
+                ],
+                "p95FrameMs": 16.8,
+                "p99FrameMs": 33.4
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 916.5,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400.169207433846,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 37,
+                "checkedFrames": 36,
+                "fps": 40.37,
+                "settleMs": 1.1,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 36,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 36,
+                "conditionalReadyFrames": 36,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 35,
+                "foregroundHits": 35,
+                "requests": 5,
+                "cancels": 0,
+                "maxNodes": 484,
+                "maxCacheBytes": 4866444,
+                "end": [
+                  0,
+                  4620
+                ],
+                "p95FrameMs": 33.4,
+                "p99FrameMs": 50
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 850,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320.135365947077,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 5082,
+                "frames": 41,
+                "checkedFrames": 40,
+                "fps": 48.24,
+                "settleMs": 14.4,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 40,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 40,
+                "conditionalReadyFrames": 40,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 17,
+                "foregroundHits": 17,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 627,
+                "maxCacheBytes": 5563532,
+                "end": [
+                  0,
+                  1380
+                ],
+                "p95FrameMs": 33.4,
+                "p99FrameMs": 33.4
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.699999999999818,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 23999.41865792637,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 59.88,
+                "settleMs": 207.8,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": 0,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 0,
+                "requests": 4,
+                "cancels": 0,
+                "maxNodes": 583,
+                "maxCacheBytes": 5563532,
+                "end": [
+                  0,
+                  19379
+                ],
+                "p95FrameMs": 16.7,
+                "p99FrameMs": 16.7
+              }
+            ],
+            "visual": null
+          },
+          {
+            "originalFormat": false,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 800.1379999999999,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760.0238143795783,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 48,
+                "checkedFrames": 47,
+                "fps": 59.99,
+                "settleMs": 1.9,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 47,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 10,
+                "foregroundHits": 10,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 484,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  570
+                ],
+                "p95FrameMs": 16.8,
+                "p99FrameMs": 16.9
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 900,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400.169207433846,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 51,
+                "checkedFrames": 50,
+                "fps": 56.67,
+                "settleMs": 14.8,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 50,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 18,
+                "foregroundHits": 18,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 616,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  4620
+                ],
+                "p95FrameMs": 33.4,
+                "p99FrameMs": 33.5
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 866.6000000000004,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320.135365947077,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 5082,
+                "frames": 50,
+                "checkedFrames": 49,
+                "fps": 57.7,
+                "settleMs": 1.9,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 49,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 17,
+                "foregroundHits": 17,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 627,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  1380
+                ],
+                "p95FrameMs": 16.9,
+                "p99FrameMs": 33.3
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.599999999999454,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 23999.41865792637,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 60.24,
+                "settleMs": 123.9,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": null,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 1,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 572,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  19379
+                ],
+                "p95FrameMs": 16.6,
+                "p99FrameMs": 16.6
+              }
+            ],
+            "visual": null
+          },
+          {
+            "originalFormat": true,
+            "phases": [
+              {
+                "phase": "normal",
+                "durationMs": 816.6000000000004,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 760,
+                "actualLogicalDeltaY": 760.0238143795783,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 950,
+                "frames": 48,
+                "checkedFrames": 47,
+                "fps": 58.78,
+                "settleMs": 1.3,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 47,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 47,
+                "conditionalReadyFrames": 47,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 10,
+                "foregroundHits": 10,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 484,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  570
+                ],
+                "p95FrameMs": 17,
+                "p99FrameMs": 33.4
+              },
+              {
+                "phase": "fastVertical",
+                "durationMs": 916.6000000000004,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 5400,
+                "actualLogicalDeltaY": 5400.169207433846,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 6000,
+                "frames": 44,
+                "checkedFrames": 43,
+                "fps": 48,
+                "settleMs": 39.5,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 43,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 43,
+                "conditionalReadyFrames": 43,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 19,
+                "foregroundHits": 19,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 759,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  4620
+                ],
+                "p95FrameMs": 33.5,
+                "p99FrameMs": 50.1
+              },
+              {
+                "phase": "reverse",
+                "durationMs": 850,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": -4320,
+                "actualLogicalDeltaY": -4320.135365947077,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 5082,
+                "frames": 27,
+                "checkedFrames": 26,
+                "fps": 31.76,
+                "settleMs": 22.2,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 26,
+                "textReadyPct": 100,
+                "conditionalCheckedFrames": 26,
+                "conditionalReadyFrames": 26,
+                "conditionalReadyPct": 100,
+                "foregroundLookups": 18,
+                "foregroundHits": 18,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 737,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  1380
+                ],
+                "p95FrameMs": 66.6,
+                "p99FrameMs": 66.6
+              },
+              {
+                "phase": "jump",
+                "durationMs": 16.799999999999272,
+                "logicalDeltaX": 0,
+                "logicalDeltaY": 24000,
+                "actualLogicalDeltaY": 23999.41865792637,
+                "virtualScrollScale": 1.3333751129466287,
+                "logicalVelocityPxPerSec": 0,
+                "frames": 1,
+                "checkedFrames": 0,
+                "fps": 59.52,
+                "settleMs": 132.3,
+                "emptyFrames": 0,
+                "incompleteCoverageFrames": 0,
+                "textReadyFrames": 0,
+                "textReadyPct": null,
+                "conditionalCheckedFrames": 0,
+                "conditionalReadyFrames": 0,
+                "conditionalReadyPct": null,
+                "foregroundLookups": 1,
+                "foregroundHits": 1,
+                "requests": 0,
+                "cancels": 0,
+                "maxNodes": 594,
+                "maxCacheBytes": 8357516,
+                "end": [
+                  0,
+                  19379
+                ],
+                "p95FrameMs": 16.8,
+                "p99FrameMs": 16.8
+              }
+            ],
+            "visual": null
+          }
+        ],
+        "openToInteractiveGridMs": 672,
+        "interactiveSnapshot": {
+          "gridInert": false,
+          "pendingCells": 175,
+          "conditionalStatsVisible": false,
+          "conditionalStatsText": "",
+          "k2MatchedImmediately": 1
+        },
+        "openToStyledGridMs": 1041,
+        "storageConditionalSummary": "当前 2 MB / 上限 2 GB（在用 1 个）",
+        "storageBudgetUpdateStatus": "条件统计缓存上限已设为 512.0 MB。",
+        "resources": {
+          "peakServiceRSSBytes": 95506432,
+          "peakDataBytes": 164862853,
+          "peakHandles": 203
+        },
+        "profileCleanup": "complete",
+        "sourceUnchanged": true,
+        "result": "PASS"
+      }
+    ]
+  },
+  "sourceDigestsVerified": true,
+  "comparison": {
+    "comparable": false
+  },
+  "finished": "2026-12-15T13:01:49.939Z"
+}

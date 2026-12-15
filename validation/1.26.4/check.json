@@ -7,37 +7,37 @@
     {
       "name": "project metadata, documentation and package boundaries",
       "result": "PASS",
-      "durationMs": 1204
+      "durationMs": 1185
     },
     {
       "name": "offline vendored dependency resolution",
       "result": "PASS",
-      "durationMs": 1294
+      "durationMs": 1543
     },
     {
       "name": "Go tests",
       "result": "PASS",
-      "durationMs": 102608
+      "durationMs": 78143
     },
     {
       "name": "Go vet",
       "result": "PASS",
-      "durationMs": 5224
+      "durationMs": 1919
     },
     {
       "name": "Frontend TypeScript typecheck, lint, architecture, bundle and tests",
       "result": "PASS",
-      "durationMs": 109560
+      "durationMs": 102533
     },
     {
       "name": "third-party license notices",
       "result": "PASS",
-      "durationMs": 393
+      "durationMs": 304
     },
     {
       "name": "generated function catalog",
       "result": "PASS",
-      "durationMs": 3337
+      "durationMs": 327
     }
   ]
 }

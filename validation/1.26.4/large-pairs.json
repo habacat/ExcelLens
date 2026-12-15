@@ -1,0 +1,213 @@
+{
+  "version": "1.26.4",
+  "result": "PASS",
+  "before": "v1.26.3",
+  "after": "v1.26.4",
+  "method": "tools/bench/open_stages.cjs with 3 pairs per fixture, 0 ms settling, alternating AB/BA/AB. Each build uses tagged production inputs. Fresh application cache and isolated headless Chrome. OS cache not cleared.",
+  "host": {
+    "platform": "win32",
+    "os": "10.0.19045",
+    "cpu": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+    "logicalCPUs": 12,
+    "ramBytes": 68516704256,
+    "node": "v26.13.1",
+    "go": "go version go1.27.4 windows/amd64",
+    "browser": "Chrome/158.0.8127.109"
+  },
+  "observations": {
+    "csv": {
+      "rows": 10000000,
+      "sha256": "a2eaee440518956af6f7630ff4e7352c9dfc292cc8695a2953a0d55e1ffbe335",
+      "firstCellMs": {
+        "before": [
+          2237.3,
+          2237.9,
+          2213.4
+        ],
+        "after": [
+          2002.7,
+          2320.3,
+          1706.7
+        ],
+        "medians": [
+          2237.3,
+          2002.7
+        ],
+        "faster": 2
+      },
+      "coverageMs": {
+        "before": [
+          2343.1,
+          2430,
+          2316.7
+        ],
+        "after": [
+          2122.2,
+          2607.7,
+          1823.9
+        ],
+        "medians": [
+          2343.1,
+          2122.2
+        ],
+        "faster": 2
+      },
+      "indexReadyMs": {
+        "before": [
+          2264.6,
+          2292.2,
+          2238.3
+        ],
+        "after": [
+          2031.3,
+          2431.8,
+          1742.9
+        ],
+        "medians": [
+          2264.6,
+          2031.3
+        ],
+        "faster": 2
+      },
+      "nextFrameMs": {
+        "before": [
+          2351.1,
+          2445.9,
+          2325.2
+        ],
+        "after": [
+          2144.5,
+          2625.1,
+          1832
+        ],
+        "medians": [
+          2351.1,
+          2144.5
+        ],
+        "faster": 2
+      },
+      "LayoutDurationMs": {
+        "before": [
+          536.55,
+          582.51,
+          592.88
+        ],
+        "after": [
+          452.47,
+          510.54,
+          394.21
+        ],
+        "medians": [
+          582.51,
+          452.47
+        ],
+        "faster": 3
+      },
+      "verifiedDataRows": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ]
+    },
+    "xlsx": {
+      "rows": 1000000,
+      "sha256": "719dea4e03588ceee6634c4febbf7cfd22cd5e3c31c4364f4d4041d96d01b4ef",
+      "firstCellMs": {
+        "before": [
+          898,
+          889.8,
+          908.2
+        ],
+        "after": [
+          1071.7,
+          952,
+          906.2
+        ],
+        "medians": [
+          898,
+          952
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          898,
+          1009.9,
+          1019.8
+        ],
+        "after": [
+          1071.7,
+          952,
+          906.2
+        ],
+        "medians": [
+          1009.9,
+          952
+        ],
+        "faster": 2
+      },
+      "indexReadyMs": {
+        "before": [
+          507.7,
+          931.2,
+          934.1
+        ],
+        "after": [
+          619.6,
+          593.8,
+          542
+        ],
+        "medians": [
+          931.2,
+          593.8
+        ],
+        "faster": 2
+      },
+      "nextFrameMs": {
+        "before": [
+          946.6,
+          1035,
+          1043.9
+        ],
+        "after": [
+          1124.7,
+          998.3,
+          953.7
+        ],
+        "medians": [
+          1035,
+          998.3
+        ],
+        "faster": 2
+      },
+      "LayoutDurationMs": {
+        "before": [
+          442.68,
+          513.04,
+          477.03
+        ],
+        "after": [
+          445.12,
+          414.79,
+          390.15
+        ],
+        "medians": [
+          477.03,
+          414.79
+        ],
+        "faster": 2
+      },
+      "verifiedDataRows": [
+        51,
+        51,
+        51,
+        51,
+        51,
+        51
+      ]
+    }
+  }
+}

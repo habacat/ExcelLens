@@ -1,0 +1,68 @@
+{
+  "version": "1.26.4",
+  "result": "PASS",
+  "release": "https://github.com/habacat/ExcelLens/releases/tag/v1.26.4",
+  "releaseID": 483237015,
+  "publishedAt": "2026-12-15T13:03:28Z",
+  "tagCommit": "0ff094ca2a1a202ab09d2d528a4b7ad18aeecbec",
+  "anonymousDownloads": "PASS",
+  "manifestMatches": true,
+  "assets": [
+    {
+      "name": "ExcelLens_1.26.4_Performance.json",
+      "size": 63578,
+      "sha256": "418c9fcc9bd462bec1d45d530711b4c0e7319c431e0bd9caafa01822c7c23891"
+    },
+    {
+      "name": "ExcelLens_1.26.4_SHA256SUMS.txt",
+      "size": 303,
+      "sha256": "c807bbe0eb13e00cb97a70a9b2181dec3007fe52cd50234df0520750680b3da3"
+    },
+    {
+      "name": "ExcelLens_1.26.4_Source_Full.zip",
+      "size": 17687986,
+      "sha256": "1df6b3c30b23d532d5c82b9ec8bf617a86ba9c7d2fbf94c653883d5c12ca0618"
+    },
+    {
+      "name": "ExcelLens_1.26.4_Windows_x64_Full.zip",
+      "size": 13439670,
+      "sha256": "765bb3ee9b4d7f2835f6a79837a30cfccc17243049f56c007a7e8ae31045a956"
+    }
+  ],
+  "ci": [
+    {
+      "branch": "main",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/49543867213",
+      "conclusion": "success",
+      "jobs": [
+        "check (ubuntu-latest)",
+        "check (windows-latest)"
+      ]
+    },
+    {
+      "branch": "v1.26.4",
+      "url": "https://github.com/habacat/ExcelLens/actions/runs/49543867069",
+      "conclusion": "success",
+      "jobs": [
+        "check (windows-latest)",
+        "check (ubuntu-latest)"
+      ]
+    }
+  ],
+  "offlineRebuild": {
+    "version": "1.26.4",
+    "commit": "0ff094ca2a1a202ab09d2d528a4b7ad18aeecbec",
+    "initiallyEmptyCaches": true,
+    "GOPROXY": "off",
+    "vendor": true,
+    "cgoEnabled": false,
+    "unpackedBytes": 61143040,
+    "packedBytes": 12921856,
+    "sha256": "0fb331255abd20e2a2f1caee1d4c0c72b11c02664b481f1ce1dbb53f8716bf66",
+    "sourceArchiveSHA256": "1df6b3c30b23d532d5c82b9ec8bf617a86ba9c7d2fbf94c653883d5c12ca0618",
+    "result": "PASS",
+    "identicalToWindowsPackage": true
+  },
+  "windowsFileCount": 137,
+  "sourceFileCount": 4159
+}
