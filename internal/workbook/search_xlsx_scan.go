@@ -584,9 +584,9 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 	rowOff RowOffset,
 	row []byte,
 	referenceGroups map[string]sharedRefCandidates,
-	hitsOut *[]SearchResult,
+	hitsOut *searchRowHits,
 ) error {
-	*hitsOut = (*hitsOut)[:0]
+	hitsOut.reset()
 	rowInner := row
 	hasHeader := false
 	rowStyle := 0
@@ -619,7 +619,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 	}
 
 	fallback := func() error {
-		*hitsOut = (*hitsOut)[:0]
+		hitsOut.reset()
 		parsed, parseErr := p.w.readRowFromFile(file, p.idx, rowIdx, 1, formats.ExcelColumns)
 		if parseErr != nil {
 			return parseErr
@@ -638,7 +638,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 			if p.mode != "value" {
 				hit.Formula = cell.Formula
 			}
-			*hitsOut = append(*hitsOut, hit)
+			hitsOut.add(hit)
 		}
 		return nil
 	}
@@ -647,7 +647,6 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 		return fallback()
 	}
 
-	*hitsOut = (*hitsOut)[:0]
 	pos := 0
 	lastColumn := 0
 
@@ -706,7 +705,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 				} else {
 					ref = ColumnName(col) + strconv.Itoa(rowOff.Number)
 				}
-				*hitsOut = append(*hitsOut, SearchResult{
+				hitsOut.add(SearchResult{
 					Sheet: p.sheetName, Ref: ref, Row: rowOff.Number, Col: col, Value: "[共享字符串索引无效]",
 				})
 			}
@@ -732,7 +731,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 					} else {
 						ref = ColumnName(col) + strconv.Itoa(rowOff.Number)
 					}
-					*hitsOut = append(*hitsOut, SearchResult{
+					hitsOut.add(SearchResult{
 						Sheet: p.sheetName, Ref: ref, Row: rowOff.Number, Col: col, Value: display,
 					})
 				}
@@ -761,7 +760,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 			} else {
 				ref = ColumnName(col) + strconv.Itoa(rowOff.Number)
 			}
-			*hitsOut = append(*hitsOut, SearchResult{
+			hitsOut.add(SearchResult{
 				Sheet: p.sheetName, Ref: ref, Row: rowOff.Number, Col: col, Value: display,
 			})
 			continue
@@ -816,7 +815,7 @@ func (p *xlsxSearchPlan) scanXLSXRow(
 		if p.matcher.matchFormula(formula) {
 			style := resolveCellStyle(styleRaw, rowStyle)
 			display, _ := p.w.fastCellValueType(typ, style, body)
-			*hitsOut = append(*hitsOut, SearchResult{
+			hitsOut.add(SearchResult{
 				Sheet: p.sheetName, Ref: ref, Row: rowOff.Number, Col: col, Formula: hitFormula, Value: display,
 			})
 		}

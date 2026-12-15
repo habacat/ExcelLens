@@ -1,0 +1,1816 @@
+{
+  "version": "1.26.4",
+  "result": "PASS",
+  "scope": "Targeted synthetic checks and candidate paired measurements. Not desktop manual acceptance or the tagged release benchmark.",
+  "desktopManualAcceptance": false,
+  "baseline": "1.26.3",
+  "environment": {
+    "system": "Windows amd64",
+    "cpu": "Intel Core i7-9750H",
+    "go": "1.27.4",
+    "chrome": "158.0.8127.109"
+  },
+  "functional": {
+    "namedViews": [
+      "R36 forced header 3 ignored for headerless filter",
+      "the actual UI saves committed predicates and natural sorting together with row heights, column widths, hidden columns, font, zoom, formula view and frozen panes",
+      "R37 failed first screen retained previous layout and data",
+      "applying an unfiltered view restores all data and display controls; reapplying the saved view runs a fresh query whose complete natural row order and source coordinates match the saved rules",
+      "cancelling a late start reclaims its completed server result without replacing the active view; source validation failure also keeps the active filter and layout",
+      "updating keeps the applied query and complete layout; source-like view names render as text; reload retains the catalog without automatically running a saved query; deletion removes only its selected configuration",
+      "A failed cross-sheet first screen restores the prior sheet, selected address, layout and rows before retry",
+      "TXT sticky field headers are reconstructed from the actual saved source row; a view applied from another XLSX sheet returns to its bound sheet and preserves exact native numeric comparisons"
+    ],
+    "frozenHeader": {
+      "orderedAddresses": [
+        "A5",
+        "A4",
+        "A6"
+      ],
+      "headers": [
+        1,
+        1
+      ],
+      "sameFilter": true,
+      "excludeThroughRow": [
+        0,
+        1
+      ]
+    },
+    "checkedGoCases": [
+      "TestQuickSearchRejectsCombinedSheetBytesWithoutPublishingPartialMatches",
+      "TestQuickWorkbookStopsAtOrderedLimitBeforeOversizeSpeculativeCell",
+      "TestQuickStatusStreamsExactTextAndRejectsEscapedOverflowBeforeHeaders",
+      "TestQuickStatusSlowClientsReleaseSlotsAndNeverHoldJobLocks",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/rewrite",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/replace",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/after-open",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/legacy",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/no-proof",
+      "TestAuditReportRecentReopenBindsOriginalAndSubsequentReads/ordinary-reopen",
+      "TestDenseStreamSearchBatchOrderAndCancellation",
+      "TestQuickSearchCapsEscapedBytesAndKeepsStreamingBoundaries"
+    ],
+    "frontendFocusedTests": 40
+  },
+  "browserMethod": "Alternate AB/BA in new application caches and new Chrome profiles. Time from file input change to indexed visible coverage without sheet loading. The following animation frame is a proxy, not a GPU paint timestamp. Cumulative layout and style durations overlap HTTP. Missing responseStart values excluded. OS cache not flushed.",
+  "browser": [
+    {
+      "format": "csv",
+      "rows": 1000000,
+      "sourceSHA256": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "pairs": 7,
+      "settleMs": 750,
+      "verifiedDataRowsPerSample": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "metrics": {
+        "coverage": {
+          "beforeMs": [
+            554.7,
+            610.6,
+            555,
+            544.6,
+            717.4,
+            625.3,
+            582.4
+          ],
+          "afterMs": [
+            436.5,
+            449.2,
+            430.6,
+            405.3,
+            426,
+            621.5,
+            439.9
+          ],
+          "mediansMs": [
+            582.4,
+            436.5
+          ],
+          "fasterPairs": 7
+        },
+        "first": {
+          "beforeMs": [
+            554.7,
+            610.6,
+            554.9,
+            544.6,
+            717.4,
+            625.3,
+            582.4
+          ],
+          "afterMs": [
+            436.5,
+            449.2,
+            430.6,
+            405.3,
+            426,
+            621.5,
+            439.9
+          ],
+          "mediansMs": [
+            582.4,
+            436.5
+          ],
+          "fasterPairs": 7
+        },
+        "nextFrame": {
+          "beforeMs": [
+            562.1,
+            618.2,
+            566,
+            552.3,
+            724.9,
+            632.5,
+            589.4
+          ],
+          "afterMs": [
+            443.8,
+            459,
+            438.2,
+            412.8,
+            432.7,
+            629.2,
+            447
+          ],
+          "mediansMs": [
+            589.4,
+            443.8
+          ],
+          "fasterPairs": 7
+        },
+        "uploadEvent": {
+          "beforeMs": [
+            202.7,
+            202.9,
+            201.8,
+            194.5,
+            202.8,
+            202.6,
+            202.1
+          ],
+          "afterMs": [
+            143.6,
+            149.2,
+            144.3,
+            131.5,
+            134.9,
+            203.3,
+            154.9
+          ],
+          "mediansMs": [
+            202.6,
+            144.3
+          ],
+          "fasterPairs": 6
+        },
+        "openEnd": {
+          "beforeMs": [
+            205.1,
+            230.8,
+            201.2,
+            194,
+            368.8,
+            295.2,
+            226.8
+          ],
+          "afterMs": [
+            143,
+            148.6,
+            143.2,
+            131,
+            134.4,
+            345.3,
+            151.1
+          ],
+          "mediansMs": [
+            226.8,
+            143.2
+          ],
+          "fasterPairs": 6
+        },
+        "indexReady": {
+          "beforeMs": [
+            471.7,
+            519,
+            468.5,
+            458.8,
+            623.6,
+            547.8,
+            497.6
+          ],
+          "afterMs": [
+            344.1,
+            355.5,
+            348.2,
+            322.2,
+            342.5,
+            543.1,
+            361
+          ],
+          "mediansMs": [
+            497.6,
+            348.2
+          ],
+          "fasterPairs": 7
+        },
+        "sheetEnd": {
+          "beforeMs": [
+            493.4,
+            541.2,
+            492.8,
+            478.8,
+            649.1,
+            569.1,
+            518.1
+          ],
+          "afterMs": [
+            375.6,
+            378.8,
+            369.9,
+            344.5,
+            367,
+            564,
+            381.9
+          ],
+          "mediansMs": [
+            518.1,
+            375.6
+          ],
+          "fasterPairs": 7
+        },
+        "layout": {
+          "beforeMs": [
+            355.961,
+            391.517,
+            356.744,
+            350.325,
+            369.47,
+            351.142,
+            378.104
+          ],
+          "afterMs": [
+            280.207,
+            280.852,
+            281.827,
+            279.319,
+            280.574,
+            285.684,
+            282.102
+          ],
+          "mediansMs": [
+            356.744,
+            280.852
+          ],
+          "fasterPairs": 7
+        },
+        "styleRecalc": {
+          "beforeMs": [
+            47.154,
+            57.436,
+            49.548,
+            46.813,
+            58.923,
+            53.473,
+            50.834
+          ],
+          "afterMs": [
+            56.228,
+            54.956,
+            50.2,
+            48.834,
+            48.83,
+            58.192,
+            47.283
+          ],
+          "mediansMs": [
+            50.834,
+            50.2
+          ],
+          "fasterPairs": 3
+        },
+        "javascript": {
+          "beforeMs": [
+            6.26,
+            7.279,
+            6.557,
+            7.35,
+            7.585,
+            6.397,
+            6.57
+          ],
+          "afterMs": [
+            8.156,
+            6.575,
+            6.231,
+            6.562,
+            6.28,
+            6.81,
+            8.466
+          ],
+          "mediansMs": [
+            6.57,
+            6.575
+          ],
+          "fasterPairs": 4
+        },
+        "afterSheet": {
+          "beforeMs": [
+            61.3,
+            69.4,
+            62.2,
+            65.8,
+            68.3,
+            56.2,
+            64.3
+          ],
+          "afterMs": [
+            60.9,
+            70.4,
+            60.7,
+            60.8,
+            59,
+            57.5,
+            58.0
+          ],
+          "mediansMs": [
+            64.3,
+            60.7
+          ],
+          "fasterPairs": 5
+        },
+        "responseBodies": {
+          "beforeMs": [
+            2.7,
+            3.2,
+            2.4,
+            2.2,
+            4.5,
+            2.8,
+            2.3
+          ],
+          "afterMs": [
+            3.6,
+            3.3,
+            2.8,
+            2.7,
+            4.6,
+            3.6,
+            2.5
+          ],
+          "mediansMs": [
+            2.7,
+            3.3
+          ],
+          "fasterPairs": 0
+        }
+      }
+    },
+    {
+      "format": "csv",
+      "rows": 1000000,
+      "sourceSHA256": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "pairs": 5,
+      "settleMs": 0,
+      "verifiedDataRowsPerSample": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "metrics": {
+        "coverage": {
+          "beforeMs": [
+            732,
+            744.9,
+            857.5,
+            739.3,
+            751.7
+          ],
+          "afterMs": [
+            709.8,
+            723.6,
+            702.7,
+            716.9,
+            781
+          ],
+          "mediansMs": [
+            744.9,
+            716.9
+          ],
+          "fasterPairs": 4
+        },
+        "first": {
+          "beforeMs": [
+            732,
+            744.9,
+            857.5,
+            739.3,
+            751.7
+          ],
+          "afterMs": [
+            709.8,
+            723.6,
+            702.7,
+            716.9,
+            780.9
+          ],
+          "mediansMs": [
+            744.9,
+            716.9
+          ],
+          "fasterPairs": 4
+        },
+        "nextFrame": {
+          "beforeMs": [
+            764.1,
+            780.3,
+            865.8,
+            774.2,
+            781.6
+          ],
+          "afterMs": [
+            739.5,
+            750,
+            730.1,
+            749,
+            818.7
+          ],
+          "mediansMs": [
+            780.3,
+            749
+          ],
+          "fasterPairs": 4
+        },
+        "uploadEvent": {
+          "beforeMs": [
+            303.2,
+            303.5,
+            304.2,
+            217.6,
+            306.4
+          ],
+          "afterMs": [
+            219.5,
+            253.8,
+            261.1,
+            213.7,
+            261.4
+          ],
+          "mediansMs": [
+            303.5,
+            253.8
+          ],
+          "fasterPairs": 5
+        },
+        "openEnd": {
+          "beforeMs": [
+            352.9,
+            355.2,
+            446.3,
+            338.9,
+            361.5
+          ],
+          "afterMs": [
+            238.4,
+            253,
+            260.4,
+            245.9,
+            260.6
+          ],
+          "mediansMs": [
+            355.2,
+            253
+          ],
+          "fasterPairs": 5
+        },
+        "indexReady": {
+          "beforeMs": [
+            637.8,
+            650.7,
+            751.4,
+            641.7,
+            658
+          ],
+          "afterMs": [
+            476,
+            488.8,
+            498.6,
+            479.8,
+            523.3
+          ],
+          "mediansMs": [
+            650.7,
+            488.8
+          ],
+          "fasterPairs": 5
+        },
+        "sheetEnd": {
+          "beforeMs": [
+            660,
+            677,
+            789.3,
+            667.4,
+            681.7
+          ],
+          "afterMs": [
+            500.9,
+            513.2,
+            524.8,
+            508.7,
+            551.7
+          ],
+          "mediansMs": [
+            677,
+            513.2
+          ],
+          "fasterPairs": 5
+        },
+        "layout": {
+          "beforeMs": [
+            469.092,
+            475.241,
+            521.899,
+            486.194,
+            470.055
+          ],
+          "afterMs": [
+            397.718,
+            406.682,
+            419.371,
+            395.62,
+            424.079
+          ],
+          "mediansMs": [
+            475.241,
+            406.682
+          ],
+          "fasterPairs": 5
+        },
+        "styleRecalc": {
+          "beforeMs": [
+            69.962,
+            68.906,
+            57.984,
+            70.983,
+            67.349
+          ],
+          "afterMs": [
+            70.126,
+            72.572,
+            74.032,
+            78.893,
+            80.891
+          ],
+          "mediansMs": [
+            68.906,
+            74.032
+          ],
+          "fasterPairs": 0
+        },
+        "javascript": {
+          "beforeMs": [
+            8.133,
+            7.899,
+            8.482,
+            8.535,
+            9.109
+          ],
+          "afterMs": [
+            8.62,
+            7.823,
+            7.538,
+            8.018,
+            9.062
+          ],
+          "mediansMs": [
+            8.482,
+            8.018
+          ],
+          "fasterPairs": 4
+        },
+        "afterSheet": {
+          "beforeMs": [
+            72,
+            67.9,
+            68.2,
+            71.9,
+            70.0
+          ],
+          "afterMs": [
+            208.9,
+            210.4,
+            177.9,
+            208.2,
+            229.3
+          ],
+          "mediansMs": [
+            70.0,
+            208.9
+          ],
+          "fasterPairs": 0
+        },
+        "responseBodies": {
+          "beforeMs": [
+            3.5,
+            3.1,
+            3.6,
+            3.3,
+            4.6
+          ],
+          "afterMs": [
+            4.8,
+            4.2,
+            3.2,
+            5.6,
+            5.2
+          ],
+          "mediansMs": [
+            3.5,
+            4.8
+          ],
+          "fasterPairs": 1
+        }
+      }
+    },
+    {
+      "format": "xlsx",
+      "rows": 100000,
+      "sourceSHA256": "17cf16ea964db6a26e6b037a30060eabbc9669b54ed1b65d24d03099966aa2b3",
+      "pairs": 3,
+      "settleMs": 750,
+      "verifiedDataRowsPerSample": [
+        51,
+        51,
+        51,
+        51,
+        51,
+        51
+      ],
+      "metrics": {
+        "coverage": {
+          "beforeMs": [
+            963.9,
+            962.7,
+            1032.1
+          ],
+          "afterMs": [
+            891.5,
+            881.6,
+            910.8
+          ],
+          "mediansMs": [
+            963.9,
+            891.5
+          ],
+          "fasterPairs": 3
+        },
+        "first": {
+          "beforeMs": [
+            963.9,
+            962.7,
+            1032
+          ],
+          "afterMs": [
+            891.4,
+            881.6,
+            910.8
+          ],
+          "mediansMs": [
+            963.9,
+            891.4
+          ],
+          "fasterPairs": 3
+        },
+        "nextFrame": {
+          "beforeMs": [
+            988.8,
+            988.7,
+            1087.2
+          ],
+          "afterMs": [
+            916.7,
+            908.1,
+            942.6
+          ],
+          "mediansMs": [
+            988.8,
+            916.7
+          ],
+          "fasterPairs": 3
+        },
+        "uploadEvent": {
+          "beforeMs": [
+            103.6,
+            103.2,
+            102.5
+          ],
+          "afterMs": [
+            109.1,
+            107.5,
+            104.7
+          ],
+          "mediansMs": [
+            103.2,
+            107.5
+          ],
+          "fasterPairs": 0
+        },
+        "openEnd": {
+          "beforeMs": [
+            398.8,
+            393.2,
+            435.6
+          ],
+          "afterMs": [
+            363,
+            354.1,
+            361.7
+          ],
+          "mediansMs": [
+            398.8,
+            361.7
+          ],
+          "fasterPairs": 3
+        },
+        "indexReady": {
+          "beforeMs": [
+            620.1,
+            616.8,
+            667.9
+          ],
+          "afterMs": [
+            547.1,
+            532.9,
+            543.2
+          ],
+          "mediansMs": [
+            620.1,
+            543.2
+          ],
+          "fasterPairs": 3
+        },
+        "sheetEnd": {
+          "beforeMs": [
+            643.4,
+            640.9,
+            691.1
+          ],
+          "afterMs": [
+            572.1,
+            558.1,
+            566.9
+          ],
+          "mediansMs": [
+            643.4,
+            566.9
+          ],
+          "fasterPairs": 3
+        },
+        "layout": {
+          "beforeMs": [
+            306.016,
+            307.68,
+            319.273
+          ],
+          "afterMs": [
+            268.704,
+            259.279,
+            260.778
+          ],
+          "mediansMs": [
+            307.68,
+            260.778
+          ],
+          "fasterPairs": 3
+        },
+        "styleRecalc": {
+          "beforeMs": [
+            65.661,
+            66.94,
+            93.308
+          ],
+          "afterMs": [
+            67.885,
+            68.309,
+            80.081
+          ],
+          "mediansMs": [
+            66.94,
+            68.309
+          ],
+          "fasterPairs": 1
+        },
+        "javascript": {
+          "beforeMs": [
+            8.743,
+            7.512,
+            10.427
+          ],
+          "afterMs": [
+            7.409,
+            8.029,
+            8.121
+          ],
+          "mediansMs": [
+            8.743,
+            8.029
+          ],
+          "fasterPairs": 2
+        },
+        "afterSheet": {
+          "beforeMs": [
+            320.5,
+            321.8,
+            341.0
+          ],
+          "afterMs": [
+            319.4,
+            323.5,
+            343.9
+          ],
+          "mediansMs": [
+            321.8,
+            323.5
+          ],
+          "fasterPairs": 1
+        },
+        "responseBodies": {
+          "beforeMs": [
+            4.0,
+            4.2,
+            3.8
+          ],
+          "afterMs": [
+            4.4,
+            4.4,
+            4.4
+          ],
+          "mediansMs": [
+            4.0,
+            4.4
+          ],
+          "fasterPairs": 0
+        },
+        "stylesHTTP": {
+          "beforeMs": [
+            3.0,
+            2.5,
+            2.6
+          ],
+          "afterMs": [
+            3.5,
+            3.7,
+            3.5
+          ],
+          "mediansMs": [
+            2.6,
+            3.5
+          ],
+          "fasterPairs": 0
+        }
+      }
+    }
+  ],
+  "diagnosticMethod": "Separate seven paired temporary server probes using old versus new UI and recent-file timestamp encoding. All probe measurements are diagnostic. receive includes upload, file write and concurrent hashing. Server intervals overlap.",
+  "diagnostic": {
+    "format": "csv",
+    "rows": 1000000,
+    "sourceSHA256": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+    "pairs": 7,
+    "settleMs": 750,
+    "verifiedDataRowsPerSample": null,
+    "metrics": {
+      "coverage": {
+        "beforeMs": [
+          685.7,
+          657.4,
+          560,
+          660,
+          751.6,
+          761.9,
+          728.6
+        ],
+        "afterMs": [
+          568.1,
+          435.8,
+          443.6,
+          606.8,
+          705.6,
+          504.2,
+          502.5
+        ],
+        "mediansMs": [
+          685.7,
+          504.2
+        ],
+        "fasterPairs": 7
+      },
+      "first": {
+        "beforeMs": [
+          685.7,
+          657.4,
+          559.9,
+          660,
+          751.6,
+          761.9,
+          728.6
+        ],
+        "afterMs": [
+          568.1,
+          435.8,
+          443.6,
+          606.8,
+          705.6,
+          504.2,
+          502.4
+        ],
+        "mediansMs": [
+          685.7,
+          504.2
+        ],
+        "fasterPairs": 7
+      },
+      "nextFrame": {
+        "beforeMs": [
+          693.1,
+          665.1,
+          571.3,
+          671.1,
+          764.8,
+          772.7,
+          741.1
+        ],
+        "afterMs": [
+          576,
+          443.2,
+          451.6,
+          618.2,
+          716,
+          516.5,
+          511.6
+        ],
+        "mediansMs": [
+          693.1,
+          516.5
+        ],
+        "fasterPairs": 7
+      },
+      "uploadEvent": {
+        "beforeMs": [
+          202.9,
+          202.8,
+          202.5,
+          203.1,
+          257,
+          204.1,
+          203.5
+        ],
+        "afterMs": [
+          203.2,
+          153.1,
+          149.5,
+          179.8,
+          312.7,
+          150.1,
+          163.3
+        ],
+        "mediansMs": [
+          203.1,
+          163.3
+        ],
+        "fasterPairs": 5
+      },
+      "openEnd": {
+        "beforeMs": [
+          335,
+          278.8,
+          221.4,
+          255.7,
+          256.4,
+          275,
+          270.9
+        ],
+        "afterMs": [
+          239.8,
+          152.4,
+          148.6,
+          179,
+          196.4,
+          149.4,
+          162.7
+        ],
+        "mediansMs": [
+          270.9,
+          162.7
+        ],
+        "fasterPairs": 7
+      },
+      "indexReady": {
+        "beforeMs": [
+          594.2,
+          563.7,
+          476.7,
+          549.5,
+          622.6,
+          603.6,
+          591.5
+        ],
+        "afterMs": [
+          475,
+          353.4,
+          356,
+          486.7,
+          568.3,
+          381.2,
+          404.5
+        ],
+        "mediansMs": [
+          591.5,
+          404.5
+        ],
+        "fasterPairs": 7
+      },
+      "sheetEnd": {
+        "beforeMs": [
+          627.6,
+          591.4,
+          498.6,
+          582.4,
+          664.1,
+          639.7,
+          626.6
+        ],
+        "afterMs": [
+          499.7,
+          377.3,
+          380.2,
+          528.2,
+          603.6,
+          412.3,
+          433.4
+        ],
+        "mediansMs": [
+          626.6,
+          433.4
+        ],
+        "fasterPairs": 7
+      },
+      "layout": {
+        "beforeMs": [
+          412.527,
+          422.541,
+          366.389,
+          438.918,
+          506.551,
+          482.179,
+          450.604
+        ],
+        "afterMs": [
+          361.086,
+          276.096,
+          273.955,
+          371.555,
+          344.779,
+          332.316,
+          316.725
+        ],
+        "mediansMs": [
+          438.918,
+          332.316
+        ],
+        "fasterPairs": 7
+      },
+      "styleRecalc": {
+        "beforeMs": [
+          50.321,
+          58.974,
+          48.426,
+          67.002,
+          67.803,
+          80.755,
+          80.938
+        ],
+        "afterMs": [
+          63.424,
+          50.122,
+          48.705,
+          72.975,
+          74.309,
+          67.66,
+          54.67
+        ],
+        "mediansMs": [
+          67.002,
+          63.424
+        ],
+        "fasterPairs": 3
+      },
+      "javascript": {
+        "beforeMs": [
+          7.825,
+          7.851,
+          7.039,
+          8.945,
+          8.573,
+          9.952,
+          9.037
+        ],
+        "afterMs": [
+          8.68,
+          5.974,
+          6.277,
+          10.845,
+          8.833,
+          7.443,
+          6.893
+        ],
+        "mediansMs": [
+          8.573,
+          7.443
+        ],
+        "fasterPairs": 4
+      },
+      "afterSheet": {
+        "beforeMs": [
+          58.1,
+          66.0,
+          61.4,
+          77.6,
+          87.5,
+          122.2,
+          102.0
+        ],
+        "afterMs": [
+          68.4,
+          58.5,
+          63.4,
+          78.6,
+          102.0,
+          91.9,
+          69.1
+        ],
+        "mediansMs": [
+          77.6,
+          69.1
+        ],
+        "fasterPairs": 3
+      },
+      "responseBodies": {
+        "beforeMs": [
+          2.8,
+          3.4,
+          2.0,
+          3.5,
+          3.1,
+          2.9,
+          3.2
+        ],
+        "afterMs": [
+          2.9,
+          2.7,
+          3.0,
+          5.2,
+          4.2,
+          4.1,
+          3.2
+        ],
+        "mediansMs": [
+          3.1,
+          3.2
+        ],
+        "fasterPairs": 1
+      },
+      "writeBusy": {
+        "beforeMs": [
+          17.151,
+          14.605,
+          11.936,
+          16.493,
+          15.634,
+          18.086,
+          17.794
+        ],
+        "afterMs": [
+          19.06,
+          10.22,
+          11.704,
+          13.376,
+          14.78,
+          14.206,
+          11.335
+        ],
+        "mediansMs": [
+          16.493,
+          13.376
+        ],
+        "fasterPairs": 6
+      },
+      "hashBusy": {
+        "beforeMs": [
+          184.108,
+          150.566,
+          105.016,
+          140.369,
+          139.005,
+          150.354,
+          140.175
+        ],
+        "afterMs": [
+          196.057,
+          100.649,
+          93.581,
+          113.745,
+          160.261,
+          95.01,
+          116.525
+        ],
+        "mediansMs": [
+          140.369,
+          113.745
+        ],
+        "fasterPairs": 5
+      },
+      "receive": {
+        "beforeMs": [
+          232.113,
+          174.608,
+          148.767,
+          161.448,
+          163.67,
+          171.827,
+          170.698
+        ],
+        "afterMs": [
+          229.648,
+          142.098,
+          138.829,
+          165.352,
+          182.286,
+          137.904,
+          151.932
+        ],
+        "mediansMs": [
+          170.698,
+          151.932
+        ],
+        "fasterPairs": 5
+      },
+      "fingerprint": {
+        "beforeMs": [
+          0.515,
+          0.509,
+          0.0,
+          0.519,
+          0.997,
+          1.151,
+          0.522
+        ],
+        "afterMs": [
+          0.516,
+          0.998,
+          0.52,
+          0.564,
+          0.644,
+          0.556,
+          0.529
+        ],
+        "mediansMs": [
+          0.519,
+          0.556
+        ],
+        "fasterPairs": 2
+      },
+      "openBook": {
+        "beforeMs": [
+          1.601,
+          1.66,
+          1.093,
+          1.604,
+          1.994,
+          2.776,
+          2.646
+        ],
+        "afterMs": [
+          1.6,
+          2.307,
+          1.594,
+          2.659,
+          2.28,
+          1.637,
+          1.562
+        ],
+        "mediansMs": [
+          1.66,
+          1.637
+        ],
+        "fasterPairs": 3
+      },
+      "indexBuild": {
+        "beforeMs": [
+          72.12,
+          61.737,
+          42.698,
+          59.192,
+          54.341,
+          59.947,
+          54.925
+        ],
+        "afterMs": [
+          50.168,
+          48.544,
+          49.649,
+          66.171,
+          55.159,
+          52.816,
+          46.187
+        ],
+        "mediansMs": [
+          59.192,
+          50.168
+        ],
+        "fasterPairs": 4
+      },
+      "historyEncode": {
+        "beforeMs": [
+          94.088,
+          94.09,
+          62.607,
+          81.626,
+          82.146,
+          90.851,
+          88.525
+        ],
+        "afterMs": [
+          0.523,
+          0.514,
+          0.523,
+          1.205,
+          1.505,
+          0.557,
+          1.545
+        ],
+        "mediansMs": [
+          88.525,
+          0.557
+        ],
+        "fasterPairs": 7
+      },
+      "history": {
+        "beforeMs": [
+          96.667,
+          98.105,
+          65.148,
+          85.529,
+          85.599,
+          93.979,
+          91.473
+        ],
+        "afterMs": [
+          3.658,
+          3.453,
+          3.729,
+          4.91,
+          4.016,
+          3.911,
+          4.15
+        ],
+        "mediansMs": [
+          91.473,
+          3.911
+        ],
+        "fasterPairs": 7
+      },
+      "handler": {
+        "beforeMs": [
+          331.918,
+          275.451,
+          216.143,
+          250.665,
+          252.779,
+          270.417,
+          266.398
+        ],
+        "afterMs": [
+          235.957,
+          148.4,
+          145.222,
+          175.328,
+          191.173,
+          145.512,
+          158.885
+        ],
+        "mediansMs": [
+          266.398,
+          158.885
+        ],
+        "fasterPairs": 7
+      },
+      "sheetHTTP": {
+        "beforeMs": [
+          1.56,
+          1.047,
+          1.142,
+          1.959,
+          1.995,
+          1.992,
+          1.618
+        ],
+        "afterMs": [
+          1.032,
+          1.59,
+          2.932,
+          2.348,
+          2.531,
+          2.068,
+          3.049
+        ],
+        "mediansMs": [
+          1.618,
+          2.348
+        ],
+        "fasterPairs": 1
+      }
+    }
+  },
+  "goMethod": "GOMAXPROCS=4, AB/BA, 400 ms each, 7 pairs. 300000-row search. Each array has ns/op, B/op, allocations/op. Win means lower ns/op.",
+  "goBenchmarks": {
+    "BenchmarkSearchLedgerQueries/value-tail": {
+      "before": [
+        [
+          8825213.0,
+          89267.0,
+          139.0
+        ],
+        [
+          7412025.0,
+          84768.0,
+          139.0
+        ],
+        [
+          7338514.0,
+          83335.0,
+          139.0
+        ],
+        [
+          10716995.0,
+          106173.0,
+          140.0
+        ],
+        [
+          7246335.0,
+          72030.0,
+          139.0
+        ],
+        [
+          8806176.0,
+          84761.0,
+          139.0
+        ],
+        [
+          7322556.0,
+          103788.0,
+          139.0
+        ]
+      ],
+      "after": [
+        [
+          7567288.0,
+          83076.0,
+          158.0
+        ],
+        [
+          7461779.0,
+          83082.0,
+          158.0
+        ],
+        [
+          7500643.0,
+          76042.0,
+          158.0
+        ],
+        [
+          7733253.0,
+          83133.0,
+          158.0
+        ],
+        [
+          7558558.0,
+          77137.0,
+          158.0
+        ],
+        [
+          7639639.0,
+          101489.0,
+          158.0
+        ],
+        [
+          7143961.0,
+          77257.0,
+          158.0
+        ]
+      ],
+      "medians": [
+        [
+          7412025.0,
+          84768.0,
+          139.0
+        ],
+        [
+          7558558.0,
+          83076.0,
+          158.0
+        ]
+      ],
+      "wins": 4
+    },
+    "BenchmarkSearchLedgerQueries/value-sparse": {
+      "before": [
+        [
+          16653806.0,
+          4357811.0,
+          30286.0
+        ],
+        [
+          14203839.0,
+          4220772.0,
+          30284.0
+        ],
+        [
+          14263265.0,
+          4254882.0,
+          30285.0
+        ],
+        [
+          19104048.0,
+          4276333.0,
+          30284.0
+        ],
+        [
+          14328472.0,
+          4363229.0,
+          30286.0
+        ],
+        [
+          15689639.0,
+          4214359.0,
+          30284.0
+        ],
+        [
+          14660787.0,
+          4387334.0,
+          30285.0
+        ]
+      ],
+      "after": [
+        [
+          14864975.0,
+          4203559.0,
+          378.0
+        ],
+        [
+          14172075.0,
+          4269557.0,
+          380.0
+        ],
+        [
+          15096297.0,
+          4303113.0,
+          378.0
+        ],
+        [
+          16464518.0,
+          4254505.0,
+          378.0
+        ],
+        [
+          14277247.0,
+          4224515.0,
+          377.0
+        ],
+        [
+          14303166.0,
+          4245755.0,
+          378.0
+        ],
+        [
+          14728239.0,
+          4189801.0,
+          376.0
+        ]
+      ],
+      "medians": [
+        [
+          14660787.0,
+          4276333.0,
+          30285.0
+        ],
+        [
+          14728239.0,
+          4245755.0,
+          378.0
+        ]
+      ],
+      "wins": 5
+    },
+    "BenchmarkSearchLedgerQueries/value-dense": {
+      "before": [
+        [
+          54648988.0,
+          6361993.0,
+          300287.0
+        ],
+        [
+          50707388.0,
+          6243747.0,
+          300285.0
+        ],
+        [
+          50073162.0,
+          6302551.0,
+          300285.0
+        ],
+        [
+          50963338.0,
+          6362087.0,
+          300286.0
+        ],
+        [
+          48994867.0,
+          6289460.0,
+          300285.0
+        ],
+        [
+          47798933.0,
+          6236763.0,
+          300284.0
+        ],
+        [
+          50152488.0,
+          6183863.0,
+          300282.0
+        ]
+      ],
+      "after": [
+        [
+          43192450.0,
+          5873583.0,
+          825.0
+        ],
+        [
+          42991330.0,
+          5873527.0,
+          825.0
+        ],
+        [
+          45038267.0,
+          5979040.0,
+          828.0
+        ],
+        [
+          52222362.0,
+          5933281.0,
+          828.0
+        ],
+        [
+          43673590.0,
+          6064168.0,
+          833.0
+        ],
+        [
+          49361011.0,
+          5873469.0,
+          825.0
+        ],
+        [
+          51637122.0,
+          5873366.0,
+          824.0
+        ]
+      ],
+      "medians": [
+        [
+          50152488.0,
+          6289460.0,
+          300285.0
+        ],
+        [
+          45038267.0,
+          5873583.0,
+          825.0
+        ]
+      ],
+      "wins": 4
+    },
+    "BenchmarkViewportRead": {
+      "before": [
+        [
+          435646.0,
+          529538.0,
+          93.0
+        ],
+        [
+          451465.0,
+          529278.0,
+          93.0
+        ],
+        [
+          428984.0,
+          529880.0,
+          93.0
+        ],
+        [
+          440934.0,
+          530085.0,
+          93.0
+        ],
+        [
+          435047.0,
+          530285.0,
+          93.0
+        ],
+        [
+          437721.0,
+          529124.0,
+          93.0
+        ],
+        [
+          432109.0,
+          530286.0,
+          93.0
+        ]
+      ],
+      "after": [
+        [
+          432872.0,
+          530349.0,
+          93.0
+        ],
+        [
+          442366.0,
+          530008.0,
+          93.0
+        ],
+        [
+          458590.0,
+          530323.0,
+          93.0
+        ],
+        [
+          566261.0,
+          527961.0,
+          93.0
+        ],
+        [
+          435888.0,
+          529666.0,
+          93.0
+        ],
+        [
+          488132.0,
+          530296.0,
+          93.0
+        ],
+        [
+          509401.0,
+          529785.0,
+          93.0
+        ]
+      ],
+      "medians": [
+        [
+          435646.0,
+          529880.0,
+          93.0
+        ],
+        [
+          458590.0,
+          530008.0,
+          93.0
+        ]
+      ],
+      "wins": 2
+    }
+  }
+}

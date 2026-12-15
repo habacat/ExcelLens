@@ -270,3 +270,34 @@ func TestSearchResumeRejectsGrowingHitBytesBeforeNextRecordCheckpoint(t *testing
 		}
 	}
 }
+
+func TestQuickSearchCapsEscapedBytesAndKeepsStreamingBoundaries(t *testing.T) {
+	isolateTestStorage(t)
+	original := parallelSearchMinRows
+	t.Cleanup(func() { parallelSearchMinRows = original })
+	// Each source value is under 1 MiB. Escaped JSON is over 16 MiB in total.
+	value := "needle" + strings.Repeat("\\", 800<<10)
+	const first = 4096
+	data := strings.Repeat("no,no\n", first-2) + "needle,small\n" + strings.Repeat(value+","+value+"\n", 6) + strings.Repeat("no,no\n", 5000)
+	w, idx := openIndexText(t, "hits.csv", []byte(data))
+	t.Cleanup(idx.ReleaseMapping)
+	for _, threshold := range []int{1, 1 << 30} {
+		parallelSearchMinRows = threshold
+		got, err := w.SearchSheetResumable(t.Context(), idx, "CSV", "needle", "value", 500, SearchCheckpoint{}, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "全量搜索") || got.Complete || got.Truncated {
+			t.Errorf("min %d: quick result leaked as success %v %d", threshold, err, len(got.Matches))
+		}
+		var refs []string
+		var boundaries []int
+		err = w.StreamSearchCheckpoints(t.Context(), idx, "CSV", "needle", "value", 0, func(h SearchResult) error {
+			refs = append(refs, h.Ref)
+			if len(refs) > 1 && h.Value != value {
+				t.Fatal("stream clipped a value", h.Ref)
+			}
+			return nil
+		}, func(n int, done bool) error { boundaries = append(boundaries, n); return nil }, nil)
+		if err != nil || len(refs) != 13 || refs[0] != "A4095" || refs[1] != "A4096" || refs[12] != "B4101" || !reflect.DeepEqual(boundaries, []int{4095, 4096, 4097, 4098, 4099, 4100, 4101, 8192, 9101}) {
+			t.Fatal(threshold, err, refs, boundaries)
+		}
+	}
+}

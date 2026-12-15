@@ -12,11 +12,13 @@ import { decodeSheetPreview, decodeSheetViewport } from '../core/viewport-respon
 import { CellPresenter } from './cell-view.ts';
 import { fontStack } from './display-font.ts';
 import {
+  effectiveFreeze,
   invalidateGridClientSize,
   readGridClientSize,
   refreshGridClientSize,
 } from './freeze.ts';
-import { BASE_ROW, Geometry } from './geometry.ts';
+import { loadSheetGeometry } from './columns.ts';
+import { BASE_COL, BASE_ROW, Geometry } from './geometry.ts';
 import { GridAppearance } from './grid-appearance.ts';
 import { GridSizing } from './grid-sizing.ts';
 import type { SelectionHighlight } from './multi-selection.ts';
@@ -92,6 +94,17 @@ interface GridWorkJob {
 
 interface BrowserScheduler {
   postTask?(callback: () => void, options?: { readonly priority?: string }): Promise<void>;
+}
+
+function visibleColumns(hidden: ReadonlySet<number>, limit: number): RowVisibility | null {
+  if (!hidden.size) return null;
+  const ranges: { min: number; max: number }[] = [];
+  for (const col of [...hidden].filter((c) => c <= limit).sort((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last?.max === col - 1) last.max = col;
+    else ranges.push({ min: col, max: col });
+  }
+  return new RowVisibility(limit, ranges);
 }
 
 export class ViewportPipeline {
@@ -441,13 +454,7 @@ export class ViewportPipeline {
     if (!S.hiddenColumns.size) return null;
     const key = `${geometry.cols.version}|${S.maxCol}`;
     if (this.columnVisibilityKey !== key) {
-      const ranges: { min: number; max: number }[] = [];
-      for (const col of [...S.hiddenColumns].filter((c) => c <= S.maxCol).sort((a, b) => a - b)) {
-        const last = ranges.at(-1);
-        if (last?.max === col - 1) last.max = col;
-        else ranges.push({ min: col, max: col });
-      }
-      this.columnVisibility = new RowVisibility(S.maxCol, ranges);
+      this.columnVisibility = visibleColumns(S.hiddenColumns, S.maxCol);
       this.columnVisibilityKey = key;
     }
     return this.columnVisibility;
@@ -528,28 +535,51 @@ export class ViewportPipeline {
     const { S, motion, getFrozenPanes } = this.d;
     const grid = requireEl('grid');
     const gridSize = readGridClientSize(grid);
-    const pinned = getFrozenPanes().effective();
-    const w = Math.max(1, gridSize.width - this.rowHeadWidth);
-    const h = Math.max(1, gridSize.height - this.headerHeight());
-    const top = candidate ? 0 : this.getVirtualScrollTop();
-    const left = candidate ? 0 : grid.scrollLeft;
-    const ph = this.sourceRowTop(pinned.rows + 1);
-    const pw = this.colLeft(pinned.cols + 1);
+    const config = candidate?.config;
     const filtered = candidate ? Boolean(candidate.filterId) : S.filtered;
     const rows = candidate ? candidate.rows : S.rowView;
-    const rowOrder = filtered ? null : candidate?.visibility ?? S.rowVisibility;
-    const colOrder = this.columnOrder();
+    const visibility = candidate?.visibility ?? S.rowVisibility;
+    const rowOrder = filtered ? null : visibility;
+    const scale = (config?.zoom ?? S.zoom) / 100;
+    const ratio = window.devicePixelRatio || 1;
+    const header = this.snapPixel(HEADER_BASE * scale);
+    const freeze = config?.freeze ?? S.freeze;
+    let geometry = this.d.geometry;
+    let colOrder: RowVisibility | null;
+    // A named view can have an entirely different first screen. Measure it
+    // off-grid so the visible geometry and column cache stay usable on failure.
+    if (config || (candidate && visibility?.hidden !== S.rowVisibility?.hidden &&
+      (visibility?.hidden.length || S.rowVisibility?.hidden.length))) {
+      geometry = new Geometry(geometry.rows.max, geometry.cols.max);
+      const layout = config?.layout ?? { rows: S.rowSizes, cols: S.columnWidths,
+        columnMode: S.columnMode, columnVisibility: S.columnOverrides };
+      const hidden = loadSheetGeometry(geometry, S, layout, this.d.sourceColLimit(), BASE_ROW, BASE_COL);
+      geometry.rows.setHidden(visibility?.hidden);
+      colOrder = visibleColumns(hidden, S.maxCol);
+    } else {
+      colOrder = this.columnOrder();
+    }
+    const pinned = candidate ? effectiveFreeze(freeze, gridSize, header, this.rowHeadWidth,
+      (i) => geometry.rows.paintSize(i, scale, ratio), (i) => geometry.cols.paintSize(i, scale, ratio))
+      : getFrozenPanes().effective();
+    const w = Math.max(1, gridSize.width - this.rowHeadWidth);
+    const h = Math.max(1, gridSize.height - header);
+    const top = candidate ? 0 : this.getVirtualScrollTop();
+    const left = candidate ? 0 : grid.scrollLeft;
+    const ph = geometry.rows.paintOffset(pinned.rows + 1, scale, ratio);
+    const pw = geometry.cols.paintOffset(pinned.cols + 1, scale, ratio);
     const rowCount = filtered
       ? this.filteredBodyCount(candidate, pinned.rows)
       : rowOrder?.count(1, S.maxRow) ?? S.maxRow;
     if (!candidate && filtered) S.filterTotal = rowCount;
     const colCount = colOrder ? colOrder.length : S.maxCol;
     const rowRank = (px: number): number => {
-      const row = this.rowAtOffset(px, filtered);
+      const row = filtered ? Math.max(1, Math.floor(px / (geometry.rows.base * scale)) + 1)
+        : geometry.rows.at(Math.max(0, px) / scale);
       return Math.min(rowCount || 1, rowOrder ? rowOrder.before(row) + 1 : row);
     };
     const colRank = (px: number): number => {
-      const col = this.colAtOffset(px);
+      const col = geometry.cols.at(Math.max(0, px) / scale);
       return Math.min(colCount || 1, colOrder ? colOrder.before(col) + 1 : col);
     };
     const y0 = top + (filtered ? 0 : ph);
@@ -569,13 +599,14 @@ export class ViewportPipeline {
       y: top,
       physical: candidate ? 0 : grid.scrollTop,
       w: w + this.rowHeadWidth,
-      h: h + this.headerHeight(),
+      h: h + header,
       pinned,
       ph,
       pw,
     };
     const base = {
       position,
+      freeze,
       book: S.book,
       workbookKey: S.workbookKey,
       sheet: S.sheet,
@@ -638,11 +669,11 @@ export class ViewportPipeline {
     const headCol = Math.max(1, Math.round(aheadC));
     let tileRows = Math.min(
       96,
-      Math.max(32, Math.ceil(h / Math.max(10, this.rowHeight()) / 16) * 32),
+      Math.max(32, Math.ceil(h / Math.max(10, geometry.rows.base * scale) / 16) * 32),
     );
     const tileCols = Math.min(
       48,
-      Math.max(16, Math.ceil(w / Math.max(16, this.colWidth()) / 12) * 16),
+      Math.max(16, Math.ceil(w / Math.max(16, geometry.cols.base * scale) / 12) * 16),
     );
     while (tileRows * tileCols * this.bytesPerCell > VIEWPORT_CACHE_BUDGET / 8 && tileRows > 4) {
       tileRows = Math.ceil(tileRows / 2);
@@ -666,7 +697,7 @@ export class ViewportPipeline {
 
   private mergeParts(req: ViewportRequest) {
     if (req.mergeParts) return req.mergeParts;
-    const { S, mergedCells } = this.d;
+    const { mergedCells } = this.d;
     const groups = new Map<number, Set<number>>();
     const anchors = new Map<number, number[]>();
     const right = req.selectedCols?.at(-1) ?? req.startCol + req.cols - 1;
@@ -677,7 +708,7 @@ export class ViewportPipeline {
         req.mountColStart ?? req.startCol,
         right,
       )) {
-        if (!this.activeMerge(m.row, m.col, req) || S.hiddenColumns.has(m.col)) continue;
+        if (!this.activeMerge(m.row, m.col, req) || req.colOrder?.visible(m.col) === false) continue;
         if (m.row < req.displayStart || m.col < req.startCol) {
           let list = anchors.get(m.row);
           if (!list) {
@@ -690,7 +721,7 @@ export class ViewportPipeline {
           for (const c of [m.col, m.endCol]) {
             if (
               (req.rowOrder && !req.rowOrder.visible(r)) ||
-              S.hiddenColumns.has(c) ||
+              req.colOrder?.visible(c) === false ||
               (r >= req.displayStart && r <= req.displayEnd && c >= req.startCol && c <= right)
             ) {
               continue;
@@ -790,7 +821,7 @@ export class ViewportPipeline {
     const add = (list: TileJobItem[], r: number, c: number): void => {
       const band = this.viewportBand(request, r, r + tileRows - 1, c, c + tileCols - 1);
       const key = this.viewportKey(band);
-      const hit = tiles.find(key, band, !staged);
+      const hit = staged && S.tilesSkippedConditional ? null : tiles.find(key, band, !staged);
       if (hit) {
         if (list === current) resident.push(hit);
       } else {
@@ -800,7 +831,7 @@ export class ViewportPipeline {
     if (needCurrent) {
       for (const band of this.mergeParts(request).parts) {
         const key = this.viewportKey(band);
-        const hit = tiles.find(key, band, !staged);
+        const hit = staged && S.tilesSkippedConditional ? null : tiles.find(key, band, !staged);
         if (hit) resident.push(hit);
         else current.push({ key, request: band, sheet, epoch: S.sheetEpoch });
       }
@@ -1189,12 +1220,12 @@ export class ViewportPipeline {
   private async readViewportTile(
     job: TileJobItem,
     signal: AbortSignal,
-    staged = false,
+    stagedStyles?: boolean,
   ): Promise<TileCacheEntry | undefined> {
     const { S, api, tiles, motion } = this.d;
     const request = job.request;
     const t = performance.now();
-    const withConditional = S.showStyles;
+    const withConditional = stagedStyles ?? S.showStyles;
     const params = new URLSearchParams({
       sheet: job.sheet,
       limit: String(request.limit),
@@ -1231,9 +1262,9 @@ export class ViewportPipeline {
     ) {
       throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
     }
-    if (!withConditional && S.showStyles) return undefined;
+    if (stagedStyles === undefined && !withConditional && S.showStyles) return undefined;
     const entry = prepareTile(data, request);
-    if (staged) return entry;
+    if (stagedStyles !== undefined) return entry;
     if (!job.foreground && entry.bytes > VIEWPORT_CACHE_BUDGET / 4) return undefined;
     if (!withConditional) S.tilesSkippedConditional = true;
     tiles.admit(job.key, entry);
@@ -1264,9 +1295,9 @@ export class ViewportPipeline {
   async prepareFilterViewport(candidate: FilterViewport, signal?: AbortSignal): Promise<() => void> {
     const { S, tiles } = this.d;
     const request = this.getViewportRequest(candidate);
-    const withConditional = S.showStyles;
+    const withConditional = candidate.config?.showStyles ?? S.showStyles;
     const scheduler = new ViewportScheduler<TileJobItem, TileCacheEntry | undefined>(
-      (job, abort) => this.readViewportTile(job, abort, true),
+      (job, abort) => this.readViewportTile(job, abort, withConditional),
     );
     const cancel = (): void => scheduler.reset();
     signal?.throwIfAborted();
@@ -1276,7 +1307,7 @@ export class ViewportPipeline {
       await S.stylesReady;
       signal?.throwIfAborted();
       const entry = this.projectViewport(request, received);
-      if (!entry || withConditional !== S.showStyles || request.context !== this.viewportContext()) {
+      if (!entry || request.context !== this.viewportContext()) {
         throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
       }
       return () => {
@@ -1473,7 +1504,7 @@ export class ViewportPipeline {
     if (!range) return null;
     const order = request ? request.rowOrder : S.rowVisibility;
     if (order && !order.visible(range.row)) return null;
-    const { rows, cols } = S.freeze;
+    const { rows, cols } = request?.freeze ?? S.freeze;
     if ((range.row <= rows && range.endRow > rows) || (range.col <= cols && range.endCol > cols)) {
       return null;
     }

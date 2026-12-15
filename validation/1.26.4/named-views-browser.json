@@ -1,0 +1,18 @@
+{
+  "version": "1.26.4",
+  "result": "PASS",
+  "desktopManualAcceptance": false,
+  "checks": [
+    "R36 forced header 3 ignored for headerless filter",
+    "the actual UI saves committed predicates and natural sorting together with row heights, column widths, hidden columns, font, zoom, formula view and frozen panes",
+    "R37 failed first screen retained previous layout and data",
+    "applying an unfiltered view restores all data and display controls; reapplying the saved view runs a fresh query whose complete natural row order and source coordinates match the saved rules",
+    "cancelling a late start reclaims its completed server result without replacing the active view; source validation failure also keeps the active filter and layout",
+    "updating keeps the applied query and complete layout; source-like view names render as text; reload retains the catalog without automatically running a saved query; deletion removes only its selected configuration",
+    "A failed cross-sheet first screen restores the prior sheet, selected address, layout and rows before retry",
+    "TXT sticky field headers are reconstructed from the actual saved source row; a view applied from another XLSX sheet returns to its bound sheet and preserves exact native numeric comparisons"
+  ],
+  "errors": [],
+  "sourceSHA256": "7fd267c9f432e7d3f41550e1aec95991d01a410db8c6a411ebbf5ac2cf59ead8",
+  "sourceUnchanged": true
+}

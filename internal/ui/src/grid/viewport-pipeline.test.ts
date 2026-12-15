@@ -253,7 +253,7 @@ test('loadStylePalette resolving during initial preview repaints preview cells w
 
     let resolveStyles: ((value: StylesResponse) => void) | undefined;
     const deps = makeDefaultViewportPipelineDeps({
-      api: async <T = unknown>(url: string): Promise<T> => {
+      api: async <T = unknown>(url: string) => {
         if (url === '/api/styles') {
           return (await new Promise<StylesResponse>((resolve) => {
             resolveStyles = resolve;
@@ -346,4 +346,42 @@ test('preparing a filtered first viewport keeps the current cells visible and re
   } finally {
     dom.restore();
   }
+});
+
+test('named view requests use its effective freeze, hidden columns, zoom and style mode without live mutations', async () => {
+  const dom = installDom({ fromIndexHtml: true });
+  try {
+    const calls: URLSearchParams[] = [];
+    const deps = makeDefaultViewportPipelineDeps({
+      api: async <T = unknown>(url: string): Promise<T> => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        calls.push(params);
+        throw new Error(`planned ${String(params.get('filterId'))}`);
+      },
+    });
+    const { S, geometry } = deps;
+    S.sheet = 'A';
+    S.indexReady = true;
+    S.maxRow = S.maxCol = 100;
+    S.showStyles = true;
+    const pipeline = new ViewportPipeline(deps);
+    const grid = document.getElementById('grid') as HTMLElement;
+    Object.defineProperty(grid, 'clientHeight', { value: 400 });
+    Object.defineProperty(grid, 'clientWidth', { value: 780 });
+    const revision = geometry.version;
+    await assert.rejects(pipeline.prepareFilterViewport({ filterId: 'new', matchedRows: 8, rows: null,
+      config: { freeze: { rows: 3, cols: 0 }, layout: { rows: { 1: 120 }, cols: {}, font: '',
+        columnMode: 'original', columnVisibility: { 2: true } }, zoom: 175, showStyles: false,
+        showFormulas: false, table: null },
+    }), /planned new/);
+    assert.ok(calls.length);
+    assert.equal(calls[0]?.get('excludeThroughRow'), '1');
+    assert.equal(calls[0].get('conditional'), '0');
+    assert.ok(calls[0].get('columns')?.startsWith('1,3,4'));
+    assert.equal(geometry.version, revision);
+    assert.equal(S.zoom, 100);
+    assert.equal(S.hiddenColumns.size, 0);
+    assert.equal(S.tilesSkippedConditional, false);
+    assert.equal(S.showStyles, true);
+  } finally { dom.restore(); }
 });

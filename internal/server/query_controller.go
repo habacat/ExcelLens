@@ -199,6 +199,8 @@ type DistinctCache struct {
 }
 
 type SearchJob struct {
+	quickLimit  bool
+	matchBytes  int64
 	charge      *querycache.Lease
 	Full        bool
 	Ticket      string
@@ -228,12 +230,23 @@ type SearchJob struct {
 	checkpoint  *taskCheckpointRun
 }
 
+func (job *SearchJob) rejectQuickLimitLocked() {
+	job.Status, job.Error, job.quickLimit = "error", searchresults.ErrQuickLimit.Error(), true
+	job.Matches, job.Truncated = nil, false
+}
+
 // A quick result is held for polling, reuse and background handoff. Disk
 // searches have their own file quota. Caller owns the job or holds job.mu.
 func (job *SearchJob) retainMatchesLocked() bool {
 	if job.Full || job.charge != nil || len(job.Matches) == 0 {
 		return true
 	}
+	weight, err := searchresults.ChargeQuick(0, job.Matches)
+	if err != nil || len(job.Matches) > formats.QuickSearchHits {
+		job.rejectQuickLimitLocked()
+		return false
+	}
+	job.matchBytes = weight
 	size := int64(1024+len(job.Query)) + int64(cap(job.Matches))*int64(unsafe.Sizeof(workbook.SearchResult{}))
 	for _, hit := range job.Matches {
 		size += int64(len(hit.Ref) + len(hit.Value) + len(hit.Formula) + len(hit.Sheet) + 64)

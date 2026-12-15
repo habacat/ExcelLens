@@ -102,8 +102,8 @@ func (w *Workbook) searchAdvancedResumable(ctx context.Context, idx *SheetIndex,
 		return r
 	}
 	if !isODS && total-state.Next >= parallelSearchMinRows && runtime.GOMAXPROCS(0) > 1 {
-		return runParallelSearchChunks(ctx, idx.XMLPath, total, state.Next, limit, state, save, progress, stream, budget, 120*time.Millisecond,
-			func(ctx context.Context, file *os.File, start, end int, addRow func(int, []SearchResult) bool) searchChunkResult {
+		state, err = runParallelSearchChunks(ctx, idx.XMLPath, total, state.Next, limit, state, save, progress, stream, budget, 120*time.Millisecond,
+			func(ctx context.Context, file *os.File, start, end int, addRow searchBatchRow) searchChunkResult {
 				r := reader(file, end)
 				defer r.stream.release()
 				var one [1]SearchResult
@@ -113,19 +113,30 @@ func (w *Workbook) searchAdvancedResumable(ctx context.Context, idx *SheetIndex,
 							return searchChunkResult{err: err, errPos: pos}
 						}
 					}
+					off := idx.RowAt(pos)
+					if off.End-off.Start > formats.SearchBatchBytes {
+						return searchChunkResult{err: errSerialSearchRow, errPos: pos}
+					}
 					hit, found, err := r.read(pos)
 					if err != nil {
 						return searchChunkResult{err: err, errPos: pos}
 					}
 					if found {
 						one[0] = hit
-						if !addRow(pos, one[:]) {
+						if !addRow(pos, one[:], searchHitBytes(hit)) {
 							break
 						}
 					}
 				}
 				return searchChunkResult{}
 			})
+		if err != errSerialSearchRow {
+			return state, err
+		}
+		if err = ctx.Err(); err != nil {
+			return state, err
+		}
+		matches, scanned = state.Matches, state.Next
 	}
 	file, err := os.Open(idx.XMLPath)
 	if err != nil {

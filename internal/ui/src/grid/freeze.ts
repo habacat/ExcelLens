@@ -65,6 +65,31 @@ export function readGridClientSize(grid: HTMLElement): { readonly width: number;
   return { width: grid.clientWidth, height: grid.clientHeight };
 }
 
+export function effectiveFreeze(
+  freeze: WorkbookState['freeze'], size: { readonly width: number; readonly height: number },
+  headerHeight: number, rowHead: number, rowHeight: (i: number) => number, colWidth: (i: number) => number,
+): { readonly rows: number; readonly cols: number } {
+  let rows = 0;
+  let cols = 0;
+  let rowUsed = 0;
+  let colUsed = 0;
+  const heightLimit = freeze.rows ? size.height - headerHeight - 105 : 0;
+  const widthLimit = freeze.cols ? size.width - rowHead - 230 : 0;
+  for (let i = 1; i <= freeze.rows; i++) {
+    const size = rowHeight(i);
+    if (rowUsed + size > heightLimit) break;
+    rowUsed += size;
+    rows++;
+  }
+  for (let i = 1; i <= Math.min(freeze.cols, 80); i++) {
+    const size = colWidth(i);
+    if (colUsed + size > widthLimit) break;
+    colUsed += size;
+    cols++;
+  }
+  return { rows, cols };
+}
+
 export interface FrozenPanesOptions {
   readonly state: WorkbookState;
   readonly grid: HTMLElement;
@@ -175,26 +200,9 @@ export class FrozenPanes {
 
   effective(): { readonly rows: number; readonly cols: number } {
     const { state: s, grid, rowHeight, colWidth, headerHeight, rowHead } = this.o;
-    let rows = 0;
-    let cols = 0;
-    let rowUsed = 0;
-    let colUsed = 0;
-    const size = s.freeze.rows || s.freeze.cols ? readGridClientSize(grid) : null;
-    const heightLimit = s.freeze.rows && size ? size.height - headerHeight() - 105 : 0;
-    const widthLimit = s.freeze.cols && size ? size.width - rowHead - 230 : 0;
-    for (let i = 1; i <= s.freeze.rows; i++) {
-      const size = (this.o.sourceRowHeight ?? rowHeight)(i);
-      if (rowUsed + size > heightLimit) break;
-      rowUsed += size;
-      rows++;
-    }
-    for (let i = 1; i <= Math.min(s.freeze.cols, 80); i++) {
-      const size = colWidth(i);
-      if (colUsed + size > widthLimit) break;
-      colUsed += size;
-      cols++;
-    }
-    return { rows, cols };
+    if (!s.freeze.rows && !s.freeze.cols) return { rows: 0, cols: 0 };
+    return effectiveFreeze(s.freeze, readGridClientSize(grid), headerHeight(), rowHead,
+      this.o.sourceRowHeight ?? rowHeight, colWidth);
   }
 
   clearCache(): void {

@@ -260,3 +260,55 @@ func TestWholeWorkbookSearchOrdersResultsAndReportsLastSheetOverflow(t *testing.
 		}
 	}
 }
+
+func TestQuickSearchRejectsCombinedSheetBytesWithoutPublishingPartialMatches(t *testing.T) {
+	isolateTestStorage(t)
+	var rows strings.Builder
+	rows.WriteString(`<sheetData>`)
+	text := "needle" + strings.Repeat("x", 36<<10)
+	for i := 1; i <= 240; i++ {
+		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d" t="inlineStr"><is><t>%s</t></is></c></row>`, i, i, text)
+	}
+	rows.WriteString(`</sheetData>`)
+	file := editWorkbookFixture(t, map[string]string{"First": rows.String(), "Second": rows.String()}, "", "")
+	a := checkpointOpen(t, file)
+	var start struct{ JobID string }
+	request := searchRequest{Sheet: "First", Query: "needle", Mode: "value", Scope: "all"}
+	if err := json.Unmarshal(checkpointCall(t, a, "/api/search/start", request, 200).Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	job := a.searchJobs[start.JobID]
+	checkpointWait(t, job)
+	if job.Status != "error" || len(job.Matches) != 0 || !strings.Contains(job.Error, "全量搜索") {
+		t.Fatal(job.Status, len(job.Matches), job.Error)
+	}
+	res := featureCall(t, a, "GET", "/api/search/status?id="+job.ID, "")
+	if res.Body.Len() > 4096 || !strings.Contains(res.Body.String(), "全量搜索") {
+		t.Fatal("wrong HTTP error", res.Body.Len())
+	}
+	if _, err := os.Stat(searchCachePath(a.currentWorkbook(), "First", "needle", "value", "all")); !os.IsNotExist(err) {
+		t.Fatal("cached incomplete matches", err)
+	}
+}
+
+func TestQuickWorkbookStopsAtOrderedLimitBeforeOversizeSpeculativeCell(t *testing.T) {
+	isolateTestStorage(t)
+	var first strings.Builder
+	first.WriteString(`<sheetData>`)
+	for i := 1; i < 500; i++ {
+		fmt.Fprintf(&first, `<row r="%d"><c r="A%d" t="inlineStr"><is><t>needle</t></is></c></row>`, i, i)
+	}
+	first.WriteString(`</sheetData>`)
+	second := `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>needle 500</t></is></c><c r="B1" t="inlineStr"><is><t>needle` + strings.Repeat(`>`, 3<<20) + `</t></is></c></row></sheetData>`
+	a := checkpointOpen(t, editWorkbookFixture(t, map[string]string{"First": first.String(), "Second": second}, "", ""))
+	var start struct{ JobID string }
+	request := searchRequest{Sheet: "First", Query: "needle", Mode: "value", Scope: "all"}
+	if err := json.Unmarshal(checkpointCall(t, a, "/api/search/start", request, 200).Body.Bytes(), &start); err != nil {
+		t.Fatal(err)
+	}
+	job := a.searchJobs[start.JobID]
+	checkpointWait(t, job)
+	if job.Status != "done" || !job.Truncated || len(job.Matches) != 500 || job.Matches[499].Value != "needle 500" {
+		t.Fatal(job.Status, job.Truncated, len(job.Matches), job.Error)
+	}
+}

@@ -113,6 +113,11 @@
 }
 
 /* ---------- Base ---------- */
+/* Avoid per-label Latin-to-CJK fallback on first use. The grid keeps its
+   original text metrics, including the source and user-selected fonts. */
+:root:lang(zh-Hans) :is(.appbar, .formula-toolbar, .bottom-bar) {
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
 :root:lang(zh-Hant) {
   --font-ui: "Segoe UI", "Microsoft JhengHei UI", "PingFang TC", "Noto Sans CJK TC", system-ui, sans-serif;
 }

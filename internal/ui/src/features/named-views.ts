@@ -176,6 +176,7 @@ export class NamedViews {
       void this.apply();
     });
     requireButton('namedViewCancel').addEventListener('click', () => this.cancel());
+    this.controls();
   }
 
   private identity(): string {

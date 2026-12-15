@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -190,6 +191,124 @@ func TestReportReaderBindsLaunchAndReindexToPublishedBytes(t *testing.T) {
 			res := analysisRequest(t, a, "POST", "/api/reconcile/report/open", "{\"id\":\"id\"}")
 			if res.Code != 409 {
 				t.Fatal("changed report opened", res.Code)
+			}
+		})
+	}
+}
+
+func TestAuditReportRecentReopenBindsOriginalAndSubsequentReads(t *testing.T) {
+	for _, mode := range []string{"rewrite", "replace", "after-open", "legacy", "no-proof", "ordinary-reopen"} {
+		t.Run(mode, func(t *testing.T) {
+			isolateTestStorage(t)
+			job := &ExportJob{ID: "abcdeff1", ctx: t.Context(), auditReport: true}
+			if err := publishExportFile(job, sourceExportName("book.xlsx", "selection", "版本比较", job.ID, "csv"), func(w io.Writer) error {
+				_, err := io.WriteString(w, "a,b\n1,2\n")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			job.complete(1)
+			a, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.exports[job.ID] = job
+			res := analysisRequest(t, a, "POST", "/api/reconcile/report/open", `{"id":"abcdeff1"}`)
+			delete(a.exports, job.ID)
+			a.Close()
+			if res.Code != 200 {
+				t.Fatal(res.Code, res.Body)
+			}
+			history := readRecents()
+			if len(history.Items) != 1 {
+				t.Fatal(history)
+			}
+			item := history.Items[0]
+			b, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			reopen := func() int {
+				return analysisRequest(t, b, "POST", "/api/recent", `{"action":"open","id":"`+item.ID+`"}`).Code
+			}
+			swap := func() {
+				if mode == "replace" {
+					if err := os.Rename(job.FilePath, job.FilePath+".old"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(job.FilePath, []byte("a,b\n9,9\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				when := job.proof.info.ModTime()
+				if err := os.Chtimes(job.FilePath, when, when); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "after-open":
+				if code := reopen(); code != 200 {
+					t.Fatal(code)
+				}
+				wb := b.currentWorkbook()
+				if wb.Fingerprint != item.Fingerprint {
+					t.Fatal("changed identity")
+				}
+				swap()
+				if _, err := wb.BuildIndex(wb.Sheets[0], nil, nil); err == nil {
+					t.Fatal("read unverified bytes after reopen")
+				}
+				if code := reopen(); code != 409 || b.currentWorkbook() != wb {
+					t.Fatal("lost proof on second reopen", code)
+				}
+				return
+			case "ordinary-reopen":
+				// An explicit external open of the same path must not replace
+				// the proof retained for the verified history entry.
+				swap()
+				other, err := New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer other.Close()
+				if err := other.OpenPath(job.FilePath); err != nil {
+					t.Fatal(err)
+				}
+				if again := readRecents().Items[0]; again.AuditProof == "" || again.AuditProof != item.AuditProof || again.Fingerprint != item.Fingerprint {
+					t.Fatal("manual open replaced the verified recent entry")
+				}
+				if list := featureCall(t, other, "GET", "/api/recent", ""); list.Code != 200 || strings.Contains(list.Body.String(), item.AuditProof) {
+					t.Fatal("unexpected proof in recent-file response", list.Code)
+				}
+			case "legacy", "no-proof":
+				data, err := os.ReadFile(recentPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored struct {
+					Version int              `json:"version"`
+					Items   []map[string]any `json:"items"`
+				}
+				if err := json.Unmarshal(data, &stored); err != nil {
+					t.Fatal(err)
+				}
+				delete(stored.Items[0], "auditProof")
+				if mode == "legacy" {
+					delete(stored.Items[0], "sourceKind")
+				}
+				data, err = json.Marshal(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(recentPath(), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				swap()
+			}
+			if code := reopen(); code != 409 || b.currentWorkbook() != nil {
+				t.Fatalf("%s report accepted, HTTP %d", mode, code)
 			}
 		})
 	}

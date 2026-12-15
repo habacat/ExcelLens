@@ -144,7 +144,7 @@ func (a *App) handleOpenAuditReport(w http.ResponseWriter, r *http.Request) {
 		defer unpin()
 		release()
 		child.replaceWorkbook(wb)
-		child.recordRecent(wb)
+		child.recordRecentSource(wb, reportManifest(proof))
 		return nil
 	})
 	if err != nil {

@@ -29,6 +29,7 @@ import type {
   SourceSortKey,
   VisualStyle,
 } from '../contracts/workbook.ts';
+import type { NamedViewConfig } from '../contracts/features.ts';
 import type { RowVisibility } from './row-visibility.ts';
 import type { RichTextCellMeta } from './richtext.ts';
 import type { PresentationNoticeMeta } from './conditional.ts';
@@ -138,6 +139,7 @@ export interface ViewportMergeParts {
 }
 
 export interface ViewportRequest {
+  readonly freeze?: WorkbookState['freeze'];
   readonly context: string;
   readonly book?: string;
   readonly workbookKey?: string;
@@ -230,6 +232,7 @@ export interface ColumnSelectionSpan {
 }
 
 export interface SearchCacheEntry {
+  readonly bytes: number;
   readonly matches: readonly SearchHit[];
   readonly truncated?: boolean;
 }
@@ -250,6 +253,7 @@ export interface SearchSessionState {
 }
 
 export interface FilterViewport {
+  readonly config?: NamedViewConfig;
   readonly filterId: string;
   readonly matchedRows: number;
   readonly rows: RowViewState | null;
@@ -334,7 +338,7 @@ export interface WorkbookState {
   filterTotalsBySheet: Map<string, number>;
   autoFiltersBySheet: Map<string, AutoFilterState | null>;
   sortKeysBySheet: Map<string, SourceSortKey[]>;
-  sortHeaderBySheet: Map<string, number>;
+  queryHeaderBySheet: Map<string, number>;
   lastRulesBySheet: Map<string, SourceFilterRule[]>;
   autoFilter: AutoFilterState | null;
   textHeaderRevision: number;
@@ -461,7 +465,7 @@ export function createInitialWorkbookState(maxRow: number, maxCol: number): Work
     filterTotalsBySheet: new Map(),
     autoFiltersBySheet: new Map(),
     sortKeysBySheet: new Map(),
-    sortHeaderBySheet: new Map(),
+    queryHeaderBySheet: new Map(),
     lastRulesBySheet: new Map(),
     autoFilter: null,
     textHeaderRevision: 0,
@@ -516,4 +520,13 @@ export function createInitialWorkbookState(maxRow: number, maxCol: number): Work
     columnSelection: null,
     columnAnchor: 0,
   };
+}
+
+// Zero is an intentional headerless filter. Only a query without predicates
+// may choose a different header when sorting.
+export function lockedFilterHeader(s: WorkbookState): number | undefined {
+  if (!s.sheet) return undefined;
+  const rules = s.filtered ? s.lastRulesBySheet.get(s.sheet) : undefined;
+  if (!(rules?.length ?? s.autoFilter?.rules.size)) return undefined;
+  return s.queryHeaderBySheet.get(s.sheet) ?? s.autoFilter?.row ?? 0;
 }

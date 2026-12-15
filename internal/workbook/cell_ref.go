@@ -21,6 +21,26 @@ func (r *rowAddresses) address(col, row int) string {
 	return nativeColumnNames[col] + string(r.digits[:r.n])
 }
 
+// A full scan can emit millions of addresses. Pack them in short immutable
+// segments local to the scanner. Reset drops the backing array, so a client
+// retaining a hit never observes later writes. Quick hits own their string.
+func (r *rowAddresses) appendAddress(segment *strings.Builder, col, row int) string {
+	if segment == nil {
+		return r.address(col, row)
+	}
+	if r.n == 0 {
+		r.n = len(strconv.AppendInt(r.digits[:0], int64(row), 10))
+	}
+	if segment.Len() > 0 && segment.Cap()-segment.Len() < len(nativeColumnNames[col])+r.n {
+		segment.Reset()
+		segment.Grow(4096)
+	}
+	start := segment.Len()
+	segment.WriteString(nativeColumnNames[col])
+	segment.Write(r.digits[:r.n])
+	return segment.String()[start:]
+}
+
 func ParseCellRef(ref string) (col, row int, err error) {
 	_, row, col, err = parseCellRef(ref)
 	return

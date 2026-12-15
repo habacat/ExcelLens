@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchresults"
 )
 
 // Next identifies the next immutable source-index position, not a worksheet
@@ -20,18 +21,16 @@ type SearchCheckpoint struct {
 
 type SearchCheckpointSave func(SearchCheckpoint) error
 
-// Persistent searches cannot first accumulate hundreds of huge cell values and
-// only discover the journal limit at the next 4096-record checkpoint. Budget
-// each retained hit before append; ordinary searches keep their prior behavior.
+// In-memory, checkpoint and disk-stream searches have distinct retention rules.
 type searchHitBudget struct {
-	stream  *searchStream
-	hits    int64
-	enabled bool
-	bytes   int64
+	stream     *searchStream
+	hits       int64
+	persistent bool
+	bytes      int64
 }
 
 func newSearchHitBudget(save SearchCheckpointSave, previous []SearchResult, stream *searchStream) (*searchHitBudget, error) {
-	budget := &searchHitBudget{enabled: save != nil && stream == nil, stream: stream}
+	budget := &searchHitBudget{persistent: save != nil, stream: stream}
 	for _, hit := range previous {
 		if err := budget.add(hit); err != nil {
 			return nil, err
@@ -41,7 +40,14 @@ func newSearchHitBudget(save SearchCheckpointSave, previous []SearchResult, stre
 }
 
 func (budget *searchHitBudget) add(hit SearchResult) error {
-	if !budget.enabled {
+	if budget.stream != nil {
+		return nil
+	}
+	if !budget.persistent {
+		budget.bytes += hit.QuickBytes()
+		if budget.bytes > formats.QuickSearchBytes {
+			return searchresults.ErrQuickLimit
+		}
 		return nil
 	}
 	// Six bytes per UTF-8 input byte bounds JSON escaping; the fixed part
@@ -173,7 +179,8 @@ func (w *Workbook) scanSearch(ctx context.Context, idx *SheetIndex, sheet, query
 		return state, err
 	}
 	if state.Complete {
-		return state, nil
+		_, err := newSearchHitBudget(save, state.Matches, stream)
+		return state, err
 	}
 	if mode == "advanced" {
 		return w.searchAdvancedResumable(ctx, idx, sheet, query, limit, state, save, progress, stream)

@@ -368,7 +368,7 @@ export class GridClipboard {
       maxRow: sourceRowLimit(),
       headerRow:
         S.autoFilter?.row ||
-        S.sortHeaderBySheet.get(sheet) ||
+        S.queryHeaderBySheet.get(sheet) ||
         S.source?.tableHeader?.row ||
         1,
       label: localize('ui.gridClipboard.rowsColumns', { sheet, start: points.start, end: points.end, rowCount, colCount }),

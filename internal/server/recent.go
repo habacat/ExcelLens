@@ -24,6 +24,8 @@ import (
 // Browser uploads are kept in ExcelLens's temporary-file directory until the
 // user explicitly cleans that directory. No source workbooks are altered.
 type recentEntry struct {
+	SourceKind     string       `json:"sourceKind,omitempty"`
+	AuditProof     string       `json:"auditProof,omitempty"`
 	ArchivePath    string       `json:"archivePath,omitempty"`
 	ArchiveName    string       `json:"archiveName,omitempty"`
 	ArchiveEntry   int          `json:"archiveEntry,omitempty"`
@@ -148,6 +150,10 @@ func recentDatabasePath(item recentEntry) string {
 }
 
 func (a *App) recordRecent(wb *workbook.Workbook) {
+	a.recordRecentSource(wb, "")
+}
+
+func (a *App) recordRecentSource(wb *workbook.Workbook, auditProof string) {
 	if wb == nil {
 		return
 	}
@@ -160,7 +166,14 @@ func (a *App) recordRecent(wb *workbook.Workbook) {
 	if err != nil {
 		return
 	}
-	item := recentEntry{ID: id, Name: workbookDisplayName(wb), Path: p, Fingerprint: wb.Fingerprint, FileSize: st.Size(), SheetCount: len(wb.Sheets), OpenedAt: time.Now(), Available: true}
+	// Keep the instant in UTC. The browser formats it in the viewer's time zone.
+	// This also avoids initializing local zone data on the first upload.
+	item := recentEntry{ID: id, Name: workbookDisplayName(wb), Path: p, Fingerprint: wb.Fingerprint, FileSize: st.Size(), SheetCount: len(wb.Sheets), OpenedAt: time.Now().UTC(), Available: true}
+	if auditProof != "" {
+		item.SourceKind, item.AuditProof = auditReportKind, auditProof
+	} else if legacyReportPath(p) {
+		item.SourceKind = "file"
+	}
 	if wb.Format == "db-online" {
 		item.Database, item.FileSize = true, wb.DatabaseSnapshotSize()
 	}
@@ -170,6 +183,12 @@ func (a *App) recordRecent(wb *workbook.Workbook) {
 	r := readRecents()
 	for _, existing := range r.Items {
 		if existing.ID == id {
+			// A normal path open cannot refresh the original report proof or
+			// silently relabel a previously verified recent entry as an ordinary CSV.
+			if auditProof == "" && existing.requiresReportProof() {
+				item = existing
+				item.OpenedAt = time.Now().UTC()
+			}
 			item.Pinned = existing.Pinned
 			break
 		}
@@ -205,6 +224,7 @@ func (a *App) handleRecent(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodGet {
 		r := snapshotRecents()
 		for i := range r.Items {
+			r.Items[i].AuditProof = "" // Local verification data is never a browser credential.
 			if recentDatabase(r.Items[i]) {
 				st, err := os.Stat(recentDatabasePath(r.Items[i]))
 				r.Items[i].Available = err == nil && st.Mode().IsRegular()
@@ -270,6 +290,15 @@ func (a *App) handleRecent(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, map[string]any{"pinned": pinned})
 		return
 	case "open":
+		if item.requiresReportProof() {
+			wb, err := a.reopenRecentReport(req.Context(), item)
+			if err != nil {
+				writeMessage(w, http.StatusConflict, "service.recent.reportVerificationFailed")
+				return
+			}
+			a.writeWorkbookStatus(w, wb)
+			return
+		}
 		if !recentDatabase(item) && !workbook.SupportedExtensions(filepath.Ext(item.Path)) {
 			writeMessage(w, 400, "service.recent.fileTypeRecordNotSupported")
 			return

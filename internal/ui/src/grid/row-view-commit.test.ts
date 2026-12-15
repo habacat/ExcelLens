@@ -147,6 +147,7 @@ function setupCommitHarness() {
     S,
     controller,
     rowViews,
+    deps,
     calls,
     cleared,
     installed,
@@ -307,7 +308,7 @@ function confirmedFilter(h: ReturnType<typeof setupCommitHarness>): AutoFilterSt
   h.S.autoFiltersBySheet.set('A', table);
   h.S.lastRulesBySheet.set('A', [old]);
   h.S.sortKeysBySheet.set('A', [{ column: 2, descending: true }]);
-  h.S.sortHeaderBySheet.set('A', 1);
+  h.S.queryHeaderBySheet.set('A', 1);
   return table;
 }
 
@@ -377,7 +378,7 @@ test('filter predicates and sort change only with a ready first viewport, includ
       assert.equal(h.S.autoFiltersBySheet.get('A'), h.S.autoFilter);
       assert.equal(h.S.rowView.id, success ? 'prepared' : 'old-view');
       assert.equal(h.S.sortKeysBySheet.has('A'), !success);
-      assert.equal(h.S.sortHeaderBySheet.has('A'), !success);
+      assert.equal(h.S.queryHeaderBySheet.get('A'), 1);
       assert.deepEqual(released, result === 'error' ? [] : [success ? 'old' : 'new']);
     } finally {
       h.restore();
@@ -401,7 +402,7 @@ test('a failed clear keeps the old filter available, and a retry clears all its 
     assert.equal(h.S.filtered, false);
     assert.equal(h.S.lastRulesBySheet.has('A'), false);
     assert.equal(h.S.sortKeysBySheet.has('A'), false);
-    assert.equal(h.S.sortHeaderBySheet.has('A'), false);
+    assert.equal(h.S.queryHeaderBySheet.has('A'), false);
     assert.deepEqual(h.calls, [{ url: '/api/filter/clear', body: { id: 'old' } }]);
   } finally {
     h.restore();
@@ -429,4 +430,109 @@ test('editing another checklist preserves both bounds of a committed advanced pr
   } finally {
     h.restore();
   }
+});
+
+
+test('sorting and clearing sort preserve the committed range, including advanced filters with no header', async () => {
+  for (const header of [1, 0]) {
+    const h = setupCommitHarness();
+    try {
+      confirmedFilter(h);
+      if (!header) {
+        h.S.autoFilter = null;
+        h.S.queryHeaderBySheet.delete('A');
+      }
+      const sent: number[] = [];
+      h.setApi(async (url, options) => {
+        if (url.endsWith('/start') && typeof options?.body === 'string') {
+          sent.push((JSON.parse(options.body) as {headerRow: number}).headerRow);
+          return { jobId: 'next' };
+        }
+        return { status: 'done', filterId: 'new', matchedRows: 2 };
+      });
+      await h.controller.submitSort([{ column: 2, descending: false }], 3, false);
+      await h.controller.submitSort([], 0, false);
+      assert.deepEqual(sent, [header, header]);
+    } finally { h.restore(); }
+  }
+});
+
+function savedLayout(sheet: string): Parameters<SheetController['applyNamedView']>[0] {
+  return { view: {
+    id: 'saved', name: 'view', ruleVersion: 1, created: '', updated: '',
+    source: { fingerprint: 'book', format: 'xlsx', name: 'f', sheet, sheetPath: '', headerRow: 0, columns: 3, fields: [] },
+    query: { headerRow: 0, rules: [], sortKeys: [] },
+    config: { layout: { rows: { 2: 55 }, cols: { 1: 44 }, font: '', columnMode: 'original', columnVisibility: { 2: true } },
+      freeze: { rows: 2, cols: 1 }, zoom: 135, showStyles: false, showFormulas: true, table: null },
+  } };
+}
+
+test('a cross-sheet failure restores its origin only while it owns the navigation', async () => {
+  for (const next of ['none', 'sheet', 'layout', 'request', 'row'] as const) {
+    const h = setupCommitHarness();
+    try {
+      h.S.opened = h.S.indexReady = true;
+      h.S.filterJob = null;
+      h.controller.selectSheet = async (sheet, _ref, _trace, guard) => {
+        if (guard && !guard()) return undefined;
+        h.S.sheet = sheet;
+        h.S.sheetEpoch++;
+        return true;
+      };
+      h.setLoadViewport(async () => {
+        if (next === 'sheet') { h.S.sheet = 'C'; h.S.sheetEpoch++; }
+        if (next === 'layout') h.S.zoom = 150;
+        if (next === 'request') h.S.filterRequest++;
+        if (next === 'row') h.rowViews.serial++;
+        throw new Error('offline');
+      });
+      const applying = h.controller.applyNamedView(savedLayout('B'), null, () => true);
+      if (next === 'none' || next === 'layout') await assert.rejects(applying);
+      else assert.equal(await applying, false);
+      assert.equal(h.S.sheet, next === 'none' ? 'A' : next === 'sheet' ? 'C' : 'B');
+      assert.deepEqual(h.cleared, ['view-1']);
+    } finally { h.restore(); }
+  }
+});
+
+test('a failed named view never publishes its layout or clears the previous view cache', async () => {
+  const h = setupCommitHarness();
+  try {
+    const table = confirmedFilter(h);
+    h.S.opened = h.S.indexReady = true;
+    h.S.sheetViewsBytes = 111;
+    const screen = deferred();
+    h.setLoadViewport(async () => { await screen.promise; throw new Error('tile unavailable'); });
+    const before = () => [h.S.zoom, h.S.freeze, h.S.rowSizes, h.S.columnWidths, h.S.columnOverrides,
+      h.S.showStyles, h.S.showFormulas, h.S.sheetLayout, h.S.sheetViewsBytes, h.S.filterId];
+    const original = before();
+    const applying = h.controller.applyNamedView(savedLayout('A'), null, () => true);
+    const checked = assert.rejects(applying, /tile unavailable/);
+    await tick();
+    const pending = before();
+    screen.resolve();
+    await checked;
+    assert.deepEqual(pending, original);
+    assert.deepEqual(before(), original);
+    assert.equal(h.S.autoFilter, table);
+    assert.deepEqual(h.cleared, ['view-1']);
+  } finally { h.restore(); }
+});
+
+test('freeze and geometry changes during preparation discard the obsolete first screen before commit', async () => {
+  const h = setupCommitHarness();
+  try {
+    const attempts: number[] = [];
+    const paints: number[] = [];
+    const controller = new SheetController({ ...h.deps, prepareFilterViewport: async () => {
+      const n = attempts.push(h.S.freeze.rows);
+      if (n === 1) { h.S.freeze = { rows: 3, cols: 0 }; h.S.viewportRequest++; }
+      if (n === 2) h.deps.geometry.cols.set(1, 60);
+      return () => { paints.push(n); };
+    } });
+    assert.equal(await controller.adoptFilterResult({ filterId: 'new', matchedRows: 2 }), true);
+    assert.deepEqual(attempts, [0, 3, 3]);
+    assert.deepEqual(paints, [3]);
+    assert.deepEqual(h.installed, ['prepared']);
+  } finally { h.restore(); }
 });

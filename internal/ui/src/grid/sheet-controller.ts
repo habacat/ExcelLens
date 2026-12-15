@@ -43,7 +43,7 @@ import type { MergedCells } from './merges.ts';
 import type { ReadingMode } from './reading-mode.ts';
 import { estimateRichTextBytes } from './richtext.ts';
 import type { RowVisibility } from './row-visibility.ts';
-import type { FilterViewport, PendingFilterSpec, ViewportRequest } from './state.ts';
+import { lockedFilterHeader, type FilterViewport, type PendingFilterSpec, type ViewportRequest } from './state.ts';
 import {
   decorateTableHeader,
   isTableHeader,
@@ -600,8 +600,18 @@ export class SheetController {
         activity?.onCancel(() => {
           void workbookIO.cancelIndex(start.jobId);
         });
-        void paintInitialPreview(name, epoch);
-        S.index = await this.pollIndex(start.jobId, epoch, activity, opening.signal);
+        // Give an already prewarmed index one frame to answer. A fast status
+        // avoids fetching and mounting a preview that would immediately disappear.
+        const preview = requestAnimationFrame(() => {
+          if (S.sheetEpoch === epoch && S.indexJob === start.jobId && !opening.signal.aborted) {
+            void paintInitialPreview(name, epoch);
+          }
+        });
+        try {
+          S.index = await this.pollIndex(start.jobId, epoch, activity, opening.signal);
+        } finally {
+          cancelAnimationFrame(preview);
+        }
       }
       if (epoch !== S.sheetEpoch || !S.index) return undefined;
       S.indexJob = null;
@@ -1186,12 +1196,19 @@ export class SheetController {
     const { S, panels } = this.d;
     panels.autoFilterUI?.hide();
     S.sortKeysBySheet.delete(sheet);
-    S.sortHeaderBySheet.delete(sheet);
+    S.queryHeaderBySheet.delete(sheet);
     S.lastRulesBySheet.delete(sheet);
     if (S.autoFilter) {
       S.autoFilter = { ...S.autoFilter, rules: new Map(), sortColumn: 0, descending: false };
       S.autoFiltersBySheet.set(sheet, S.autoFilter);
     }
+  }
+
+  private installQuerySort(sheet: string, keys: readonly SourceSortKey[], header: number): void {
+    const { S } = this.d;
+    if (keys.length) S.sortKeysBySheet.set(sheet, [...keys]);
+    else S.sortKeysBySheet.delete(sheet);
+    S.queryHeaderBySheet.set(sheet, header);
   }
 
   private commitFilterSettings(pending: PendingFilterSpec): void {
@@ -1203,13 +1220,7 @@ export class SheetController {
       return;
     }
     S.lastRulesBySheet.set(sheet, [...rules]);
-    if (options.sortKeys?.length) {
-      S.sortKeysBySheet.set(sheet, [...options.sortKeys]);
-      S.sortHeaderBySheet.set(sheet, options.headerRow ?? 0);
-    } else {
-      S.sortKeysBySheet.delete(sheet);
-      S.sortHeaderBySheet.delete(sheet);
-    }
+    this.installQuerySort(sheet, options.sortKeys ?? [], options.headerRow ?? 0);
     if (draft || S.autoFilter) {
       S.autoFilter = draft ?? (S.autoFilter && {
         ...S.autoFilter,
@@ -1229,13 +1240,7 @@ export class SheetController {
       : spec.sortColumn
         ? [{ column: spec.sortColumn, descending: Boolean(spec.descending), mode: '' }]
         : [];
-    if (keys.length) {
-      S.sortKeysBySheet.set(sheet, keys);
-      S.sortHeaderBySheet.set(sheet, spec.headerRow);
-    } else {
-      S.sortKeysBySheet.delete(sheet);
-      S.sortHeaderBySheet.delete(sheet);
-    }
+    this.installQuerySort(sheet, keys, spec.headerRow);
     const specRules = spec.rules ?? [];
     S.lastRulesBySheet.set(sheet, [...specRules]);
     if (spec.headerRow) {
@@ -1256,9 +1261,8 @@ export class SheetController {
       };
       S.autoFiltersBySheet.set(sheet, S.autoFilter);
     } else if (S.autoFilter) {
-      S.autoFilter.rules.clear();
-      S.autoFilter.sortColumn = 0;
-      S.autoFilter.descending = false;
+      S.autoFilter = null;
+      S.autoFiltersBySheet.set(sheet, null);
     }
     this.updateAutoFilterButton();
   }
@@ -1456,7 +1460,7 @@ export class SheetController {
     if (S.filterId && !(await this.clearFilter())) return;
     if (epoch !== S.sheetEpoch || sheet !== S.sheet || revision !== S.textHeaderRevision) return;
     S.sortKeysBySheet.delete(sheet);
-    S.sortHeaderBySheet.delete(sheet);
+    S.queryHeaderBySheet.delete(sheet);
     S.lastRulesBySheet.delete(sheet);
     S.autoFilter = tableHeaderFromSource(header);
     S.autoFiltersBySheet.set(sheet, S.autoFilter);
@@ -1480,7 +1484,7 @@ export class SheetController {
     S.autoFilter = null;
     S.autoFiltersBySheet.set(sheet, null);
     S.sortKeysBySheet.delete(sheet);
-    S.sortHeaderBySheet.delete(sheet);
+    S.queryHeaderBySheet.delete(sheet);
     S.lastRulesBySheet.delete(sheet);
     this.updateAutoFilterButton();
     this.refreshAutoFilterHeaders();
@@ -1533,7 +1537,9 @@ export class SheetController {
   async submitSort(keys: SourceSortKey[], header: number, recoverable: boolean): Promise<void> {
     const { S } = this.d;
     const draft = S.autoFilter ? { ...S.autoFilter, sortColumn: 0, descending: false } : undefined;
-    await this.submitFilterRules(this.currentQueryRules(), { headerRow: header, sortKeys: keys, recoverable }, draft);
+    await this.submitFilterRules(this.currentQueryRules(), {
+      headerRow: lockedFilterHeader(S) ?? header, sortKeys: keys, recoverable,
+    }, draft);
   }
 
   async applyAutoFilter(options: AutoFilterApplyOptions = {}): Promise<void> {
@@ -1796,6 +1802,14 @@ export class SheetController {
     }).catch(() => undefined);
   }
 
+  private filterLayoutRevision(): string {
+    const { S, geometry } = this.d;
+    const size = readGridClientSize(requireEl('grid'));
+    return JSON.stringify([S.viewportRequest, geometry.version, S.freeze.rows, S.freeze.cols,
+      S.zoom, S.showStyles, S.showFormulas, S.fontOverride, S.maxRow, S.maxCol,
+      size.width, size.height, window.devicePixelRatio]);
+  }
+
   async adoptFilterResult(
     data: Pick<FilterStatusResponse, 'filterId' | 'matchedRows'> | null,
     sheet: string = this.d.S.sheet ?? '',
@@ -1803,6 +1817,7 @@ export class SheetController {
     options: {
       readonly guard?: () => boolean;
       readonly signal?: AbortSignal;
+      readonly config?: NamedViewConfig;
       readonly onCommit?: () => void;
     } = {},
   ): Promise<boolean> {
@@ -1817,7 +1832,7 @@ export class SheetController {
     const epoch = S.sheetEpoch;
     const book = S.workbookKey;
     const request = S.filterRequest;
-    let rowTicket: number | undefined;
+    let rowTicket = initialPreparedRows ? panels.rowViews?.serial : undefined;
     const current = (): boolean =>
       sheet === S.sheet &&
       epoch === S.sheetEpoch &&
@@ -1838,8 +1853,24 @@ export class SheetController {
       if (!current()) return false;
       const visibility = preparedRows ? panels.rowViews?.validate(preparedRows, sheet, filterId) : undefined;
       const matchedRows = data?.matchedRows ?? 0;
-      const paint = await prepareFilterViewport({ filterId, matchedRows, rows: preparedRows, visibility }, signal);
-      if (!current()) return false;
+      let paint: () => void;
+      for (;;) {
+        const revision = this.filterLayoutRevision();
+        try {
+          paint = await prepareFilterViewport({ filterId, matchedRows, rows: preparedRows,
+            visibility, config: options.config }, signal);
+        } catch (error) {
+          if (!current()) return false;
+          if (revision === this.filterLayoutRevision()) throw error;
+          if (options.config) throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'), { cause: error });
+          continue;
+        }
+        if (!current()) return false;
+        if (revision === this.filterLayoutRevision()) break;
+        // Reuse the row projection, never the obsolete screen. A later manual
+        // layout edit takes precedence over a pending named view.
+        if (options.config) throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
+      }
 
       // No awaits from here through publication. Neither the old result nor
       // its row projection is released until the new first screen is ready.
@@ -1901,7 +1932,7 @@ export class SheetController {
       sheet: S.sheet,
       filterId: S.filtered ? S.filterId : '',
       ...(S.rowView ? { viewId: S.rowView.id } : {}),
-      headerRow: S.sortHeaderBySheet.get(S.sheet) ?? table?.row ?? 0,
+      headerRow: S.queryHeaderBySheet.get(S.sheet) ?? table?.row ?? 0,
       config: {
         freeze: { ...S.freeze },
         layout: {
@@ -1926,11 +1957,7 @@ export class SheetController {
     };
   }
 
-  async applyNamedView(
-    prepared: NamedViewPrepared,
-    data: Pick<FilterStatusResponse, 'filterId' | 'matchedRows' | 'sheet'> | null,
-    current: () => boolean,
-  ): Promise<boolean> {
+  private installNamedLayout(config: NamedViewConfig): void {
     const {
       S,
       setDisplayFontSelection,
@@ -1939,8 +1966,58 @@ export class SheetController {
       colWidth,
       headerHeight,
       getFrozenPanes,
-      panels,
     } = this.d;
+    S.sheetViews.clear();
+    S.sheetViewsBytes = 0;
+    S.rowSizes = { ...config.layout.rows };
+    S.columnWidths = { ...config.layout.cols };
+    S.columnMode = config.layout.columnMode || 'original';
+    S.columnOverrides = { ...config.layout.columnVisibility };
+    setDisplayFontSelection(config.layout.font);
+    S.showStyles = config.showStyles;
+    if (!S.showStyles) {
+      if (S.conditionalStatsJob) this.conditional.cancelConditionalStats(true, false);
+      else this.conditional.updateConditionalStatsUI('');
+    } else {
+      S.tilesSkippedConditional = false;
+    }
+    S.showFormulas = config.showFormulas;
+    S.zoom = config.zoom;
+    S.freeze = { ...config.freeze };
+    S.sheetLayout = {
+      ...(S.sheetLayout ?? {}),
+      rows: S.rowSizes,
+      cols: S.columnWidths,
+      font: S.fontOverride,
+      columnMode: S.columnMode,
+      columnVisibility: S.columnOverrides,
+    };
+    requireEl('zoomValue').textContent = `${S.zoom}%`;
+    const formatBtn = requireButton('formatBtn');
+    formatBtn.classList.toggle('format-active', S.showStyles);
+    formatBtn.setAttribute('aria-pressed', String(S.showStyles));
+    requireButton('formulaViewBtn').setAttribute('aria-pressed', String(S.showFormulas));
+    applyColumnVisibility();
+    this.conditional.updateSourceAppearance();
+    this.updateFreezeUI();
+    const frozenPanes = getFrozenPanes();
+    frozenPanes.reset();
+    document.documentElement.style.setProperty('--row-height', `${rowHeight()}px`);
+    document.documentElement.style.setProperty('--col-width', `${colWidth()}px`);
+    document.documentElement.style.setProperty('--header-height', `${headerHeight()}px`);
+  }
+
+  async applyNamedView(
+    prepared: NamedViewPrepared,
+    data: Pick<FilterStatusResponse, 'filterId' | 'matchedRows' | 'sheet'> | null,
+    current: () => boolean,
+  ): Promise<boolean> {
+    const { S, panels } = this.d;
+    const origin = S.sheetEpoch;
+    const originSheet = S.sheet;
+    const book = S.workbookKey;
+    const filterRequest = S.filterRequest;
+    const revision = this.filterLayoutRevision();
     if (!current()) return false;
     if (S.filterJob) throw new Error(localize('ui.sheetController.thereFilteringTaskProgressView'));
     const view = prepared.view;
@@ -1961,6 +2038,7 @@ export class SheetController {
         return false;
       }
     }
+    let restoreSheet: (() => Promise<boolean | undefined>) | undefined;
     try {
       let table: AutoFilterState | null = null;
       if (config.table) {
@@ -1974,7 +2052,9 @@ export class SheetController {
               sortColumn: 0,
               descending: false,
             };
-        if (!table) throw new Error(localize('ui.sheetController.viewHeaderInvalid'));
+        if (!table || (query.rules?.length && table.row !== query.headerRow)) {
+          throw new Error(localize('ui.sheetController.viewHeaderInvalid'));
+        }
         const queryRules = query.rules ?? [];
         table.rules = new Map(
           queryRules.map((rule) => [
@@ -1985,52 +2065,37 @@ export class SheetController {
         table.sortColumn = query.sortColumn ?? 0;
         table.descending = Boolean(query.descending);
       }
-      const opening = this.selectSheet(sheet);
+      if (S.sheetEpoch !== origin || S.filterRequest !== filterRequest || !current()) return false;
+      if (revision !== this.filterLayoutRevision()) throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
+      const opening = this.selectSheet(sheet, '', false, current);
       const epoch = S.sheetEpoch;
-      await opening;
-      if (!current() || S.sheet !== sheet || S.sheetEpoch !== epoch || !S.indexReady) return false;
-      S.filterRequest = (S.filterRequest || 0) + 1;
-      S.sheetViews.clear();
-      S.sheetViewsBytes = 0;
-      S.rowSizes = { ...config.layout.rows };
-      S.columnWidths = { ...config.layout.cols };
-      S.columnMode = config.layout.columnMode || 'original';
-      S.columnOverrides = { ...config.layout.columnVisibility };
-      setDisplayFontSelection(config.layout.font);
-      S.showStyles = config.showStyles;
-      if (!S.showStyles) {
-        if (S.conditionalStatsJob) this.conditional.cancelConditionalStats(true, false);
-        else this.conditional.updateConditionalStatsUI('');
-      } else {
-        S.tilesSkippedConditional = false;
+      const opened = await opening;
+      const atTarget = (): boolean => current() && book === S.workbookKey &&
+        S.sheet === sheet && S.sheetEpoch === epoch;
+      if (!atTarget() || filterRequest !== S.filterRequest) return false;
+      if (originSheet === sheet && revision !== this.filterLayoutRevision()) {
+        throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
       }
-      S.showFormulas = config.showFormulas;
-      S.zoom = config.zoom;
-      S.freeze = { ...config.freeze };
-      S.sheetLayout = {
-        ...(S.sheetLayout ?? {}),
-        rows: S.rowSizes,
-        cols: S.columnWidths,
-        font: S.fontOverride,
-        columnMode: S.columnMode,
-        columnVisibility: S.columnOverrides,
-      };
-      requireEl('zoomValue').textContent = `${S.zoom}%`;
-      const formatBtn = requireButton('formatBtn');
-      formatBtn.classList.toggle('format-active', S.showStyles);
-      formatBtn.setAttribute('aria-pressed', String(S.showStyles));
-      requireButton('formulaViewBtn').setAttribute('aria-pressed', String(S.showFormulas));
-      applyColumnVisibility();
-      this.conditional.updateSourceAppearance();
-      this.updateFreezeUI();
-      const frozenPanes = getFrozenPanes();
-      frozenPanes.reset();
-      document.documentElement.style.setProperty('--row-height', `${rowHeight()}px`);
-      document.documentElement.style.setProperty('--col-width', `${colWidth()}px`);
-      document.documentElement.style.setProperty('--header-height', `${headerHeight()}px`);
+      const request = ++S.filterRequest;
+      if (originSheet && originSheet !== sheet) {
+        // selectSheet saved the outgoing scroll position, selection and layout.
+        // Restore them on failure only while we still own this navigation.
+        const targetLayout = this.filterLayoutRevision();
+        const rowTicket = panels.rowViews?.serial;
+        const navigation = S.navigationTicket;
+        const selected = S.selected;
+        const ownsTarget = (): boolean => atTarget() && request === S.filterRequest &&
+          navigation === S.navigationTicket && selected === S.selected &&
+          rowTicket === panels.rowViews?.serial && targetLayout === this.filterLayoutRevision();
+        restoreSheet = () => this.selectSheet(originSheet, '', false, ownsTarget);
+      }
+      if (!opened || !S.indexReady) return false;
       const accepted = await this.adoptFilterResult(data, sheet, preparedRows, {
         guard: current,
+        config,
         onCommit: () => {
+          restoreSheet = undefined;
+          this.installNamedLayout(config);
           panels.autoFilterUI?.hide();
           S.autoFilter = table;
           S.autoFiltersBySheet.set(sheet, table);
@@ -2039,13 +2104,7 @@ export class SheetController {
             : query.sortColumn
               ? [{ column: query.sortColumn, descending: Boolean(query.descending), mode: '' }]
               : [];
-          if (keys.length) {
-            S.sortKeysBySheet.set(sheet, keys);
-            S.sortHeaderBySheet.set(sheet, query.headerRow);
-          } else {
-            S.sortKeysBySheet.delete(sheet);
-            S.sortHeaderBySheet.delete(sheet);
-          }
+          this.installQuerySort(sheet, keys, query.headerRow);
           S.lastRulesBySheet.set(sheet, [...(query.rules ?? [])]);
           S.pendingFilterSpec = null;
           S.range = null;
@@ -2072,6 +2131,7 @@ export class SheetController {
       if (preparedRows && panels.rowViews && S.rowView?.id !== preparedRows.id) {
         panels.rowViews.cleanup(preparedRows.id);
       }
+      if (restoreSheet) await restoreSheet();
     }
   }
 

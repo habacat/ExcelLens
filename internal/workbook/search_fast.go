@@ -22,6 +22,8 @@ import (
 	"unicode/utf8"
 
 	"excellens/internal/excelformula"
+	"excellens/internal/formats"
+	"excellens/internal/searchresults"
 	"excellens/internal/searchtext"
 )
 
@@ -64,10 +66,10 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 	plan := newXLSXSearchPlan(w, idx, sheetName, mode, matcher, remaining)
 
 	if remaining >= parallelSearchMinRows && runtime.GOMAXPROCS(0) > 1 {
-		return runParallelSearchChunks(
+		state, err = runParallelSearchChunks(
 			ctx, idx.XMLPath, total, state.Next, limit, state, save, progress, stream, budget,
 			120*time.Millisecond,
-			func(workCtx context.Context, wf *os.File, startPos, endPos int, addRow func(int, []SearchResult) bool) searchChunkResult {
+			func(workCtx context.Context, wf *os.File, startPos, endPos int, addRow searchBatchRow) searchChunkResult {
 				var res searchChunkResult
 				var refGroups map[string]sharedRefCandidates
 				if mode == "reference" {
@@ -82,7 +84,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 				}
 				rs := indexedStream{f: wf, idx: idx, sequential: true, maxEnd: shardMaxEnd}
 				defer rs.release()
-				var rowHits []SearchResult
+				rowHits := searchRowHits{maxBytes: formats.SearchBatchBytes}
 				var prevEnd int64 = -1
 				var testedBlockEnd int64 = -1
 				for i := startPos; i < endPos; i++ {
@@ -100,6 +102,9 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 						return res
 					}
 					length := rowOff.End - rowOff.Start
+					if length > formats.SearchBatchBytes {
+						return searchChunkResult{err: errSerialSearchRow, errPos: i}
+					}
 					if length <= 0 || length > 128<<20 {
 						res.err = fmt.Errorf("行 %d 长度超出限制", rowOff.Number)
 						res.errPos = i
@@ -144,13 +149,22 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 						res.errPos = i
 						return res
 					}
-					if len(rowHits) > 0 && !addRow(i, rowHits) {
+					if rowHits.overflow {
+						return searchChunkResult{err: errSerialSearchRow, errPos: i}
+					}
+					if len(rowHits.hits) > 0 && !addRow(i, rowHits.hits, rowHits.size) {
 						return res
 					}
 				}
 				return res
 			},
 		)
+		if err != errSerialSearchRow {
+			return state, err
+		}
+		if err = ctx.Err(); err != nil {
+			return state, err
+		}
 	}
 
 	matches := state.Matches
@@ -166,7 +180,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 	if mode == "reference" {
 		referenceGroups = make(map[string]sharedRefCandidates, 32)
 	}
-	var rowHits []SearchResult
+	rowHits := serialRowHits(stream, limit)
 	var prevEnd int64 = -1
 	var testedBlockEnd int64 = -1
 	lastProgress := time.Now()
@@ -224,7 +238,7 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 			return state, err
 		}
 		truncated := false
-		for _, hit := range rowHits {
+		for _, hit := range rowHits.hits {
 			if err := budget.collect(&matches, hit); err != nil {
 				return state, err
 			}
@@ -242,6 +256,9 @@ func (w *Workbook) searchSimpleResumable(ctx context.Context, idx *SheetIndex, s
 				progress(i+1, total, matches)
 			}
 			return state, nil
+		}
+		if rowHits.overflow {
+			return state, searchresults.ErrQuickLimit
 		}
 		state.Next, state.Matches, state.Complete = i+1, matches, i+1 == total
 		if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {

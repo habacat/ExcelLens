@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchresults"
 	"excellens/internal/styles"
 )
 
@@ -52,13 +53,17 @@ func newExternalSearchPlan(w *Workbook, sheet, mode string, matcher searchMatche
 // Search plans are shared by workers. Only the worker owns mutable row state.
 type externalSearchBuffer struct {
 	cells []CellData
-	hits  []SearchResult
+	searchRowHits
 	last  string
 	shape denseRowShape
+	refs  *strings.Builder
 }
 
-func newExternalSearchBuffer(mode string, maxCol int) externalSearchBuffer {
+func newExternalSearchBuffer(mode string, maxCol int, streaming bool) externalSearchBuffer {
 	var b externalSearchBuffer
+	if streaming && mode == "value" {
+		b.refs = new(strings.Builder)
+	}
 	if mode != "value" {
 		b.cells = make([]CellData, 0, min(32, maxCol))
 	}
@@ -80,7 +85,7 @@ func (b *externalSearchBuffer) text(raw []byte) string {
 // bytes without heap allocations for non-matching rows, while validating every
 // record length and trailing byte identically to decodeExternalRow.
 func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *externalSearchBuffer) error {
-	buf.hits = buf.hits[:0]
+	buf.reset()
 	var ref rowAddresses
 	count, pos, err := externalRowHeader(data)
 	if err != nil {
@@ -138,8 +143,8 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *exter
 			if !contained && !p.matcher.query.ContainsBytes(rawBytes) {
 				continue
 			}
-			buf.hits = append(buf.hits, SearchResult{
-				Sheet: p.sheet, Row: rowNum, Col: col, Ref: ref.address(col, rowNum), Value: buf.text(rawBytes),
+			buf.add(SearchResult{
+				Sheet: p.sheet, Row: rowNum, Col: col, Ref: ref.appendAddress(buf.refs, col, rowNum), Value: buf.text(rawBytes),
 			})
 		}
 		if pos != len(data) {
@@ -157,7 +162,7 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *exter
 		}
 		for _, cell := range row.Cells {
 			if cell.HasFormula && cell.Formula != "" && p.matcher.matchFormula(strings.TrimPrefix(cell.Formula, "=")) {
-				buf.hits = append(buf.hits, SearchResult{
+				buf.add(SearchResult{
 					Sheet: p.sheet, Row: rowNum, Col: cell.Col, Ref: cell.Ref, Value: cell.Display, Formula: cell.Formula,
 				})
 			}
@@ -290,8 +295,8 @@ func (p *externalSearchPlan) scanExternalRow(data []byte, rowNum int, buf *exter
 			}
 		}
 		if matched {
-			buf.hits = append(buf.hits, SearchResult{
-				Sheet: p.sheet, Row: rowNum, Col: int(col), Ref: ref.address(int(col), rowNum), Value: display,
+			buf.add(SearchResult{
+				Sheet: p.sheet, Row: rowNum, Col: int(col), Ref: ref.appendAddress(buf.refs, int(col), rowNum), Value: display,
 			})
 		}
 	}
@@ -362,10 +367,10 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 		plan := newExternalSearchPlan(w, sheet, mode, matcher)
 		remaining := total - state.Next
 		if remaining >= parallelSearchMinRows && runtime.GOMAXPROCS(0) > 1 {
-			return runParallelSearchChunks(
+			state, err = runParallelSearchChunks(
 				ctx, idx.XMLPath, total, state.Next, limit, state, save, progress, stream, budget,
 				250*time.Millisecond,
-				func(workCtx context.Context, wf *os.File, startPos, endPos int, addRow func(int, []SearchResult) bool) searchChunkResult {
+				func(workCtx context.Context, wf *os.File, startPos, endPos int, addRow searchBatchRow) searchChunkResult {
 					var res searchChunkResult
 					var shardMaxEnd int64
 					if endPos > startPos {
@@ -376,7 +381,8 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					}
 					rs := indexedStream{f: wf, idx: idx, sequential: true, maxEnd: shardMaxEnd}
 					defer rs.release()
-					buf := newExternalSearchBuffer(mode, idx.MaxCol)
+					buf := newExternalSearchBuffer(mode, idx.MaxCol, stream != nil)
+					buf.maxBytes = formats.SearchBatchBytes
 					var prevEnd int64 = -1
 					var blockNoMatchEnd int64 = -1
 					var testedBlockEnd int64 = -1
@@ -399,6 +405,9 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 							res.err = errors.New("外部行索引损坏")
 							res.errPos = i
 							return res
+						}
+						if size > formats.SearchBatchBytes {
+							return searchChunkResult{err: errSerialSearchRow, errPos: i}
 						}
 						rowBytes, _, err := rs.readRawOffset(off)
 						if err != nil {
@@ -458,13 +467,22 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 							res.errPos = i
 							return res
 						}
-						if len(buf.hits) > 0 && !addRow(i, buf.hits) {
+						if buf.overflow {
+							return searchChunkResult{err: errSerialSearchRow, errPos: i}
+						}
+						if len(buf.hits) > 0 && !addRow(i, buf.hits, buf.size) {
 							return res
 						}
 					}
 					return res
 				},
 			)
+			if err != errSerialSearchRow {
+				return state, err
+			}
+			if err = ctx.Err(); err != nil {
+				return state, err
+			}
 		}
 
 		results := state.Matches
@@ -475,7 +493,8 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 		defer func() { _ = f.Close() }()
 		rs := indexedStream{f: f, idx: idx, sequential: true}
 		defer rs.release()
-		buf := newExternalSearchBuffer(mode, idx.MaxCol)
+		buf := newExternalSearchBuffer(mode, idx.MaxCol, stream != nil)
+		buf.searchRowHits = serialRowHits(stream, limit)
 		var prevEnd int64 = -1
 		var blockNoMatchEnd int64 = -1
 		var testedBlockEnd int64 = -1
@@ -577,6 +596,9 @@ func (w *Workbook) searchExternalResumable(ctx context.Context, idx *SheetIndex,
 					}
 					return state, nil
 				}
+			}
+			if buf.overflow {
+				return state, searchresults.ErrQuickLimit
 			}
 			state.Next, state.Matches, state.Complete = i+1, results, i+1 == total
 			if err := saveSearchCheckpoint(state, save, state.Complete, stream); err != nil {

@@ -724,7 +724,7 @@ export class WorkbookIO {
     panels.bookmarkCenter?.resetBook();
     S.autoFilter = null;
     S.sortKeysBySheet.clear();
-    S.sortHeaderBySheet.clear();
+    S.queryHeaderBySheet.clear();
     S.lastRulesBySheet.clear();
     panels.selectionStats?.resetBook?.();
     S.filterId = '';

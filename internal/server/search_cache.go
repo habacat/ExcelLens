@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"excellens/internal/formats"
 	"excellens/internal/i18n"
+	"excellens/internal/searchresults"
 	"excellens/internal/workbook"
 )
 
@@ -61,7 +63,7 @@ func loadSearchCache(wb *workbook.Workbook, sheet, query, mode, scope string) (*
 	if err := dec.Decode(&c); err != nil {
 		return nil, err
 	}
-	if c.Version != searchCacheSchema || searchCacheKey(c.Sheet, c.Query, c.Mode, c.Scope) != searchCacheKey(sheet, query, mode, scope) || len(c.Matches) > 500 {
+	if c.Version != searchCacheSchema || searchCacheKey(c.Sheet, c.Query, c.Mode, c.Scope) != searchCacheKey(sheet, query, mode, scope) || len(c.Matches) > formats.QuickSearchHits {
 		return nil, i18n.Error("service.searchCache.searchCachedVersionsOrRetrieval")
 	}
 	return &c, nil
@@ -75,7 +77,16 @@ func saveSearchCache(wb *workbook.Workbook, job *SearchJob) error {
 	}
 	data := persistedSearch{Version: searchCacheSchema, Sheet: job.Sheet, Query: job.Query,
 		Mode: job.Mode, Scope: job.Scope, Matches: append([]workbook.SearchResult(nil), job.Matches...), Truncated: job.Truncated}
+	weight := job.matchBytes
 	job.mu.RUnlock()
+	if weight == 0 {
+		weight, _ = searchresults.ChargeQuick(0, data.Matches)
+	}
+	// Oversize files cannot be read back. Skip the disposable cache before
+	// allocating an encoder buffer or writing a file that would be discarded.
+	if weight+int64(len(data.Query)+len(data.Sheet))*6+1024 > maxSearchCacheBytes {
+		return nil
+	}
 	dir := filepath.Join(wb.CacheDir, "search")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err

@@ -4,7 +4,7 @@ import type { ApiClient } from '../contracts/common.ts';
 import { createInitialWorkbookState } from '../grid/state.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { makeNoopApi } from '../test-helpers/grid-fixture.ts';
-import { SearchPanel } from './search-panel.ts';
+import { cacheQuickSearch, SearchPanel } from './search-panel.ts';
 
 function setupSearchPanel() {
   const dom = installDom({ fromIndexHtml: true });
@@ -234,4 +234,24 @@ test('advanced results show the source value and a book switch clears the expres
   } finally {
     restore();
   }
+});
+
+test('large quick hits have bounded previews and history while the active search keeps the full text', () => {
+  const h = setupSearchPanel();
+  try {
+    const value = 'x'.repeat(511) + '😀' + 'y'.repeat(3 << 20) + 'needle';
+    const hit = { row: 1, col: 1, ref: 'A1', value };
+    const matches = [hit];
+    for (const key of ['first', 'second', 'third']) cacheQuickSearch(h.state, key, matches);
+    assert.deepEqual([...h.state.searchCache.keys()], ['second', 'third']);
+    const item = h.panel.makeResultItem(hit, 0, 'value');
+    const snippet = item.querySelector<HTMLElement>('.result-snippet');
+    assert.equal(snippet?.textContent, 'x'.repeat(511) + '…');
+    assert.equal(snippet.title, snippet.textContent);
+    const filter = document.getElementById('searchResultFilter') as HTMLInputElement;
+    filter.value = 'needle';
+    h.panel.renderResults({ matches, status: 'done', mode: 'value' });
+    assert.deepEqual(h.state.visibleSearchIndexes, [0]);
+    assert.equal(h.state.searchCache.get('third')?.matches[0]?.value, value);
+  } finally { h.restore(); }
 });

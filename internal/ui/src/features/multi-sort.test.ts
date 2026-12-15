@@ -31,7 +31,7 @@ function setupMultiSort() {
     submit: async (keys, header) => {
       submitted.push({ keys, header });
       state.sortKeysBySheet.set('Data', keys);
-      state.sortHeaderBySheet.set('Data', header);
+      state.queryHeaderBySheet.set('Data', header);
     },
     clear: async () => undefined,
   });
@@ -112,4 +112,24 @@ test('adding sort levels skips used columns and stops at the available column co
   } finally {
     h.restore();
   }
+});
+
+
+test('header is locked for an advanced filter and unlocks after clearing predicates', () => {
+  const h = setupMultiSort();
+  try {
+    h.state.filtered = true;
+    h.state.lastRulesBySheet.set('Data', [{ column: 1, operator: 'blank', value: '' }]);
+    h.instance.show();
+    const input = document.getElementById('sortHeaderRow') as HTMLInputElement;
+    assert.equal(input.disabled, true);
+    assert.equal(input.value, '0');
+    input.value = '3';
+    assert.equal(h.instance.values().header, 0);
+    h.state.lastRulesBySheet.clear();
+    h.instance.show();
+    assert.equal(input.disabled, false);
+    input.value = '3';
+    assert.equal(h.instance.values().header, 3);
+  } finally { h.restore(); }
 });

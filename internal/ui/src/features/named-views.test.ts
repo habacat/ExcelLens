@@ -259,3 +259,16 @@ test('a successful save invalidates an older catalog response even if abort is i
     h.restore();
   }
 });
+
+test('the first catalog read must complete before saving is offered', async () => {
+  const gate = deferred();
+  const h = setupNamedViews(() => gate.promise);
+  try {
+    const opening = h.instance.open();
+    const save = document.getElementById('namedViewSave') as HTMLButtonElement;
+    assert.equal(save.disabled, true);
+    gate.resolve({ book: 'book', store: { version: 1, revision: 1, fingerprint: 'one', items: [] } });
+    await opening;
+    assert.equal(save.disabled, false);
+  } finally { h.restore(); }
+});

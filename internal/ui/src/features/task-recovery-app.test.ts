@@ -81,7 +81,7 @@ test('explicit recoverable search bypasses in-page cache and binds both source i
   const h = setupAppRecovery();
   try {
     const key = searchKey('value', 'current', '金额', '数据');
-    h.S.searchCache.set(key, { matches: [], truncated: false });
+    h.S.searchCache.set(key, { matches: [], truncated: false, bytes: 128 });
     h.S.searchSession = {
       key,
       sheet: '数据',

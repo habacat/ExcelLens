@@ -5,6 +5,7 @@ import { t as localize } from '../core/i18n.ts';
 import type { ApiClient, ToastFn } from '../contracts/common.ts';
 import { errorMessage } from '../core/display-format.ts';
 import { requireButton, requireEl, requireInput } from '../core/dom.ts';
+import type { NamedViewLayout } from '../contracts/features.ts';
 import type { Geometry } from './geometry.ts';
 import type { ColumnSelectionSpan, WorkbookState } from './state.ts';
 
@@ -28,6 +29,38 @@ export interface ColumnControllerOptions {
     | { readonly picking?: boolean; captureRange(start: string, end?: string): void }
     | null
     | undefined;
+}
+
+export function loadSheetGeometry(
+  geometry: Geometry, source: WorkbookState, layout: Omit<NamedViewLayout, 'font'>,
+  maxCol: number, baseRow: number, baseCol: number,
+): Set<number> {
+  const hidden = new Set<number>();
+  if (layout.columnMode === 'hide-all') {
+    for (let c = 1; c <= maxCol; c++) hidden.add(c);
+  } else if (layout.columnMode !== 'show-all') {
+    for (const range of source.columnSourceRanges) {
+      const min = Math.max(1, range.min || 1);
+      const max = Math.min(maxCol, range.max || 0);
+      for (let c = min; c <= max; c++) hidden.add(c);
+    }
+  }
+  for (const [raw, flag] of Object.entries(layout.columnVisibility)) {
+    const c = Number(raw);
+    if (!Number.isInteger(c) || c < 1 || c > maxCol) continue;
+    if (flag) hidden.add(c);
+    else hidden.delete(c);
+  }
+  const effective: Record<string, number> = {
+    ...source.sourceColumnWidths,
+    ...layout.cols,
+  };
+  for (const col of hidden) effective[String(col)] = 0;
+  geometry.rows.setBase(source.sourceDefaultRow || baseRow);
+  geometry.cols.setBase(source.sourceDefaultCol || baseCol);
+  geometry.rows.load(layout.rows, source.sourceRowSizes);
+  geometry.cols.load(effective);
+  return hidden;
 }
 
 export class ColumnController {
@@ -217,33 +250,10 @@ export class ColumnController {
   }
 
   applyVisibility(): void {
-    const hidden = new Set<number>();
-    const maxCol = this.colLimit();
-    if (this.s.columnMode === 'hide-all') {
-      for (let c = 1; c <= maxCol; c++) hidden.add(c);
-    } else if (this.s.columnMode !== 'show-all') {
-      for (const range of this.s.columnSourceRanges) {
-        const min = Math.max(1, range.min || 1);
-        const max = Math.min(maxCol, range.max || 0);
-        for (let c = min; c <= max; c++) hidden.add(c);
-      }
-    }
-    for (const [raw, flag] of Object.entries(this.s.columnOverrides)) {
-      const c = Number(raw);
-      if (!Number.isInteger(c) || c < 1 || c > maxCol) continue;
-      if (flag) hidden.add(c);
-      else hidden.delete(c);
-    }
-    this.s.hiddenColumns = hidden;
-    const effective: Record<string, number> = {
-      ...this.s.sourceColumnWidths,
-      ...this.s.columnWidths,
-    };
-    for (const col of hidden) effective[String(col)] = 0;
-    this.geometry.rows.setBase(this.s.sourceDefaultRow || this.baseRow);
-    this.geometry.cols.setBase(this.s.sourceDefaultCol || this.baseCol);
-    this.geometry.rows.load(this.s.rowSizes, this.s.sourceRowSizes);
-    this.geometry.cols.load(effective);
+    this.s.hiddenColumns = loadSheetGeometry(this.geometry, this.s, {
+      rows: this.s.rowSizes, cols: this.s.columnWidths,
+      columnMode: this.s.columnMode, columnVisibility: this.s.columnOverrides,
+    }, this.colLimit(), this.baseRow, this.baseCol);
   }
 
   nextVisible(from: number): number {

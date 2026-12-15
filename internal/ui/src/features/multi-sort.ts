@@ -7,7 +7,7 @@ import type { ToastFn } from '../contracts/common.ts';
 import type { SourceSortKey } from '../contracts/workbook.ts';
 import { errorMessage, icon } from '../core/display-format.ts';
 import { requireButton, requireDialog, requireEl, requireInput } from '../core/dom.ts';
-import type { WorkbookState } from '../grid/state.ts';
+import { lockedFilterHeader, type WorkbookState } from '../grid/state.ts';
 
 export interface MultiSortValues {
   readonly keys: SourceSortKey[];
@@ -55,10 +55,11 @@ export class MultiSort {
 
   show(): void {
     if (!this.s.sheet || !this.s.indexReady) return;
-    const header = this.s.autoFilter?.row ?? Math.min(1, this.s.usedMaxRow);
-    requireInput('sortHeaderRow').value = String(
-      this.s.sortHeaderBySheet.get(this.s.sheet) ?? header,
-    );
+    const input = requireInput('sortHeaderRow');
+    const fixed = lockedFilterHeader(this.s);
+    input.disabled = fixed !== undefined;
+    input.value = String(fixed ?? this.s.queryHeaderBySheet.get(this.s.sheet) ??
+      this.s.autoFilter?.row ?? Math.min(1, this.s.usedMaxRow));
     this.holder.replaceChildren();
     const keys = this.s.sortKeysBySheet.get(this.s.sheet) ?? [
       { column: this.s.selected?.col || 1, descending: false },
@@ -176,7 +177,7 @@ export class MultiSort {
         descending: dirSelect instanceof HTMLSelectElement && dirSelect.value === 'desc',
       });
     }
-    const header = Number(requireInput('sortHeaderRow').value);
+    const header = lockedFilterHeader(this.s) ?? Number(requireInput('sortHeaderRow').value);
     if (!Number.isInteger(header) || header < 0 || header >= this.s.usedMaxRow) {
       throw new Error(localize('ui.multiSort.headerRowMustBeLess'));
     }

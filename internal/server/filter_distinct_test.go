@@ -214,7 +214,7 @@ func TestSlowDistinctResponseKeepsBudgetWithoutHoldingScanLocks(t *testing.T) {
 	key := distinctKey{wb.Fingerprint, wb.Sheets[0].Path, 1, 1}
 	b := querycache.NewBudget(100)
 	a.distinctCache = querycache.New[distinctKey, DistinctCache](b, 100, 2)
-	value := strings.Repeat("a", filterStringChunk-1) + "🙂\t\n<&\"" + strings.Repeat("中", 70000)
+	value := strings.Repeat("a", jsonStringChunk-1) + "🙂\t\n<&\"" + strings.Repeat("中", 70000)
 	list := DistinctCache{ID: "verified", Items: []workbook.DistinctValue{{Value: value, Count: 7, ValueID: "id"}}}
 	a.distinctCache.Put(key, list, 60)
 	w := &filterStatusBlockedWriter{header: make(http.Header), entered: make(chan struct{}), release: make(chan struct{})}

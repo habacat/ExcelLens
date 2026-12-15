@@ -21,6 +21,17 @@ node tools/bench/release.cjs --out=validation/1.16.0/private/run.json --save-bas
 
 脚本按场景增量写入 JSON。样本使用前后逐一核对 SHA-256，断言失败会终止发布。完整候选基准可签入源码，标签构建会重新测量。发行附件 `ExcelLens_<版本>_Performance.json` 含该提交的实际指标和可比基准差值，SHA-256 随包提供。单场诊断可使用 `--only=reading`、`reconcile`、`tabs`、`lifecycle` 或 `edit`。[1.16.0 候选基准](../../validation/1.16.0/performance-baseline.json)
 
+## 开表分段复测
+
+用 `go build -o <输出文件> ./tools/uiprobe` 分别构建待比较的两个版本。下例在仓库根目录执行，假设两个程序已放在 `artifacts`。工具只校验 `fixtures.py` 的三列合成数据。每次启动独立服务和 Chrome 配置，按旧、新及新、旧交替，不清空系统文件缓存。
+
+```powershell
+python tools/bench/fixtures.py csv artifacts/ledger.csv 1000000
+node tools/bench/open_stages.cjs artifacts/ledger.csv 1000000 7 750 artifacts/before.exe artifacts/after.exe
+```
+
+把 `750` 改为 `0` 可测启动即选文件。非零值表示首页字体就绪、经过两帧后再等相应毫秒数才选择文件。每行输出一份 JSON，含输入摘要、各请求起止、索引就绪、首屏覆盖及下一动画帧。`responseMs` 为首字节时间点，取消请求可能为空。布局与样式重算是浏览器累计值。请求会与浏览器工作重叠，不能直接相加。下一动画帧只提供绘制时机参考。服务内部分段属于单独插桩诊断，不在这个脚本中估算。
+
 ## 1.19.0 综合基线
 
 1.19.1 在这套矩阵中增加六组生产读取入口测量。条件视口每次读取 80 行、48 列，分别按每列有值和每七列有值生成，逐行检查 B 列样式。源行定位在同一份 8,192 行工作表上测试单点、连续正向／反向各 80 行和八个分散坐标，逐一核对行号、列号及原值。每组三轮记录耗时、分配字节和分配次数。另用同一份测试代码对 1.19.0 和本版进行四轮交替测量。[跨版对照](../../validation/1.19.1/viewport-performance.json)

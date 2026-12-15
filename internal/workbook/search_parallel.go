@@ -2,6 +2,7 @@ package workbook
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"sync"
@@ -9,6 +10,54 @@ import (
 
 	"excellens/internal/formats"
 )
+
+// A large row is retried by the ordered serial scanner at its original
+// position. No worker queues a partial row, and no checkpoint crosses it.
+var errSerialSearchRow = errors.New("retry large search row serially")
+
+func searchHitBytes(h SearchResult) int {
+	return 112 + len(h.Sheet) + len(h.Ref) + len(h.Value) + len(h.Formula)
+}
+
+// Keep row-local candidates bounded before they enter a worker batch. XML
+// shared strings and formatting can expand far beyond the encoded row length.
+// Serial full searches retain one complete source row for parser fallback.
+type searchRowHits struct {
+	hits              []SearchResult
+	maxBytes, maxHits int
+	size              int
+	overflow          bool
+}
+
+func (b *searchRowHits) reset() {
+	clear(b.hits)
+	b.hits = b.hits[:0]
+	b.size, b.overflow = 0, false
+}
+
+func (b *searchRowHits) add(h SearchResult) {
+	if b.overflow || (b.maxHits > 0 && len(b.hits) >= b.maxHits) {
+		return
+	}
+	if b.maxBytes > 0 {
+		b.size += searchHitBytes(h)
+		if b.size > b.maxBytes {
+			b.overflow = true
+			return
+		}
+	}
+	b.hits = append(b.hits, h)
+}
+
+func serialRowHits(stream *searchStream, limit int) searchRowHits {
+	if stream != nil {
+		return searchRowHits{}
+	}
+	return searchRowHits{maxBytes: formats.QuickSearchBytes, maxHits: limit}
+}
+
+// The worker has already measured every candidate before retaining it.
+type searchBatchRow func(pos int, row []SearchResult, weight int) bool
 
 type searchChunkHit struct {
 	pos int
@@ -40,7 +89,7 @@ func runParallelSearchChunks(
 	stream *searchStream,
 	budget *searchHitBudget,
 	progressInterval time.Duration,
-	scanChunk func(workCtx context.Context, workerFile *os.File, startPos, endPos int, addRow func(int, []SearchResult) bool) searchChunkResult,
+	scanChunk func(workCtx context.Context, workerFile *os.File, startPos, endPos int, addRow searchBatchRow) searchChunkResult,
 ) (SearchCheckpoint, error) {
 	remaining := total - start
 	workers := min(runtime.GOMAXPROCS(0), 6)
@@ -58,7 +107,6 @@ func runParallelSearchChunks(
 	// Allow one prefetched batch per worker. Sparse scans can start the next
 	// chunk while earlier lanes finish; dense scans buffer at most one queued
 	// and one in-progress batch per worker, each ending at a row boundary.
-	const batchBytes = 256 << 10
 	// Ownership moves from the worker to the ordered consumer on send. Only
 	// consumed slices go back to this search's pool, with all strings cleared.
 	// A single unusually wide row must not set the retained size for later hits.
@@ -107,7 +155,18 @@ func runParallelSearchChunks(
 						return false
 					}
 				}
-				addRow := func(pos int, row []SearchResult) bool {
+				retry := -1
+				addRow := func(pos int, row []SearchResult, weight int) bool {
+					if stream == nil {
+						row = row[:min(len(row), hitLimit-count)]
+					}
+					if weight > formats.SearchBatchBytes {
+						retry = pos
+						return false
+					}
+					if size+weight > formats.SearchBatchBytes && !send(searchChunkResult{endPos: pos}) {
+						return false
+					}
 					if hits == nil {
 						select {
 						case hits = <-recycled:
@@ -116,17 +175,17 @@ func runParallelSearchChunks(
 					}
 					for _, hit := range row {
 						hits = append(hits, searchChunkHit{pos: pos, hit: hit})
-						size += 112 + len(hit.Ref) + len(hit.Sheet) + len(hit.Value) + len(hit.Formula)
-						count++
-						if stream == nil && count >= hitLimit {
-							return false
-						}
 					}
-					return size < batchBytes || send(searchChunkResult{endPos: pos + 1})
+					size += weight
+					count += len(row)
+					return stream != nil || count < hitLimit
 				}
 				res := searchChunkResult{err: openErr, errPos: cStart}
 				if openErr == nil {
 					res = scanChunk(workCtx, wf, cStart, cEnd, addRow)
+				}
+				if retry >= 0 {
+					res.err, res.errPos = errSerialSearchRow, retry
 				}
 				res.endPos, res.final = cEnd, true
 				if !send(res) || res.err != nil {

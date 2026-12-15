@@ -20,7 +20,7 @@ var (
 )
 
 const (
-	filterStringChunk     = 16 << 10
+	jsonStringChunk       = 16 << 10
 	filterResponseScratch = 1 << 20 // writer, escaped chunk, metadata and subset descriptors
 )
 
@@ -46,7 +46,7 @@ func writeFilterOptions(w http.ResponseWriter, r *http.Request, options Distinct
 			return
 		}
 		item := &options.Items[i]
-		if len(item.Value) <= filterStringChunk {
+		if len(item.Value) <= jsonStringChunk {
 			if err := enc.Encode(item); err != nil {
 				return
 			}
@@ -64,16 +64,25 @@ func writeLongOption(out *bufio.Writer, r *http.Request, item *workbook.Distinct
 	if _, err := fmt.Fprintf(out, `{"valueId":%s,"count":%d,"value":"`, id, item.Count); err != nil {
 		return err
 	}
-	for rest := item.Value; len(rest) > 0; {
+	if err := writeJSONText(out, r, item.Value); err != nil {
+		return err
+	}
+	_, err := out.WriteString(`"}`)
+	return err
+}
+
+// Encode text inside an already opened JSON string without a cell-sized buffer.
+func writeJSONText(out *bufio.Writer, r *http.Request, value string) error {
+	for rest := value; len(rest) > 0; {
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
-		n := min(filterStringChunk, len(rest))
+		n := min(jsonStringChunk, len(rest))
 		for n < len(rest) && n > 0 && !utf8.RuneStart(rest[n]) {
 			n--
 		}
 		if n == 0 {
-			n = filterStringChunk
+			n = jsonStringChunk
 		} // malformed UTF-8 uses encoding/json replacement
 		part, err := json.Marshal(rest[:n])
 		if err != nil {
@@ -84,6 +93,5 @@ func writeLongOption(out *bufio.Writer, r *http.Request, item *workbook.Distinct
 		}
 		rest = rest[n:]
 	}
-	_, err := out.WriteString(`"}`)
-	return err
+	return nil
 }

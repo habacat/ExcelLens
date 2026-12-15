@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchresults"
 	"excellens/internal/searchservice"
+	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
 
@@ -207,6 +209,10 @@ func (a *App) runSearch(wb *workbook.Workbook, current workbook.SheetMeta, curre
 	})
 	job.mu.Lock()
 	defer job.mu.Unlock()
+	if errors.Is(err, searchresults.ErrQuickLimit) {
+		job.rejectQuickLimitLocked()
+		return
+	}
 	job.Matches = matches
 	job.Truncated = truncated
 	if !job.retainMatchesLocked() {
@@ -248,6 +254,10 @@ func (a *App) runWorkbookSearch(wb *workbook.Workbook, job *SearchJob) {
 	})
 	job.mu.Lock()
 	defer job.mu.Unlock()
+	if errors.Is(err, searchresults.ErrQuickLimit) {
+		job.rejectQuickLimitLocked()
+		return
+	}
 	job.Matches, job.Truncated = result.Matches, result.Truncated
 	if !job.retainMatchesLocked() {
 		return
@@ -278,6 +288,12 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 	if !waitJobStatus(r, job.done) {
 		return
 	}
+	// Take a response slot after long polling, before borrowing any hit text.
+	release, err := taskmanager.AcquireSlot(r.Context(), searchResponseSlots)
+	if err != nil {
+		return
+	}
+	defer release()
 	job.mu.RLock()
 	loan := job.charge.Retain()
 	if job.charge != nil && loan == nil {
@@ -289,15 +305,20 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 	// A completed quick result is immutable and pinned for this response.
 	// A running job can still reuse its slice during the next progress update.
 	matches := job.Matches
+	weight := job.matchBytes
 	if loan == nil {
+		weight = 0
 		matches = append([]workbook.SearchResult{}, matches...)
 	}
 	data := map[string]any{
 		"id": job.ID, "sheet": job.Sheet, "query": job.Query, "mode": job.Mode, "scope": job.Scope,
 		"status": job.Status, "stage": responseLocale(w).Stage(job.Stage), "progress": job.Progress, "scanned": job.Scanned, "durationMs": time.Since(job.Started).Milliseconds(),
 		"total": job.Total, "sheetsDone": job.SheetsDone, "sheetsTotal": job.SheetsTotal,
-		"matches": matches, "truncated": job.Truncated, "error": job.Error,
+		"truncated": job.Truncated, "error": job.Error,
 		"taskId": job.TaskID,
+	}
+	if job.quickLimit {
+		data["error"] = responseLocale(w).Text("service.searchHttp.quickLimit")
 	}
 	if job.Full {
 		data["full"], data["hitCount"] = true, job.HitCount
@@ -306,7 +327,7 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	job.mu.RUnlock()
-	writeJSON(w, data)
+	writeSearchStatus(w, r, data, matches, weight)
 }
 
 func (a *App) handleSearchCancel(w http.ResponseWriter, r *http.Request) {

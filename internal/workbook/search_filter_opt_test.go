@@ -497,10 +497,12 @@ func TestDenseStreamSearchBatchOrderAndCancellation(t *testing.T) {
 	for _, stop := range []int{0, 513, 8201} {
 		halt := errors.New("receiver stopped")
 		delivered, completed := 0, 0
+		var refs []string
 		err := w.StreamSearch(t.Context(), idx, w.Sheets[0].Name, "needle", "value", 0, func(hit SearchResult) error {
 			if hit.Row != delivered/2+1 || hit.Col != delivered%2+1 || hit.Value != value || completed != delivered/2 {
 				t.Fatalf("out-of-order hit %d at %s after %d complete rows", delivered, hit.Ref, completed)
 			}
+			refs = append(refs, hit.Ref)
 			delivered++
 			if delivered == stop {
 				return halt
@@ -515,6 +517,13 @@ func TestDenseStreamSearchBatchOrderAndCancellation(t *testing.T) {
 		}, nil)
 		if stop == 0 && (err != nil || delivered != rows*2) || stop != 0 && (!errors.Is(err, halt) || delivered != stop) {
 			t.Fatalf("stop=%d hits=%d err=%v", stop, delivered, err)
+		}
+		// Retaining the address after later batches must be safe even when
+		// the worker reuses its row storage or finishes early.
+		for i, ref := range refs {
+			if want := fmt.Sprintf("%c%d", 'A'+i%2, i/2+1); ref != want {
+				t.Fatalf("retained address %d: got %q, want %q", i, ref, want)
+			}
 		}
 	}
 }

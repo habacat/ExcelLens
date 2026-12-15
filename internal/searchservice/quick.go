@@ -2,12 +2,14 @@ package searchservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"excellens/internal/formats"
+	"excellens/internal/searchresults"
 	"excellens/internal/workbook"
 )
 
@@ -37,10 +39,9 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
 	type sheetResult struct {
-		hits    []workbook.SearchResult
-		clipped bool
-		rows    int
-		err     error
+		workbook.SearchCheckpoint
+		rows int
+		err  error
 	}
 	var progressMu sync.Mutex
 	var maxPercent float64
@@ -58,7 +59,7 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 		progress(p)
 	}
 	slots := [2]chan sheetResult{make(chan sheetResult, 1), make(chan sheetResult, 1)}
-	scan := func(i int) sheetResult {
+	scan := func(i, limit int, previous workbook.SearchCheckpoint) sheetResult {
 		meta := wb.Sheets[i]
 		report := func(stage string, ratio float64) {
 			emitProgress(QuickProgress{Stage: fmt.Sprintf("%s %d/%d · %s", stage, i+1, len(wb.Sheets), meta.Name), Percent: (float64(i) + ratio) * 100 / float64(len(wb.Sheets))})
@@ -85,20 +86,27 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 		}
 		report("搜索", .4)
 		last := time.Now()
-		hits, truncated, err := QuickSheet(wb, idx, meta.Name, query, mode, ctx, func(scanned, total int, _ []workbook.SearchResult) {
+		state, err := wb.SearchSheetResumable(ctx, idx, meta.Name, query, mode, limit, previous, nil, func(scanned, total int, _ []workbook.SearchResult) {
 			if time.Since(last) > 250*time.Millisecond && total > 0 {
 				report("搜索中", .4+.6*float64(scanned)/float64(total))
 				last = time.Now()
 			}
 		})
-		return sheetResult{hits, truncated, idx.RowCount(), err}
+		return sheetResult{state, idx.RowCount(), err}
 	}
-	start := func(i int) { workers.Add(1); go func() { defer workers.Done(); slots[i%len(slots)] <- scan(i) }() }
+	start := func(i int) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			slots[i%len(slots)] <- scan(i, formats.QuickSearchHits, workbook.SearchCheckpoint{})
+		}()
+	}
 	for i := 0; i < min(len(slots), len(wb.Sheets)); i++ {
 		start(i)
 	}
 	result := QuickResult{Matches: []workbook.SearchResult{}}
 	rows := 0
+	var used int64
 	for i := range wb.Sheets {
 		var item sheetResult
 		select {
@@ -106,16 +114,33 @@ func QuickWorkbook(parent context.Context, wb *workbook.Workbook, query, mode st
 			return result, ctx.Err()
 		case item = <-slots[i%len(slots)]:
 		}
-		if item.err != nil {
-			return result, item.err
+		remaining := formats.QuickSearchHits - len(result.Matches)
+		// A speculative sheet may exhaust its own bytes beyond the last
+		// requested hit. Only the ordered prefix can affect this result.
+		if errors.Is(item.err, searchresults.ErrQuickLimit) && remaining < formats.QuickSearchHits {
+			// The last valid hit can share a row with an oversize later cell.
+			// Retry only that unconfirmed row using the actual remaining count.
+			if len(item.Matches) < remaining {
+				item = scan(i, remaining, item.SearchCheckpoint)
+			} else {
+				item.err, item.Truncated = nil, true
+			}
 		}
-		take := min(len(item.hits), formats.QuickSearchHits-len(result.Matches))
-		result.Matches = append(result.Matches, item.hits[:take]...)
+		if item.err != nil {
+			return QuickResult{}, item.err
+		}
+		take := min(len(item.Matches), remaining)
+		var err error
+		used, err = searchresults.ChargeQuick(used, item.Matches[:take])
+		if err != nil {
+			return QuickResult{}, err
+		}
+		result.Matches = append(result.Matches, item.Matches[:take]...)
 		result.SheetsDone++
 		rows += item.rows
 		emitProgress(QuickProgress{Percent: float64(i+1) * 100 / float64(len(wb.Sheets)), SheetsDone: i + 1, Rows: rows, Matches: slices.Clone(result.Matches)})
 		if len(result.Matches) == formats.QuickSearchHits {
-			result.Truncated = item.clipped || take < len(item.hits) || i+1 < len(wb.Sheets)
+			result.Truncated = item.Truncated || take < len(item.Matches) || i+1 < len(wb.Sheets)
 			break
 		}
 		if next := i + len(slots); next < len(wb.Sheets) {

@@ -30,6 +30,34 @@ import {
 } from '../core/http-decoders.generated.ts';
 
 const CHUNK_SIZE = 200;
+const SEARCH_CACHE_BYTES = 16 << 20;
+
+// UTF-16 plus object/array overhead. The active session keeps complete hits
+// for navigation, filtering, copy and export even if it does not fit the cache.
+export function cacheQuickSearch(s: WorkbookState, key: string, matches: readonly SearchHit[], truncated?: boolean): void {
+  let bytes = 128 + 2 * key.length;
+  for (const hit of matches) {
+    bytes += 160 + 2 * (hit.ref.length + (hit.sheet?.length ?? 0) +
+      (hit.value?.length ?? 0) + (hit.formula?.length ?? 0));
+  }
+  s.searchCache.delete(key);
+  if (bytes > SEARCH_CACHE_BYTES) return;
+  let total = bytes;
+  for (const entry of s.searchCache.values()) total += entry.bytes;
+  for (const [id, entry] of s.searchCache) {
+    if (total <= SEARCH_CACHE_BYTES && s.searchCache.size < 32) break;
+    s.searchCache.delete(id);
+    total -= entry.bytes;
+  }
+  s.searchCache.set(key, { matches, truncated, bytes });
+}
+
+function resultSnippet(value: string): string {
+  if (value.length <= 512) return value;
+  const end = value.charCodeAt(511);
+  const limit = end >= 0xd800 && end <= 0xdbff ? 511 : 512;
+  return value.slice(0, limit) + '…';
+}
 
 const SNIPPETS: readonly (readonly [string, string])[] = [
   [localize('ui.searchPanel.and'), ' AND '],
@@ -578,14 +606,7 @@ export class SearchPanel {
         }
         if (data.status === 'done') {
           if (session) {
-            this.s.searchCache.set(session.key, {
-              matches,
-              truncated: data.truncated,
-            });
-            if (this.s.searchCache.size > 32) {
-              const oldest = this.s.searchCache.keys().next();
-              if (!oldest.done) this.s.searchCache.delete(oldest.value);
-            }
+            cacheQuickSearch(this.s, session.key, matches, data.truncated);
           }
           const elapsed = alreadyCached
             ? ` ${localize('ui.searchPanel.localCache')}`
@@ -639,8 +660,9 @@ export class SearchPanel {
     const snippetText = mode === 'advanced'
       ? match.value || match.formula || ''
       : (mode === 'value' ? match.value : match.formula) ?? '';
-    snippet.textContent = snippetText;
-    snippet.title = snippetText;
+    const preview = resultSnippet(snippetText);
+    snippet.textContent = preview;
+    snippet.title = preview;
     button.append(sheet, ref, snippet);
     return button;
   }
