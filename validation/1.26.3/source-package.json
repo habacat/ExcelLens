@@ -1,0 +1,13 @@
+{
+  "version": "1.26.3",
+  "result": "PASS",
+  "commit": "ad5aa551155fc905b9b49ba1903586c53587066d",
+  "filesVerified": 4144,
+  "zipSHA256": "e6269661e448cc00a6d3446adee8b947ef1225412bc7e971f5444c72a2e9f8cc",
+  "checks": [
+    "ZIP CRC",
+    "exact Git file set",
+    "every Git blob",
+    "private fixtures excluded"
+  ]
+}

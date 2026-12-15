@@ -4,7 +4,7 @@
 
 ### 1.26.3 大表读取、搜索与分析
 
-文本预览减少预读，索引支持管道符报表分块解析。高级搜索按源序合并，选区统计和透视保留精确值。滚动时优先读取可见区域，待确认的筛选与当前缓存隔离。见[版本说明](../releases/1.26.3.md)和[专项记录](../../validation/1.26.3/workflow-verification.json)。
+文本预览减少预读，索引支持管道符报表分块解析。高级搜索按源序合并，选区统计和透视保留精确值。滚动时优先读取可见区域，待确认的筛选与当前缓存隔离。见[版本说明](../releases/1.26.3.md)和[专项记录](../../validation/1.26.3/workflow-verification.json)。[v1.26.3](https://github.com/habacat/ExcelLens/releases/tag/v1.26.3) 已发布。四个附件均已从公开链接下载核对。空缓存离线构建与双平台检查通过。[交付记录](https://github.com/habacat/ExcelLens/blob/main/validation/1.26.3/github-release.json)
 
 ### 1.26.2 筛选结果一致性与审计报告校验
 
