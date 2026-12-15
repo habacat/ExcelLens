@@ -8,6 +8,7 @@ import {
   makeRowViewState,
   SheetController,
 } from '../test-helpers/grid-fixture.ts';
+import { setGridClientSize } from './freeze.ts';
 import { RowVisibility } from './row-visibility.ts';
 import { createInitialWorkbookState } from './state.ts';
 
@@ -468,7 +469,7 @@ function savedLayout(sheet: string): Parameters<SheetController['applyNamedView'
 }
 
 test('a cross-sheet failure restores its origin only while it owns the navigation', async () => {
-  for (const next of ['none', 'sheet', 'layout', 'request', 'row'] as const) {
+  for (const next of ['none', 'sheet', 'layout', 'request', 'row', 'range', 'columns', 'reselect', 'format'] as const) {
     const h = setupCommitHarness();
     try {
       h.S.opened = h.S.indexReady = true;
@@ -477,6 +478,8 @@ test('a cross-sheet failure restores its origin only while it owns the navigatio
         if (guard && !guard()) return undefined;
         h.S.sheet = sheet;
         h.S.sheetEpoch++;
+        h.deps.selectCell(null, 1, 1, 'A1', 1);
+        h.S.rangeAnchor = { row: 1, col: 1, visual: 1 };
         return true;
       };
       h.setLoadViewport(async () => {
@@ -484,13 +487,49 @@ test('a cross-sheet failure restores its origin only while it owns the navigatio
         if (next === 'layout') h.S.zoom = 150;
         if (next === 'request') h.S.filterRequest++;
         if (next === 'row') h.rowViews.serial++;
+        if (next === 'range') h.S.range = { row1: 1, row2: 5, col1: 1, col2: 2, visual1: 1, visual2: 5 };
+        if (next === 'columns') h.S.columnSelection = { start: 2, end: 3 };
+        if (next === 'reselect') h.S.rangeAnchor = { row: 1, col: 1, visual: 1 };
+        if (next === 'format') {
+          h.S.viewportRequest++;
+          h.deps.selectCell(null, 1, 1, 'A1', 1);
+        }
         throw new Error('offline');
       });
       const applying = h.controller.applyNamedView(savedLayout('B'), null, () => true);
-      if (next === 'none' || next === 'layout') await assert.rejects(applying);
-      else assert.equal(await applying, false);
-      assert.equal(h.S.sheet, next === 'none' ? 'A' : next === 'sheet' ? 'C' : 'B');
+      if (next === 'sheet' || next === 'request' || next === 'row') assert.equal(await applying, false);
+      else await assert.rejects(applying);
+      assert.equal(h.S.sheet, next === 'none' || next === 'format' ? 'A' : next === 'sheet' ? 'C' : 'B');
       assert.deepEqual(h.cleared, ['view-1']);
+    } finally { h.restore(); }
+  }
+});
+
+test('a scrollbar resize replans a named first screen while preserving the original read error on failure', async () => {
+  for (const fail of [false, true]) {
+    const h = setupCommitHarness();
+    try {
+      const grid = document.getElementById('grid');
+      assert.ok(grid);
+      setGridClientSize(grid, 1600, 921);
+      const paints: number[] = [];
+      let attempts = 0;
+      const controller = new SheetController({ ...h.deps, prepareFilterViewport: async () => {
+        const attempt = ++attempts;
+        setGridClientSize(grid, 1600, 929);
+        if (fail) throw new Error('tile unavailable');
+        return () => { paints.push(attempt); };
+      } });
+      const applying = controller.adoptFilterResult(null, 'A', null, { config: savedLayout('A').view.config });
+      if (fail) {
+        await assert.rejects(applying, /tile unavailable/);
+        assert.equal(attempts, 1);
+        assert.deepEqual(paints, []);
+        assert.equal(h.S.filterId, 'old');
+      } else {
+        assert.equal(await applying, true);
+        assert.deepEqual(paints, [2]);
+      }
     } finally { h.restore(); }
   }
 });

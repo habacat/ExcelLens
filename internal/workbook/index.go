@@ -105,9 +105,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 				w.rememberWorksheetCatalogue(meta, idx, layout.catalogue, entry.CRC32)
 				layout.catalogue = nil
 				w.rememberSourceLayout(meta, layout)
-				w.indexMu.Lock()
-				w.indexes[meta.Path] = idx
-				w.indexMu.Unlock()
+				idx = w.installSheetIndex(idx)
 				if progress != nil {
 					progress(cached.Size(), cached.Size(), "索引更新完成")
 				}
@@ -185,9 +183,7 @@ func (w *Workbook) BuildIndex(meta SheetMeta, progress func(done, total int64, s
 	w.rememberWorksheetCatalogue(meta, idx, layout.catalogue, entry.CRC32)
 	layout.catalogue = nil
 	w.rememberSourceLayout(meta, layout)
-	w.indexMu.Lock()
-	w.indexes[meta.Path] = idx
-	w.indexMu.Unlock()
+	idx = w.installSheetIndex(idx)
 	if progress != nil {
 		progress(int64(entry.UncompressedSize64), int64(entry.UncompressedSize64), "索引建立完成")
 	}

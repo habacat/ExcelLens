@@ -435,7 +435,12 @@ export class GridNavigation {
     requireButton('copyFormulaBtn').disabled = !normalized.hasFormula || !normalized.formula;
     requireButton('copyValueBtn').disabled = false;
     applySelectionClasses();
-    panels.selectionStats?.schedule();
+    if (S.columnSelection) {
+      paintColumnSelection();
+      panels.selectionStats?.clear();
+    } else {
+      panels.selectionStats?.schedule();
+    }
     panels.recordCardCenter?.controls();
     panels.editCopy?.grid.selection();
   }

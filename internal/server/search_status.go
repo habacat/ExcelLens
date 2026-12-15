@@ -8,9 +8,52 @@ import (
 
 	"excellens/internal/formats"
 	"excellens/internal/searchresults"
+	"excellens/internal/taskmanager"
 )
 
 var searchResponseSlots = make(chan struct{}, formats.SearchResponseSlots)
+var searchProgressSlots = make(chan struct{}, formats.SearchProgressSlots)
+
+// Classify without scanning or retaining cell contents. The transfer limits
+// still apply to both classes, including all JSON escape expansion.
+func (job *SearchJob) statusSlotsLocked() chan struct{} {
+	if len(job.Matches) > formats.SearchProgressHits {
+		return searchResponseSlots
+	}
+	n := len(job.ID) + len(job.TaskID) + len(job.Sheet) + len(job.Query) + len(job.Mode) +
+		len(job.Scope) + len(job.Status) + len(job.Stage) + len(job.Error) + len(job.Ticket)
+	for i := range job.Matches {
+		h := &job.Matches[i]
+		n += len(h.Sheet) + len(h.Ref) + len(h.Value) + len(h.Formula)
+	}
+	if n > formats.SearchProgressTextBytes {
+		return searchResponseSlots
+	}
+	return searchProgressSlots
+}
+
+// On success the caller holds job.mu.RLock through the snapshot only, and
+// the returned permit through the last write. Never queue with the lock held.
+func (job *SearchJob) lockStatus(r *http.Request) (release func(), err error) {
+	job.mu.RLock()
+	slots := job.statusSlotsLocked()
+	job.mu.RUnlock()
+	for {
+		release, err = taskmanager.AcquireSlot(r.Context(), slots)
+		if err != nil {
+			return nil, err
+		}
+		job.mu.RLock()
+		// A running job can grow while queued. Promote once before borrowing
+		// its hits, releasing the progress permit before the second wait.
+		if slots == searchResponseSlots || job.statusSlotsLocked() == slots {
+			return release, nil
+		}
+		job.mu.RUnlock()
+		release()
+		slots = searchResponseSlots
+	}
+}
 
 // Validate the complete size before sending headers. Stream individual hits
 // so slow clients never pin two extra copies of a 16 MiB encoded result.
@@ -30,7 +73,7 @@ func writeSearchStatus(w http.ResponseWriter, r *http.Request, data map[string]a
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	out := bufio.NewWriterSize(w, 64<<10)
+	out := bufio.NewWriterSize(w, min(64<<10, len(meta)+int(weight)+32))
 	if _, err = out.Write(meta[:len(meta)-1]); err != nil {
 		return
 	}

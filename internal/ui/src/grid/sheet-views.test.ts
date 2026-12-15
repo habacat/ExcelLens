@@ -308,6 +308,121 @@ test('view reuse is bounded and excludes incomplete views, changed filters and o
   }
 });
 
+test('returning to a filter with no matching rows never manufactures an A1 selection', async () => {
+  const h = setupSheetViews();
+  try {
+    const { S, deps } = h;
+    const controller = new SheetController({
+      ...deps,
+      selectInitialCell: () => {
+        if (S.filtered && !S.filterTotal) S.selected = null;
+        else deps.selectInitialCell();
+      },
+    });
+    controller.conditional.startConditionalStats = async () => undefined;
+    controller.updateAutoFilterButton = () => undefined;
+    controller.updateFreezeUI = () => undefined;
+    S.filtersBySheet.set('A', 'empty');
+    await controller.selectSheet('A');
+    assert.equal(S.selected, null);
+    await controller.selectSheet('B');
+    await controller.selectSheet('A');
+    assert.equal(S.selected, null);
+    assert.equal(S.filterId, 'empty');
+  } finally { h.restore(); }
+});
+
+test('failed cross-sheet views restore uncached layout and selection before painting the origin', async () => {
+  for (const reason of ['pending', 'oversize'] as const) {
+    const h = setupSheetViews();
+    try {
+      const { S, deps } = h;
+      const settings: AxisViewSettings = { mode: 'original', ranges: [{ min: 6, max: 7, hidden: true }] };
+      let scrollTop = 0;
+      let recovering = false;
+      const screens: unknown[] = [];
+      const grid = document.getElementById('grid');
+      assert.ok(grid);
+      const read = () => ({
+        sheet: S.sheet, rows: S.rowSizes, cols: S.columnWidths, mode: S.columnMode,
+        overrides: S.columnOverrides, font: S.fontOverride, freeze: S.freeze,
+        zoom: S.zoom, styles: S.showStyles, formulas: S.showFormulas,
+        settings: S.rowView?.settings, top: scrollTop, left: grid.scrollLeft, maxRow: S.maxRow, maxCol: S.maxCol,
+      });
+      const controller = new SheetController({
+        ...deps,
+        fontExists: () => true,
+        setDisplayFontSelection: (font) => { S.fontOverride = font; },
+        getVirtualScrollTop: () => scrollTop,
+        setVirtualScrollTop: (value) => { scrollTop = value; },
+        loadViewport: async (...args) => {
+          if (recovering && S.sheet === 'A') screens.push(read());
+          await deps.loadViewport(...args);
+        },
+        prepareFilterViewport: async () => {
+          assert.equal(S.sheetViews.has('A'), false);
+          recovering = true;
+          throw new Error('target offline');
+        },
+        panels: { ...deps.panels, rowViews: {
+          busy: false, serial: 0, cache: new Map(), cancel: () => undefined,
+          prepare: async (options) => {
+            S.rowView = makeRowViewState({ sheet: S.sheet ?? '', settings: options.settings ?? { mode: 'original' } });
+          },
+          build: async () => makeRowViewState({ sheet: 'B', id: 'pending' }),
+          prepareFilter: async () => makeRowViewState(),
+          validate: () => undefined, install: () => undefined, cleanup: () => undefined,
+        } },
+      });
+      controller.conditional.startConditionalStats = async () => undefined;
+      controller.updateAutoFilterButton = () => undefined;
+      controller.updateFreezeUI = () => undefined;
+      await controller.selectSheet('A');
+      const target = controller.captureNamedView();
+      S.rowSizes = { 5: 43 };
+      S.columnWidths = { 2: 206 };
+      S.columnMode = 'show-all';
+      S.columnOverrides = { 3: true };
+      S.freeze = { rows: 2, cols: 1 };
+      S.fontOverride = 'Consolas';
+      S.zoom = 125;
+      S.showStyles = false;
+      S.showFormulas = true;
+      S.maxRow = 307;
+      S.maxCol = 36;
+      S.rowView = makeRowViewState({ settings });
+      scrollTop = 431;
+      grid.scrollLeft = 98;
+      deps.selectCell(makeCellData(2), 5, 2, 'B5', 5);
+      const range = { row1: 5, col1: 2, row2: 9, col2: 4, visual1: 0, visual2: 0 };
+      const anchor = { row: 5, col: 2, visual: 5 };
+      S.range = range;
+      S.rangeAnchor = anchor;
+      S.multiRanges = [{ ...range, row1: 12, row2: 15 }];
+      const previous = read();
+      const multi = S.multiRanges.slice();
+      const entry = S.viewportData;
+      assert.ok(entry);
+      S.viewportData = { ...entry, data: { ...entry.data,
+        conditionalStatsPending: reason === 'pending',
+        rows: reason === 'pending' ? entry.data.rows : [{ number: 1, cells: [makeCellData(1, 'x'.repeat(5_000_000))] }],
+      } };
+      await assert.rejects(controller.applyNamedView({ view: {
+        id: 'test', name: 'test', created: '', updated: '', ruleVersion: 2,
+        source: { sheet: 'B', fingerprint: 'qa-book', sheetPath: '', name: 'f', format: 'xlsx', headerRow: 0, columns: 4, fields: [] },
+        config: target.config, query: { headerRow: 0, rules: [], sortKeys: [] },
+      } }, null, () => true), /target offline/);
+      assert.deepEqual(screens, [previous], reason);
+      assert.deepEqual(read(), previous);
+      assert.equal(S.selected?.ref, 'B5');
+      assert.deepEqual(S.range, range);
+      assert.deepEqual(S.rangeAnchor, anchor);
+      assert.deepEqual(S.multiRanges, multi);
+      assert.notEqual(S.viewportData, entry);
+    } finally { h.restore(); }
+  }
+});
+
 test('a real opening failure keeps the old grid inert and reports the actual error', async () => {
   const h = setupSheetViews((path, sheet) =>
     path === '/api/index/start' && sheet === 'bad'

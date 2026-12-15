@@ -218,20 +218,26 @@ func (w *Workbook) CachedIndexForRead(ctx context.Context, sheetPath string) (*S
 	if err != nil {
 		return nil, nil
 	}
-	loaded.SourceFormat = w.Format
+	return w.installSheetIndex(loaded), nil
+}
+
+// The index file can become readable before a prewarmer finishes caching
+// layout metadata. Keep the first published object for this workbook: live
+// row views and filters bind to that exact index, even across a concurrent
+// disk load. Only the unpublished candidate's mapping can be released here.
+func (w *Workbook) installSheetIndex(candidate *SheetIndex) *SheetIndex {
 	w.indexMu.Lock()
-	if existing := w.indexes[sheetPath]; existing != nil {
-		idx = existing
-	} else {
-		w.indexes[sheetPath] = loaded
-		idx = loaded
-		loaded = nil
+	existing := w.indexes[candidate.SheetPath]
+	if existing == nil {
+		candidate.SourceFormat = w.Format
+		w.indexes[candidate.SheetPath] = candidate
 	}
 	w.indexMu.Unlock()
-	if loaded != nil {
-		loaded.ReleaseMapping()
+	if existing != nil && existing != candidate {
+		candidate.ReleaseMapping()
+		return existing
 	}
-	return idx, nil
+	return candidate
 }
 
 // CheckSourceUnchanged checks the live file before an explicit operation binds

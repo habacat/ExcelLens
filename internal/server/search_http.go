@@ -12,7 +12,6 @@ import (
 	"excellens/internal/formats"
 	"excellens/internal/searchresults"
 	"excellens/internal/searchservice"
-	"excellens/internal/taskmanager"
 	"excellens/internal/workbook"
 )
 
@@ -289,12 +288,11 @@ func (a *App) handleSearchStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Take a response slot after long polling, before borrowing any hit text.
-	release, err := taskmanager.AcquireSlot(r.Context(), searchResponseSlots)
+	release, err := job.lockStatus(r)
 	if err != nil {
 		return
 	}
 	defer release()
-	job.mu.RLock()
 	loan := job.charge.Retain()
 	if job.charge != nil && loan == nil {
 		job.mu.RUnlock()

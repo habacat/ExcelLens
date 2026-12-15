@@ -8,6 +8,103 @@ async function monitor(p){await p.run(()=>{window.qaFilterStarts=[];window.qaFil
 async function selectView(p,id){await p.run(id=>{const select=document.querySelector('#namedViewList');select.value=id;select.dispatchEvent(new Event('change'));},id);}
 async function openViews(p){await p.wait('window.ExcelLensPerformance().hasVisibleCoverage&&!window.ExcelLensPerformance().sheetLoading');await p.click('#namedViewOpenBtn');await p.wait('document.querySelector("#namedViewDialog").open&&!document.querySelector("#namedViewSave").disabled');}
 async function saveView(p,name){await p.run(name=>document.querySelector('#namedViewName').value=name,name);await p.click('#namedViewSave');await p.wait('document.querySelector("#namedViewStatus").textContent==="已保存到本机"&&!document.querySelector("#namedViewSave").disabled');return(await p.evaluate('window.qaViewSaves.at(-1)')).id;}
+async function uncachedOrigin(p,cross,report) {
+  // Save a real temporary row override. The named layout deliberately differs
+  // from both the persisted worksheet preferences and the target view.
+  await p.click('#rowsBtn');
+  await p.run(()=>{
+    document.querySelector('#rowsRemember').checked=false;
+    document.querySelector('#rowsFirst').value=document.querySelector('#rowsLast').value='14';
+  });
+  await p.click('#rowsHideRange');
+  await p.wait('!document.querySelector("#rowsHideRange").disabled&&!document.querySelector("#rowsLayer [data-ref=B14]")&&!!document.querySelector("#rowsLayer [data-ref=B15]")');
+  await p.click('#rowsDialog .dialog-close');
+  await openViews(p);
+  await saveView(p,'乙表原始布局');
+  const seed=await p.evaluate('window.qaViewSaves.at(-1)');
+  await p.click('#namedViewDialog .dialog-close');
+  const prefs=async()=>Promise.all(['/api/layout','/api/view'].map(url=>p.api(url+'?sheet='+encodeURIComponent('来源乙'))));
+  const persisted=await prefs();
+  const config={...seed.request.config,freeze:{rows:1,cols:1},zoom:115,showStyles:true,showFormulas:true,
+    layout:{rows:{12:41},cols:{2:215},columnMode:'show-all',columnVisibility:{3:true},font:'Consolas'}};
+  const origin=await p.api('/api/named-views',{...seed.request,name:'乙表临时布局',expectedRevision:seed.store.revision,config});
+  await p.run(()=>{
+    const old=fetch;
+    window.qaRestoreFetch=old;
+    window.qaPendingTiles=0;
+    window.qaStatsCount=0;
+    window.fetch=async(url,opt)=>{
+      const u=new URL(url,location.href);
+      if(u.pathname==='/api/conditional-stats/start'&&JSON.parse(opt.body).sheet==='来源乙'&&window.qaPendingTiles&&!window.qaFinishStats){
+        const response=await old(url,opt);
+        window.qaStatsCount++;
+        await new Promise(resolve=>{window.qaStatsReady=resolve;});
+        return response;
+      }
+      if(u.pathname==='/api/sheet'&&u.searchParams.get('sheet')==='来源乙'&&!window.qaFinishStats){
+        const response=await old(url,opt);
+        if(!response.ok)return response;
+        window.qaPendingTiles++;
+        return Response.json({...await response.json(),conditionalStatsPending:true});
+      }
+      if(u.pathname==='/api/sheet'&&u.searchParams.get('sheet')==='来源甲'&&u.searchParams.get('filterId')===window.qaFilterStarts.at(-1).jobId){
+        window.qaUncached=window.ExcelLensPerformance().cachedSheetViews;
+        window.qaStatsReady();
+        return Response.json({error:'跨表候选首屏失败'},{status:409});
+      }
+      if(u.pathname==='/api/cell'&&u.searchParams.get('sheet')==='来源乙'&&window.qaFinishStats){
+        const response=await old(url,opt);
+        window.qaCellRefreshed=true;
+        return response;
+      }
+      return old(url,opt);
+    };
+  });
+  await openViews(p);await selectView(p,origin.id);await p.click('#namedViewApply');
+  await p.wait('!document.querySelector("#namedViewDialog").open&&window.qaPendingTiles>0&&window.ExcelLensPerformance().hasVisibleCoverage');
+  await p.run(()=>{const grid=document.querySelector('#grid');grid.scrollTop=155;grid.scrollLeft=55;});
+  await p.wait('document.querySelector("#grid").scrollTop>0&&document.querySelector("#grid").scrollLeft>0&&window.ExcelLensPerformance().hasVisibleCoverage');
+  await p.wait('window.qaStatsCount===1');
+  await p.click('#rowsLayer .grid-cell[data-ref="D13"]');
+  await p.run(()=>document.querySelector('#rowsLayer .grid-cell[data-ref="B12"]').dispatchEvent(
+    new MouseEvent('click',{shiftKey:true,bubbles:true})));
+  await openViews(p);await selectView(p,cross);
+  const read=()=>p.run(()=>{
+    const el=id=>document.getElementById(id),cell=ref=>document.querySelector(`#rowsLayer .grid-cell[data-ref="${ref}"]`);
+    const {width,height}=cell('B12')?.getBoundingClientRect()??{};
+    return {sheet:document.querySelector('.sheet-tab.active').textContent,selection:el('nameBox').value,
+      top:el('grid').scrollTop,left:el('grid').scrollLeft,width,height,zoom:el('zoomValue').textContent,
+      font:el('fontSelect').value,freeze:el('freezeBtnLabel').textContent,
+      style:el('formatBtn').getAttribute('aria-pressed'),formula:el('formulaViewBtn').getAttribute('aria-pressed'),
+      range:[...document.querySelectorAll('#rowsLayer .range-cell')].map(n=>n.dataset.ref),rangeLabel:el('selectionStatus').textContent,
+      hiddenColumn:!cell('C12')&&!!cell('D12'),hiddenRow:!cell('B14')&&!!cell('B15')};
+  });
+  const before=await read();
+  assert.equal(before.selection,'B12');assert.equal(before.zoom,'115%');assert.equal(before.font,'Consolas');
+  assert.deepEqual(before.range,['B12','D12','B13','D13']);
+  assert(before.hiddenRow&&before.hiddenColumn&&before.width>200&&before.height>35);
+  await p.click('#namedViewApply');
+  await p.wait('window.qaUncached!==undefined&&document.querySelector("#namedViewStatus").classList.contains("is-error")&&!window.ExcelLensPerformance().sheetLoading&&window.ExcelLensPerformance().hasVisibleCoverage');
+  const restoredScreen=await read();
+  await p.wait('window.qaStatsCount===2');
+  await p.run(()=>{window.qaFinishStats=true;window.qaStatsReady();});
+  await p.wait('window.qaCellRefreshed&&!window.ExcelLensPerformance().conditionalStatsRunning&&window.ExcelLensPerformance().hasVisibleCoverage&&!window.ExcelLensPerformance().hasPendingRequest');
+  await p.run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const after=await read();
+  report.uncachedRollback={before,restoredScreen,after,cachedViewsAtFailure:await p.evaluate('window.qaUncached'),
+    error:await p.evaluate('document.querySelector("#namedViewStatus").textContent')};
+  assert.equal(report.uncachedRollback.cachedViewsAtFailure,0);
+  assert.deepEqual(restoredScreen,before);
+  assert.deepEqual(after,before);
+  assert.match(report.uncachedRollback.error,/跨表候选首屏失败/);
+  await p.run(()=>{window.fetch=window.qaRestoreFetch;});
+  assert.deepEqual(await prefs(),persisted);
+  const captured=await saveView(p,'乙表回滚核对');
+  const restored=(await p.api('/api/named-views')).store.items.find(v=>v.id===captured);
+  assert.deepEqual(restored.config,origin.store.items.find(v=>v.id===origin.id).config);
+  await selectView(p,cross);
+  report.checks.push('R41 uncached cross-sheet rollback preserves the temporary layout, visibility, scroll and selection without writing preferences');
+}
 (async()=>{
   try{
     h=await launch({out,errors:report.errors,exe:process.argv[2] ? path.resolve(process.argv[2]) : undefined});const p=h.page;
@@ -53,7 +150,7 @@ async function saveView(p,name){await p.run(name=>document.querySelector('#named
     await p.file('#fileInput',text);await p.wait('document.querySelector("#fileBadge").textContent==="字段栏.txt"&&window.ExcelLensPerformance().hasVisibleCoverage&&!window.ExcelLensPerformance().sheetLoading');await p.click('#textHeaderBtn');await p.run(()=>document.querySelector('#textHeaderRow').value='1');await p.click('#textHeaderApply');await p.wait('!document.querySelector("#textHeaderDialog").open&&!!document.querySelector(".table-column-head")');
     await openViews(p);const sticky=await saveView(p,'文本字段栏');await p.click('#namedViewDialog .dialog-close');await p.click('#textHeaderBtn');await p.click('#textHeaderPlain');await p.wait('!document.querySelector("#textHeaderDialog").open&&!document.querySelector(".table-column-head")');
     await openViews(p);await selectView(p,sticky);await p.click('#namedViewApply');await p.wait('!document.querySelector("#namedViewDialog").open&&!!document.querySelector(".table-column-head")');assert((await p.evaluate('document.querySelector(".table-column-head").textContent')).includes('编号'));assert.equal(hashFile(text),textBefore);
-    const native=path.join(out,'跨表视图.xlsx');fs.writeFileSync(native,require('./generated_workbook.cjs').workbook([{name:'来源甲',rows:[['编号','金额'],['001',{raw:'9007199254740993.31'}],['002',{raw:'9007199254740993.30'}]]},{name:'来源乙',rows:[['乙编号','乙金额'],['另表',{raw:'29'}]]}]));const nativeBefore=hashFile(native);
+    const native=path.join(out,'跨表视图.xlsx');fs.writeFileSync(native,require('./generated_workbook.cjs').workbook([{name:'来源甲',rows:[['编号','金额'],['001',{raw:'9007199254740993.31'}],['002',{raw:'9007199254740993.30'}]]},{name:'来源乙',rows:Array.from({length:90},(_,r)=>Array.from({length:20},(_,c)=>`乙${r+1}-${c+1}`))}]));const nativeBefore=hashFile(native);
     await p.file('#fileInput',native);await p.wait('document.querySelector("#fileBadge").textContent==="跨表视图.xlsx"&&window.ExcelLensPerformance().hasVisibleCoverage&&!window.ExcelLensPerformance().sheetLoading');await p.click('#filterOpenBtn');await p.click('#advancedFilterBtn');await p.run(()=>{document.querySelector('.filter-column').value='B';document.querySelector('.filter-operator').value='gt';document.querySelector('.filter-value').value='9007199254740993.30';});await p.click('#applyFilterBtn');await p.wait('!document.querySelector("#clearFilterBtn").disabled&&document.querySelector("#applyFilterBtn").disabled===false');await p.click('#filterDialog .dialog-close');
     await openViews(p);const cross=await saveView(p,'甲表精确筛选');await p.click('#namedViewDialog .dialog-close');await p.wait('!document.querySelector("#namedViewDialog").open');await p.run(()=>[...document.querySelectorAll('.sheet-tab')].find(tab=>tab.textContent==='来源乙').click());await p.wait('document.querySelector(".sheet-tab.active").textContent==="来源乙"&&!window.ExcelLensPerformance().sheetLoading&&window.ExcelLensPerformance().hasVisibleCoverage');
     await p.click('#rowsLayer .grid-cell[data-ref="B2"]');
@@ -77,6 +174,8 @@ async function saveView(p,name){await p.run(name=>document.querySelector('#named
     assert.deepEqual(await snapshot(),beforeCross);
     await p.run(()=>{window.fetch=window.qaSaveFetch});
     report.checks.push('A failed cross-sheet first screen restores the prior sheet, selected address, layout and rows before retry');
+    await p.click('#namedViewDialog .dialog-close');
+    await uncachedOrigin(p,cross,report);
     await p.click('#namedViewApply');await p.wait('!document.querySelector("#namedViewDialog").open&&document.querySelector(".sheet-tab.active").textContent==="来源甲"&&window.ExcelLensPerformance().hasVisibleCoverage');
     const nativeReplay=await p.evaluate('window.qaFilterStarts.at(-1).jobId'),nativePage=await p.api('/api/sheet?'+new URLSearchParams({sheet:'来源甲',filterId:nativeReplay,offset:'0',limit:'10',startCol:'1',colCount:'2'}));assert.deepEqual(nativePage.rows.map(row=>row.number),[1,2]);assert.equal(nativePage.rows[1].cells.find(c=>c.col===2).raw,'9007199254740993.31');assert.equal(hashFile(native),nativeBefore);
     report.checks.push('TXT sticky field headers are reconstructed from the actual saved source row; a view applied from another XLSX sheet returns to its bound sheet and preserves exact native numeric comparisons');

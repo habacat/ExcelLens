@@ -779,8 +779,7 @@ function bootstrap(): void {
     showWorkspace,
     getCell: (sheet, ref) => nav.getCell(sheet, ref),
     cellAt: (row, col) => nav.cellAt(row, col),
-    selectCell: (cell, rowNumber, colNumber, ref, visualIndex) =>
-      nav.selectCell(cell, rowNumber, colNumber, ref, visualIndex),
+    selectCell: (...args) => nav.selectCell(...args),
     selectInitialCell: () => nav.selectInitialCell(),
     navigateToCell: (sheet, ref, preserveTrace, guard) =>
       nav.navigateToCell(sheet, ref, preserveTrace, guard),
@@ -1096,7 +1095,7 @@ function bootstrap(): void {
             false,
             null,
             null,
-            d,
+            { retainedDraft: d },
           );
           if (!ok || editCopy?.grid.draft !== d) return false;
           const origin = d.origin;

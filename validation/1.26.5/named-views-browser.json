@@ -1,0 +1,89 @@
+{
+  "version": "1.26.5",
+  "result": "PASS",
+  "desktopManualAcceptance": false,
+  "checks": [
+    "R36 forced header 3 ignored for headerless filter",
+    "the actual UI saves committed predicates and natural sorting together with row heights, column widths, hidden columns, font, zoom, formula view and frozen panes",
+    "R37 failed first screen retained previous layout and data",
+    "applying an unfiltered view restores all data and display controls; reapplying the saved view runs a fresh query whose complete natural row order and source coordinates match the saved rules",
+    "cancelling a late start reclaims its completed server result without replacing the active view; source validation failure also keeps the active filter and layout",
+    "updating keeps the applied query and complete layout; source-like view names render as text; reload retains the catalog without automatically running a saved query; deletion removes only its selected configuration",
+    "A failed cross-sheet first screen restores the prior sheet, selected address, layout and rows before retry",
+    "R41 uncached cross-sheet rollback preserves the temporary layout, visibility, scroll and selection without writing preferences",
+    "TXT sticky field headers are reconstructed from the actual saved source row; a view applied from another XLSX sheet returns to its bound sheet and preserves exact native numeric comparisons"
+  ],
+  "errors": [],
+  "uncachedRollback": {
+    "before": {
+      "sheet": "来源乙",
+      "selection": "B12",
+      "top": 155,
+      "left": 55,
+      "width": 247,
+      "height": 47,
+      "zoom": "115%",
+      "font": "Consolas",
+      "freeze": "冻结 1行 1列",
+      "style": "true",
+      "formula": "true",
+      "range": [
+        "B12",
+        "D12",
+        "B13",
+        "D13"
+      ],
+      "rangeLabel": "2行 × 3列 · 6格",
+      "hiddenColumn": true,
+      "hiddenRow": true
+    },
+    "restoredScreen": {
+      "sheet": "来源乙",
+      "selection": "B12",
+      "top": 155,
+      "left": 55,
+      "width": 247,
+      "height": 47,
+      "zoom": "115%",
+      "font": "Consolas",
+      "freeze": "冻结 1行 1列",
+      "style": "true",
+      "formula": "true",
+      "range": [
+        "B12",
+        "D12",
+        "B13",
+        "D13"
+      ],
+      "rangeLabel": "2行 × 3列 · 6格",
+      "hiddenColumn": true,
+      "hiddenRow": true
+    },
+    "after": {
+      "sheet": "来源乙",
+      "selection": "B12",
+      "top": 155,
+      "left": 55,
+      "width": 247,
+      "height": 47,
+      "zoom": "115%",
+      "font": "Consolas",
+      "freeze": "冻结 1行 1列",
+      "style": "true",
+      "formula": "true",
+      "range": [
+        "B12",
+        "D12",
+        "B13",
+        "D13"
+      ],
+      "rangeLabel": "2行 × 3列 · 6格",
+      "hiddenColumn": true,
+      "hiddenRow": true
+    },
+    "cachedViewsAtFailure": 0,
+    "error": "跨表候选首屏失败"
+  },
+  "sourceSHA256": "7fd267c9f432e7d3f41550e1aec95991d01a410db8c6a411ebbf5ac2cf59ead8",
+  "sourceUnchanged": true
+}

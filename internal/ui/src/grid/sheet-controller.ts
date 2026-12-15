@@ -43,7 +43,10 @@ import type { MergedCells } from './merges.ts';
 import type { ReadingMode } from './reading-mode.ts';
 import { estimateRichTextBytes } from './richtext.ts';
 import type { RowVisibility } from './row-visibility.ts';
-import { lockedFilterHeader, type FilterViewport, type PendingFilterSpec, type ViewportRequest } from './state.ts';
+import {
+  lockedFilterHeader, type FilterViewport, type PendingFilterSpec, type SheetPositionSnapshot,
+  type ViewportRequest, type WorkbookState,
+} from './state.ts';
 import {
   decorateTableHeader,
   isTableHeader,
@@ -71,6 +74,23 @@ export interface CachedJobStart {
 export interface NamedViewPrepared {
   readonly view: NamedView;
   readonly tableHeader?: TextTableHeader | null;
+}
+
+// A transaction owns its runtime overrides and coordinates, never a tile,
+// selected cell model, rendered row or expanded list of hidden rows.
+interface NamedViewOrigin {
+  readonly layout: NamedViewConfig['layout'];
+  readonly freeze: NamedViewConfig['freeze'];
+  readonly maxRow: number;
+  readonly maxCol: number;
+  readonly position: SheetPositionSnapshot;
+  readonly filterId: string;
+  readonly rowView?: Pick<RowViewState, 'id' | 'digest' | 'settings'>;
+  readonly selection: Pick<WorkbookState,
+    'range' | 'multiRanges' | 'rangeAnchor' | 'wholeRowSelected' | 'columnSelection' | 'columnAnchor'>;
+  readonly crosshair: NonNullable<WorkbookState['selected']>['crosshair'];
+  readonly name: string;
+  readonly status: string;
 }
 
 const reread = <T>(read: () => T): T => read();
@@ -122,7 +142,7 @@ export interface SheetControllerPanels {
   readonly rowViews?: {
     readonly busy: boolean;
     readonly serial: number;
-    readonly cache: Map<string, { readonly settings?: AxisViewSettings }>;
+    readonly cache: Map<string, { readonly id?: string; readonly settings?: AxisViewSettings }>;
     cancel(): void;
     prepare(options: { readonly signal?: AbortSignal; readonly settings?: AxisViewSettings }): Promise<unknown>;
     prepareFilter(
@@ -382,7 +402,17 @@ export class SheetController {
   selectSheetTab(name: string): Promise<boolean | undefined> {
     const editor = this.d.panels.editCopy?.grid;
     const draft = editor?.active ? editor.entry.switchDraft(name) : null;
-    return this.selectSheet(name, '', false, null, null, draft);
+    return this.selectSheet(name, '', false, null, null, { retainedDraft: draft });
+  }
+
+  private sheetPosition(): SheetPositionSnapshot {
+    const { S, getVirtualScrollTop } = this.d;
+    return {
+      top: getVirtualScrollTop(), left: requireEl('grid').scrollLeft,
+      // Empty projections have no active address. Let selectInitialCell check
+      // the restored projection instead of fetching an excluded A1.
+      ref: S.selected?.ref ?? '', visual: S.selectedVisualIndex, frozenThrough: S.selectedFrozenThrough,
+    };
   }
 
   private async pollIndex(
@@ -424,7 +454,7 @@ export class SheetController {
     preserveTrace = false,
     navigationGuard: (() => boolean) | null = null,
     openingActivity: ActivityHandle | null = null,
-    retainedDraft: unknown = null,
+    { retainedDraft, restore }: { readonly retainedDraft?: unknown; readonly restore?: NamedViewOrigin } = {},
   ): Promise<boolean | undefined> {
     const {
       S,
@@ -442,7 +472,6 @@ export class SheetController {
       setDisplayFontSelection,
       rowVisible,
       filteredBodyCount,
-      getVirtualScrollTop,
       setVirtualScrollTop,
       updateGeometryBase,
       updateCanvasSize,
@@ -485,16 +514,10 @@ export class SheetController {
 
     const grid = requireEl('grid');
     if (S.sheet && S.indexReady) {
-      S.positionsBySheet.set(S.sheet, {
-        top: getVirtualScrollTop(),
-        left: grid.scrollLeft,
-        ref: S.selected?.ref ?? 'A1',
-        visual: S.selectedVisualIndex,
-        frozenThrough: S.selectedFrozenThrough,
-      });
+      S.positionsBySheet.set(S.sheet, this.sheetPosition());
       this.rememberSheetView();
     }
-    const previousView = S.positionsBySheet.get(name);
+    const previousView = restore?.position ?? S.positionsBySheet.get(name);
     if (preserveTrace) panels.traceUI?.clearPulse();
     else panels.traceUI?.selectionChanged();
     let warm = S.sheetViews.get(name) ?? null;
@@ -639,8 +662,9 @@ export class SheetController {
             (value) => ({ ok: true as const, value }),
             (error: unknown) => ({ ok: false as const, error }),
           );
-      const viewTask: Promise<{ readonly rows: number; readonly cols: number } | null> = warm
-        ? Promise.resolve(warm.freeze)
+      const knownFreeze = restore?.freeze ?? warm?.freeze;
+      const viewTask: Promise<{ readonly rows: number; readonly cols: number } | null> = knownFreeze
+        ? Promise.resolve(knownFreeze)
         : api(`/api/view?sheet=${encodeURIComponent(name)}`, {
             signal: opening.signal,
           }, decodeFreezeViewResponse).then(
@@ -648,9 +672,12 @@ export class SheetController {
             () => null,
           );
       const previousRows = panels.rowViews?.cache.get(name);
+      const restoreRows = restore?.rowView;
+      const settings = restoreRows && previousRows?.id !== restoreRows.id
+        ? restoreRows.settings : undefined;
       const rowViewsTask: Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> =
         panels.rowViews
-          ? panels.rowViews.prepare({ signal: opening.signal }).then(
+          ? panels.rowViews.prepare({ signal: opening.signal, settings }).then(
               () => ({ ok: true as const }),
               (error: unknown) => ({ ok: false as const, error }),
             )
@@ -661,8 +688,12 @@ export class SheetController {
         rowViewsTask,
       ]);
       if (epoch !== S.sheetEpoch || opening.signal.aborted) return undefined;
-      if (layoutResult.ok) {
-        const sizes = layoutResult.value;
+      if (!layoutResult.ok) {
+        toast(localize('ui.sheetController.failedReadColumnLayout', { detail: errorMessage(layoutResult.error) }), 'error');
+      }
+      if (layoutResult.ok || restore) {
+        const source = layoutResult.ok ? layoutResult.value : {};
+        const sizes: SheetLayoutResponse = restore ? { ...source, ...restore.layout } : source;
         S.sheetLayout = sizes;
         mergedCells.load(sizes.sourceMerges);
         S.rowSizes = { ...(sizes.rows ?? {}) };
@@ -687,7 +718,6 @@ export class SheetController {
         S.columnOverrides = {};
         applyColumnVisibility();
         setDisplayFontSelection('');
-        toast(localize('ui.sheetController.failedReadColumnLayout', { detail: errorMessage(layoutResult.error) }), 'error');
       }
       S.freeze = viewResult ? { rows: viewResult.rows || 0, cols: viewResult.cols || 0 } : { rows: 0, cols: 0 };
       S.indexReady = true;
@@ -702,9 +732,10 @@ export class SheetController {
         sourceColLimit(),
         Math.max(S.usedMaxCol + 3, Math.ceil(gridSize.width / 132) + 2),
       );
-      if (warm) {
-        S.maxRow = Math.max(S.maxRow, warm.maxRow);
-        S.maxCol = Math.min(sourceColLimit(), Math.max(S.maxCol, warm.maxCol));
+      const extent = restore ?? warm;
+      if (extent) {
+        S.maxRow = Math.min(sourceRowLimit(), Math.max(S.maxRow, extent.maxRow));
+        S.maxCol = Math.min(sourceColLimit(), Math.max(S.maxCol, extent.maxCol));
       }
       if (panels.rowViews) {
         if (!rowViewsResult.ok) {
@@ -719,7 +750,7 @@ export class SheetController {
           requireButton('clearFilterBtn').disabled = true;
           await panels.rowViews.prepare({
             signal: opening.signal,
-            settings: previousRows?.settings,
+            settings: restoreRows?.settings ?? previousRows?.settings,
           });
           if (epoch !== S.sheetEpoch) return undefined;
           toast(localize('ui.sheetController.previousFilterResultsHaveBecome'), 'warning');
@@ -799,7 +830,9 @@ export class SheetController {
             (warm?.selected?.ref === ref.ref ? warm.selected : null) ??
             (await getCell(name, ref.ref).catch(() => cellAt(ref.row, ref.col)));
           if (epoch !== S.sheetEpoch) return undefined;
-          selectCell(cell, ref.row, ref.col, ref.ref, previousView.visual || ref.row);
+          const keep = restore && this.restoreNamedSelection(restore);
+          selectCell(cell, ref.row, ref.col, ref.ref, previousView.visual || ref.row,
+            false, keep, keep ? restore.crosshair : null);
           grid.focus({ preventScroll: true });
         } else {
           selectInitialCell();
@@ -1804,10 +1837,13 @@ export class SheetController {
 
   private filterLayoutRevision(): string {
     const { S, geometry } = this.d;
+    return JSON.stringify([geometry.version, this.freezeSerial, S.freeze.rows, S.freeze.cols,
+      S.zoom, S.showStyles, S.showFormulas, S.fontOverride, S.maxRow, S.maxCol]);
+  }
+
+  private filterViewportRevision(): string {
     const size = readGridClientSize(requireEl('grid'));
-    return JSON.stringify([S.viewportRequest, geometry.version, S.freeze.rows, S.freeze.cols,
-      S.zoom, S.showStyles, S.showFormulas, S.fontOverride, S.maxRow, S.maxCol,
-      size.width, size.height, window.devicePixelRatio]);
+    return `${this.d.S.viewportRequest}|${size.width}|${size.height}|${window.devicePixelRatio}`;
   }
 
   async adoptFilterResult(
@@ -1856,6 +1892,7 @@ export class SheetController {
       let paint: () => void;
       for (;;) {
         const revision = this.filterLayoutRevision();
+        const viewport = this.filterViewportRevision();
         try {
           paint = await prepareFilterViewport({ filterId, matchedRows, rows: preparedRows,
             visibility, config: options.config }, signal);
@@ -1866,7 +1903,12 @@ export class SheetController {
           continue;
         }
         if (!current()) return false;
-        if (revision === this.filterLayoutRevision()) break;
+        if (revision === this.filterLayoutRevision()) {
+          // Scrollbars and background formatting can invalidate the screen
+          // without changing the user's layout or owning the navigation.
+          if (viewport === this.filterViewportRevision()) break;
+          continue;
+        }
         // Reuse the row projection, never the obsolete screen. A later manual
         // layout edit takes precedence over a pending named view.
         if (options.config) throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
@@ -1916,6 +1958,41 @@ export class SheetController {
     }
   }
 
+  private captureLayout(): NamedViewConfig['layout'] {
+    const { S } = this.d;
+    return {
+      rows: { ...S.rowSizes }, cols: { ...S.columnWidths }, font: S.fontOverride,
+      columnMode: S.columnMode, columnVisibility: { ...S.columnOverrides },
+    };
+  }
+
+  private captureNamedOrigin(): NamedViewOrigin {
+    const { S } = this.d;
+    const rows = S.rowView;
+    // Zoom, formula display and styles are workbook-wide. They stay live until
+    // commit and are covered by the layout guard, so never overwrite them here.
+    return {
+      layout: this.captureLayout(), freeze: { ...S.freeze }, maxRow: S.maxRow, maxCol: S.maxCol,
+      position: this.sheetPosition(), filterId: S.filterId,
+      rowView: rows ? { id: rows.id, digest: rows.digest, settings: rows.settings } : undefined,
+      selection: {
+        range: S.range, rangeAnchor: S.rangeAnchor, multiRanges: S.multiRanges.slice(),
+        wholeRowSelected: S.wholeRowSelected, columnSelection: S.columnSelection, columnAnchor: S.columnAnchor,
+      },
+      crosshair: S.selected?.crosshair,
+      name: requireInput('nameBox').value, status: requireEl('selectionStatus').textContent,
+    };
+  }
+
+  private restoreNamedSelection(origin: NamedViewOrigin): boolean {
+    const { S } = this.d;
+    if (S.filterId !== origin.filterId || S.rowView?.digest !== origin.rowView?.digest) return false;
+    Object.assign(S, origin.selection);
+    if (S.range) requireInput('nameBox').value = origin.name;
+    requireEl('selectionStatus').textContent = origin.status;
+    return true;
+  }
+
   captureNamedView(): {
     readonly sheet: string;
     readonly filterId: string;
@@ -1935,13 +2012,7 @@ export class SheetController {
       headerRow: S.queryHeaderBySheet.get(S.sheet) ?? table?.row ?? 0,
       config: {
         freeze: { ...S.freeze },
-        layout: {
-          rows: { ...S.rowSizes },
-          cols: { ...S.columnWidths },
-          font: S.fontOverride,
-          columnMode: S.columnMode,
-          columnVisibility: { ...S.columnOverrides },
-        },
+        layout: this.captureLayout(),
         table: table
           ? {
               row: table.row,
@@ -2067,6 +2138,7 @@ export class SheetController {
       }
       if (S.sheetEpoch !== origin || S.filterRequest !== filterRequest || !current()) return false;
       if (revision !== this.filterLayoutRevision()) throw new Error(localize('ui.viewportPipeline.worksheetDisplayAreaChangedReload'));
+      const restore = originSheet && originSheet !== sheet && S.indexReady ? this.captureNamedOrigin() : undefined;
       const opening = this.selectSheet(sheet, '', false, current);
       const epoch = S.sheetEpoch;
       const opened = await opening;
@@ -2078,16 +2150,22 @@ export class SheetController {
       }
       const request = ++S.filterRequest;
       if (originSheet && originSheet !== sheet) {
-        // selectSheet saved the outgoing scroll position, selection and layout.
-        // Restore them on failure only while we still own this navigation.
+        // Only this navigation can consume its snapshot. A newer user action
+        // wins even when the failed candidate completes after that action.
         const targetLayout = this.filterLayoutRevision();
         const rowTicket = panels.rowViews?.serial;
         const navigation = S.navigationTicket;
-        const selected = S.selected;
+        // A style refresh replaces the cell model but preserves its anchor.
+        // An explicit click (even on the same address) creates a new anchor.
+        const selected = S.selected?.ref;
+        const anchor = S.rangeAnchor;
+        const range = S.range;
+        const columns = S.columnSelection;
         const ownsTarget = (): boolean => atTarget() && request === S.filterRequest &&
-          navigation === S.navigationTicket && selected === S.selected &&
+          navigation === S.navigationTicket && selected === S.selected?.ref && anchor === S.rangeAnchor &&
+          range === S.range && columns === S.columnSelection &&
           rowTicket === panels.rowViews?.serial && targetLayout === this.filterLayoutRevision();
-        restoreSheet = () => this.selectSheet(originSheet, '', false, ownsTarget);
+        restoreSheet = () => this.selectSheet(originSheet, '', false, ownsTarget, null, { restore });
       }
       if (!opened || !S.indexReady) return false;
       const accepted = await this.adoptFilterResult(data, sheet, preparedRows, {

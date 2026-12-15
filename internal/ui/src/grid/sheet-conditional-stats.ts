@@ -6,6 +6,7 @@ import { byId, requireButton, requireEl } from '../core/dom.ts';
 import type { FileFormatsRegistry } from '../core/formats.ts';
 import { createStatsRequests, type ConditionalStatsRequestQueue } from './conditional.ts';
 import type { FrozenPanes } from './freeze.ts';
+import type { GridNavigation } from './navigation.ts';
 import type { WorkbookState } from './state.ts';
 import {
   decodeConditionalStatsCancelResponse,
@@ -27,13 +28,7 @@ export interface ConditionalStatsDeps {
     strict?: boolean,
   ) => Promise<void>;
   readonly getCell: (sheet: string, ref: string) => Promise<CellData>;
-  readonly selectCell: (
-    cell: CellData | null | undefined,
-    rowNumber: number,
-    colNumber: number,
-    ref: string,
-    visualIndex: number,
-  ) => void;
+  readonly selectCell: GridNavigation['selectCell'];
   readonly getFrozenPanes: () => FrozenPanes;
 }
 
@@ -142,15 +137,16 @@ export class SheetConditionalStats {
       }
     });
     frozenPanes.schedule(true);
-    if (S.selected?.ref) {
-      const ref = S.selected.ref;
-      const row = S.selected.row;
-      const col = S.selected.col;
-      const visual = S.selectedVisualIndex;
+    const selected = S.selected;
+    const request = S.viewportRequest;
+    if (selected?.ref) {
+      const { ref, row, col, crosshair } = selected;
       getCell(S.sheet, ref)
         .then((cell) => {
-          if (epoch === S.sheetEpoch && S.selected?.ref === ref) {
-            selectCell(cell, row, col, ref, visual);
+          // Refresh presentation only. A range can outlive its cell model,
+          // and the same address may have been reselected in a new projection.
+          if (epoch === S.sheetEpoch && request === S.viewportRequest && S.selected === selected && S.showStyles) {
+            selectCell(cell, row, col, ref, S.selectedVisualIndex, true, true, crosshair);
           }
         })
         .catch(() => {

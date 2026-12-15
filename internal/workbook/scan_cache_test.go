@@ -89,3 +89,43 @@ func TestConcurrentSameSourceIndexReusesCompletedCache(t *testing.T) {
 		t.Fatal("shared cache incomplete")
 	}
 }
+
+func TestIndexPrewarmPreservesForegroundSnapshotDuringPublication(t *testing.T) {
+	isolateTestStorage(t)
+	file := filepath.Join(t.TempDir(), "opening.xlsx")
+	writeTinyWorkbook(t, file)
+	w, err := OpenWorkbook(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := w.Sheets[0]
+	// The index file is readable while the prewarmer is still installing
+	// auxiliary layout metadata. A foreground row view can bind to it now.
+	w.sourceLayoutMu.Lock()
+	done := make(chan struct{})
+	var built *SheetIndex
+	go func() {
+		defer close(done)
+		built, err = w.BuildIndex(meta, nil, nil)
+	}()
+	var foreground *SheetIndex
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if foreground = w.GetCachedIndex(meta.Path); foreground != nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	w.sourceLayoutMu.Unlock()
+	<-done
+	if err != nil || foreground == nil {
+		t.Fatalf("foreground read did not reach the published index: %v", err)
+	}
+	t.Cleanup(foreground.ReleaseMapping)
+	if built != foreground || w.GetCachedIndex(meta.Path) != foreground {
+		t.Fatal("prewarm invalidated a live foreground row view by replacing its index")
+	}
+	if rows, err := w.ReadRows(foreground, 0, 3, 1, 3); err != nil || len(rows) != 3 {
+		t.Fatalf("published index is no longer readable: %v", err)
+	}
+}

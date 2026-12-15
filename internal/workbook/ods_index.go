@@ -188,10 +188,7 @@ func (w *Workbook) buildODSIndex(meta SheetMeta, progress func(int64, int64, str
 	if err = writeODSIndex(idx, checksum.Sum32()); err != nil {
 		return nil, err
 	}
-	w.indexMu.Lock()
-	w.indexes[meta.Path] = idx
-	w.indexMu.Unlock()
-	return idx, nil
+	return w.installSheetIndex(idx), nil
 }
 
 func writeODSIndex(idx *SheetIndex, bodyCRC uint32) error {

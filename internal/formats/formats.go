@@ -40,16 +40,19 @@ const (
 	DatabaseSnapshotDirectory       = "database-snapshots"
 	DatabaseSnapshotExtension       = ".elndb" // Internal manifest, excluded from file pickers and uploads.
 	// Shared process budget for temporary query runs and retained row orders.
-	QuickSearchHits           = 500
-	QuickSearchBytes          = 16 << 20                     // retained hits, including JSON escaping
-	SearchBatchBytes          = 256 << 10                    // each queued parallel batch, before append
-	SearchResponseBytes       = QuickSearchBytes + (1 << 20) // status envelope and hits
-	SearchResponseSlots       = 4                            // shared across browser sessions
-	SearchPageRows            = 100
-	SearchPreviewRunes        = 512
-	SearchRecordBytes         = 128 << 20
-	MaxQueryTempBytes   int64 = 8 << 30
-	MaxQueryTempFiles         = 8192
+	QuickSearchHits               = 500
+	QuickSearchBytes              = 16 << 20                     // retained hits, including JSON escaping
+	SearchBatchBytes              = 256 << 10                    // each queued parallel batch, before append
+	SearchResponseBytes           = QuickSearchBytes + (1 << 20) // status envelope and hits
+	SearchResponseSlots           = 4                            // large status responses across all sessions
+	SearchProgressSlots           = 4                            // independent of slow result transfers
+	SearchProgressHits            = 64                           // routing only, never truncate a poll
+	SearchProgressTextBytes       = 8 << 10                      // unescaped metadata and hit text
+	SearchPageRows                = 100
+	SearchPreviewRunes            = 512
+	SearchRecordBytes             = 128 << 20
+	MaxQueryTempBytes       int64 = 8 << 30
+	MaxQueryTempFiles             = 8192
 	// Per-sort comparison keys and merge heads; excludes source/cache mappings.
 	QuerySortMemoryBytes int64 = 64 << 20
 	// Presentation spans are separate from the full source text and values.

@@ -257,7 +257,6 @@ func (w *Workbook) buildExternalIndex(meta SheetMeta, progress func(int64, int64
 
 func (w *Workbook) publishExternalIndex(meta SheetMeta, rowsPath, idxPath string, writer *externalRowWriter) (*SheetIndex, error) {
 	idx := externalSheetIndex(meta, rowsPath, idxPath, writer)
-	idx.SourceFormat = w.Format
 	if writer.direct != nil {
 		if err := writer.direct.publish(idx, writer.direct.count); err != nil {
 			return nil, err
@@ -267,10 +266,7 @@ func (w *Workbook) publishExternalIndex(meta SheetMeta, rowsPath, idxPath string
 			return nil, err
 		}
 	}
-	w.indexMu.Lock()
-	w.indexes[meta.Path] = idx
-	w.indexMu.Unlock()
-	return idx, nil
+	return w.installSheetIndex(idx), nil
 }
 
 func externalSheetIndex(meta SheetMeta, rowsPath, idxPath string, writer *externalRowWriter) *SheetIndex {
