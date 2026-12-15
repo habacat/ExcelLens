@@ -1,0 +1,1000 @@
+{
+  "version": "1.26.5",
+  "result": "PASS",
+  "before": "1.26.4",
+  "after": "1.26.5",
+  "commits": [
+    "0ff094ca2a1a202ab09d2d528a4b7ad18aeecbec",
+    "795cf881b1c20203a982cda7723fe25d56a129f1"
+  ],
+  "method": "Windows loopback, same inputs as both release measurements, fresh service and Chrome profile per run, no settling delay, OS file cache not cleared. Select file to complete coverage. No fixed display refresh rate. Validation covers mounted synthetic data rows and source hashes, not a manual desktop review.",
+  "desktopManualAcceptance": false,
+  "pairOrder": [
+    "before",
+    "after",
+    "after",
+    "before",
+    "before",
+    "after"
+  ],
+  "pairs": {
+    "csv-1000000": {
+      "rows": 1000000,
+      "sha256": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "firstCellMs": {
+        "before": [
+          1090.6,
+          950.4,
+          1109.7
+        ],
+        "after": [
+          1124.3,
+          1000.7,
+          888.1
+        ],
+        "medians": [
+          1090.6,
+          1000.7
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          1090.6,
+          950.5,
+          1109.7
+        ],
+        "after": [
+          1124.3,
+          1000.8,
+          888.1
+        ],
+        "medians": [
+          1090.6,
+          1000.8
+        ],
+        "faster": 1
+      },
+      "indexReadyMs": {
+        "before": [
+          596.7,
+          683.5,
+          788.9
+        ],
+        "after": [
+          617.5,
+          666.4,
+          691.8
+        ],
+        "medians": [
+          683.5,
+          666.4
+        ],
+        "faster": 2
+      },
+      "nextFrameMs": {
+        "before": [
+          1108.1,
+          1019.5,
+          1189.3
+        ],
+        "after": [
+          1140.9,
+          1093.2,
+          905.8
+        ],
+        "medians": [
+          1108.1,
+          1093.2
+        ],
+        "faster": 1
+      },
+      "LayoutDurationMs": {
+        "before": [
+          431.12,
+          541.75,
+          601.56
+        ],
+        "after": [
+          450.48,
+          517.25,
+          481.59
+        ],
+        "medians": [
+          541.75,
+          481.59
+        ],
+        "faster": 2
+      },
+      "uploadedMs": {
+        "before": [
+          286,
+          301.9,
+          310.6
+        ],
+        "after": [
+          305.5,
+          335.2,
+          309.6
+        ],
+        "medians": [
+          301.9,
+          309.6
+        ],
+        "faster": 1
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          127.79,
+          141.8,
+          128.49
+        ],
+        "after": [
+          130.42,
+          145.89,
+          136.57
+        ],
+        "medians": [
+          128.49,
+          136.57
+        ],
+        "faster": 0
+      },
+      "ScriptDurationMs": {
+        "before": [
+          12.96,
+          12.98,
+          15.98
+        ],
+        "after": [
+          15.59,
+          13.19,
+          13.15
+        ],
+        "medians": [
+          12.98,
+          13.19
+        ],
+        "faster": 1
+      },
+      "verifiedDataRowsByRun": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "formalSingleRunMs": [
+        670.3999999910593,
+        951.4000000059605
+      ]
+    },
+    "xlsx-100000": {
+      "rows": 100000,
+      "sha256": "17cf16ea964db6a26e6b037a30060eabbc9669b54ed1b65d24d03099966aa2b3",
+      "firstCellMs": {
+        "before": [
+          1819.2,
+          2236.1,
+          1704.9
+        ],
+        "after": [
+          1998.4,
+          1767.2,
+          1817.3
+        ],
+        "medians": [
+          1819.2,
+          1817.3
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          1819.2,
+          2236.2,
+          1704.9
+        ],
+        "after": [
+          1998.4,
+          1767.2,
+          1817.4
+        ],
+        "medians": [
+          1819.2,
+          1817.4
+        ],
+        "faster": 1
+      },
+      "indexReadyMs": {
+        "before": [
+          1275.7,
+          1601.3,
+          1152.2
+        ],
+        "after": [
+          1355.3,
+          1153.6,
+          1238
+        ],
+        "medians": [
+          1275.7,
+          1238
+        ],
+        "faster": 1
+      },
+      "nextFrameMs": {
+        "before": [
+          1873.4,
+          2292.1,
+          1746.8
+        ],
+        "after": [
+          2055.8,
+          1811.5,
+          1857.9
+        ],
+        "medians": [
+          1873.4,
+          1857.9
+        ],
+        "faster": 1
+      },
+      "LayoutDurationMs": {
+        "before": [
+          387.12,
+          619.32,
+          396.05
+        ],
+        "after": [
+          466.63,
+          426.27,
+          443.77
+        ],
+        "medians": [
+          396.05,
+          443.77
+        ],
+        "faster": 1
+      },
+      "uploadedMs": {
+        "before": [
+          296.5,
+          465,
+          266.6
+        ],
+        "after": [
+          337.2,
+          342.5,
+          275.6
+        ],
+        "medians": [
+          296.5,
+          337.2
+        ],
+        "faster": 1
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          120.9,
+          150.68,
+          113.91
+        ],
+        "after": [
+          140.36,
+          130.35,
+          124.03
+        ],
+        "medians": [
+          120.9,
+          130.35
+        ],
+        "faster": 1
+      },
+      "ScriptDurationMs": {
+        "before": [
+          18.36,
+          19.44,
+          14.82
+        ],
+        "after": [
+          27.65,
+          15.82,
+          18.95
+        ],
+        "medians": [
+          18.36,
+          18.95
+        ],
+        "faster": 1
+      },
+      "verifiedDataRowsByRun": [
+        51,
+        51,
+        51,
+        51,
+        51,
+        51
+      ],
+      "formalSingleRunMs": [
+        1280.1000000089407,
+        1780.5
+      ]
+    },
+    "csv-5000000": {
+      "rows": 5000000,
+      "sha256": "f2e710b6af6f80d9f3448333c5f7075617e6cf4becab9578d75d94bd02c6598c",
+      "firstCellMs": {
+        "before": [
+          1661.7,
+          3015.9,
+          2034.9
+        ],
+        "after": [
+          1676.4,
+          1932.6,
+          6173.3
+        ],
+        "medians": [
+          2034.9,
+          1932.6
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          1661.7,
+          4894.6,
+          2245.2
+        ],
+        "after": [
+          1676.4,
+          1932.6,
+          6417.9
+        ],
+        "medians": [
+          2245.2,
+          1932.6
+        ],
+        "faster": 1
+      },
+      "indexReadyMs": {
+        "before": [
+          1485.4,
+          4702.8,
+          2083.2
+        ],
+        "after": [
+          1512.6,
+          1780.8,
+          6253.8
+        ],
+        "medians": [
+          2083.2,
+          1780.8
+        ],
+        "faster": 1
+      },
+      "nextFrameMs": {
+        "before": [
+          1674,
+          4915.1,
+          2263.9
+        ],
+        "after": [
+          1688.2,
+          1950.7,
+          6439
+        ],
+        "medians": [
+          2263.9,
+          1950.7
+        ],
+        "faster": 1
+      },
+      "LayoutDurationMs": {
+        "before": [
+          465.02,
+          543.45,
+          507.91
+        ],
+        "after": [
+          473.75,
+          447.68,
+          634.64
+        ],
+        "medians": [
+          507.91,
+          473.75
+        ],
+        "faster": 1
+      },
+      "uploadedMs": {
+        "before": [
+          1118.9,
+          2333.4,
+          1538.9
+        ],
+        "after": [
+          1121.1,
+          1343,
+          5356.2
+        ],
+        "medians": [
+          1538.9,
+          1343
+        ],
+        "faster": 1
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          105.88,
+          229.32,
+          156.37
+        ],
+        "after": [
+          96.94,
+          93.33,
+          206.81
+        ],
+        "medians": [
+          156.37,
+          96.94
+        ],
+        "faster": 2
+      },
+      "ScriptDurationMs": {
+        "before": [
+          17.5,
+          36.55,
+          25.4
+        ],
+        "after": [
+          31.72,
+          20.27,
+          45.42
+        ],
+        "medians": [
+          25.4,
+          31.72
+        ],
+        "faster": 1
+      },
+      "verifiedDataRowsByRun": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "formalSingleRunMs": [
+        1212.2000000029802,
+        1338.199999988079
+      ]
+    },
+    "xlsx-500000": {
+      "rows": 500000,
+      "sha256": "14620a0356ff47e3540bc735279ba0305f7719c892a5e09c5b7b71b1be32899c",
+      "firstCellMs": {
+        "before": [
+          1789.5,
+          1260.7,
+          2111.5
+        ],
+        "after": [
+          2148.4,
+          1304.7,
+          1868.6
+        ],
+        "medians": [
+          1789.5,
+          1868.6
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          2136.4,
+          1771.2,
+          2111.5
+        ],
+        "after": [
+          2148.4,
+          1598.8,
+          1868.6
+        ],
+        "medians": [
+          2111.5,
+          1868.6
+        ],
+        "faster": 2
+      },
+      "indexReadyMs": {
+        "before": [
+          1898.6,
+          1562.9,
+          1270.9
+        ],
+        "after": [
+          1267.8,
+          1383.2,
+          1064.5
+        ],
+        "medians": [
+          1562.9,
+          1267.8
+        ],
+        "faster": 3
+      },
+      "nextFrameMs": {
+        "before": [
+          2215.1,
+          1850.4,
+          2185.6
+        ],
+        "after": [
+          2229.2,
+          1667.4,
+          1938.8
+        ],
+        "medians": [
+          2185.6,
+          1938.8
+        ],
+        "faster": 2
+      },
+      "LayoutDurationMs": {
+        "before": [
+          698.41,
+          539.13,
+          720.05
+        ],
+        "after": [
+          619.07,
+          545.43,
+          809.99
+        ],
+        "medians": [
+          698.41,
+          619.07
+        ],
+        "faster": 1
+      },
+      "uploadedMs": {
+        "before": [
+          292.5,
+          232,
+          324
+        ],
+        "after": [
+          330,
+          253.8,
+          308.6
+        ],
+        "medians": [
+          292.5,
+          308.6
+        ],
+        "faster": 1
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          229.37,
+          220.98,
+          185.95
+        ],
+        "after": [
+          242.85,
+          208.63,
+          158.89
+        ],
+        "medians": [
+          220.98,
+          208.63
+        ],
+        "faster": 2
+      },
+      "ScriptDurationMs": {
+        "before": [
+          20.64,
+          19.4,
+          16.84
+        ],
+        "after": [
+          29.92,
+          17.69,
+          16.37
+        ],
+        "medians": [
+          19.4,
+          17.69
+        ],
+        "faster": 2
+      },
+      "verifiedDataRowsByRun": [
+        51,
+        51,
+        51,
+        51,
+        51,
+        51
+      ],
+      "formalSingleRunMs": [
+        915.9000000059605,
+        1072.7000000029802
+      ]
+    },
+    "csv-10000000": {
+      "rows": 10000000,
+      "sha256": "a2eaee440518956af6f7630ff4e7352c9dfc292cc8695a2953a0d55e1ffbe335",
+      "firstCellMs": {
+        "before": [
+          4370.5,
+          4104.7,
+          5495
+        ],
+        "after": [
+          4221.7,
+          3852.7,
+          3183.4
+        ],
+        "medians": [
+          4370.5,
+          3852.7
+        ],
+        "faster": 3
+      },
+      "coverageMs": {
+        "before": [
+          5411.8,
+          4885.5,
+          6663.4
+        ],
+        "after": [
+          4998.9,
+          4790.6,
+          4103.2
+        ],
+        "medians": [
+          5411.8,
+          4790.6
+        ],
+        "faster": 3
+      },
+      "indexReadyMs": {
+        "before": [
+          5222.8,
+          4709.7,
+          6470.4
+        ],
+        "after": [
+          4818.4,
+          4630.6,
+          3941.4
+        ],
+        "medians": [
+          5222.8,
+          4630.6
+        ],
+        "faster": 3
+      },
+      "nextFrameMs": {
+        "before": [
+          5431.2,
+          4903.6,
+          6680.5
+        ],
+        "after": [
+          5015.7,
+          4810,
+          4121.5
+        ],
+        "medians": [
+          5431.2,
+          4810
+        ],
+        "faster": 3
+      },
+      "LayoutDurationMs": {
+        "before": [
+          522.66,
+          557.01,
+          664.38
+        ],
+        "after": [
+          529.61,
+          509.49,
+          513.46
+        ],
+        "medians": [
+          557.01,
+          513.46
+        ],
+        "faster": 2
+      },
+      "uploadedMs": {
+        "before": [
+          3235.8,
+          3449.4,
+          4790.6
+        ],
+        "after": [
+          3457.4,
+          3181.9,
+          2566.5
+        ],
+        "medians": [
+          3449.4,
+          3181.9
+        ],
+        "faster": 2
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          236.72,
+          222.27,
+          264.76
+        ],
+        "after": [
+          220.97,
+          200.91,
+          184.83
+        ],
+        "medians": [
+          236.72,
+          200.91
+        ],
+        "faster": 3
+      },
+      "ScriptDurationMs": {
+        "before": [
+          40.27,
+          37.61,
+          51.14
+        ],
+        "after": [
+          42.59,
+          36.85,
+          36.16
+        ],
+        "medians": [
+          40.27,
+          36.85
+        ],
+        "faster": 2
+      },
+      "verifiedDataRowsByRun": [
+        39,
+        39,
+        39,
+        39,
+        39,
+        39
+      ],
+      "formalSingleRunMs": [
+        3149.8999999910593,
+        2288
+      ]
+    },
+    "xlsx-1000000": {
+      "rows": 1000000,
+      "sha256": "719dea4e03588ceee6634c4febbf7cfd22cd5e3c31c4364f4d4041d96d01b4ef",
+      "firstCellMs": {
+        "before": [
+          1555.4,
+          1538,
+          1528.5
+        ],
+        "after": [
+          1508.5,
+          1922.8,
+          1640.7
+        ],
+        "medians": [
+          1538,
+          1640.7
+        ],
+        "faster": 1
+      },
+      "coverageMs": {
+        "before": [
+          1740.2,
+          1783.3,
+          1723.8
+        ],
+        "after": [
+          1720.9,
+          1922.8,
+          1926.8
+        ],
+        "medians": [
+          1740.2,
+          1922.8
+        ],
+        "faster": 1
+      },
+      "indexReadyMs": {
+        "before": [
+          1598,
+          1606.3,
+          1585.2
+        ],
+        "after": [
+          1570,
+          1204.9,
+          1724.2
+        ],
+        "medians": [
+          1598,
+          1570
+        ],
+        "faster": 2
+      },
+      "nextFrameMs": {
+        "before": [
+          1782,
+          1846.9,
+          1768.2
+        ],
+        "after": [
+          1780.2,
+          1987.3,
+          1990.1
+        ],
+        "medians": [
+          1782,
+          1987.3
+        ],
+        "faster": 1
+      },
+      "LayoutDurationMs": {
+        "before": [
+          559.51,
+          595.38,
+          503.72
+        ],
+        "after": [
+          513.68,
+          510.57,
+          614.39
+        ],
+        "medians": [
+          559.51,
+          513.68
+        ],
+        "faster": 2
+      },
+      "uploadedMs": {
+        "before": [
+          280.1,
+          353.7,
+          318.7
+        ],
+        "after": [
+          309.6,
+          302.8,
+          380.9
+        ],
+        "medians": [
+          318.7,
+          309.6
+        ],
+        "faster": 1
+      },
+      "RecalcStyleDurationMs": {
+        "before": [
+          154.09,
+          182.43,
+          151.87
+        ],
+        "after": [
+          176.44,
+          177.47,
+          197.55
+        ],
+        "medians": [
+          154.09,
+          177.47
+        ],
+        "faster": 1
+      },
+      "ScriptDurationMs": {
+        "before": [
+          17.42,
+          19.24,
+          18.8
+        ],
+        "after": [
+          17.99,
+          16.21,
+          18.4
+        ],
+        "medians": [
+          18.8,
+          17.99
+        ],
+        "faster": 2
+      },
+      "verifiedDataRowsByRun": [
+        51,
+        51,
+        51,
+        51,
+        51,
+        51
+      ],
+      "formalSingleRunMs": [
+        1386.5,
+        1188.2000000029802
+      ]
+    }
+  },
+  "scroll": [
+    {
+      "version": "1.26.4",
+      "source": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "errors": [],
+      "chrome": "Chrome/159.0.8154.59",
+      "scroll": {
+        "durationMs": 60002.30000000596,
+        "logicalVelocityPxPerSec": 900,
+        "virtualScrollScale": 1.6667394044661008,
+        "frames": 3062,
+        "fps": 51.03137713053826,
+        "p95FrameMs": 35.89999999999418,
+        "noCoverageFrames": 1,
+        "emptyFrames": 0
+      }
+    },
+    {
+      "version": "1.26.5",
+      "source": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "errors": [],
+      "chrome": "Chrome/159.0.8154.59",
+      "scroll": {
+        "durationMs": 60003.20000000596,
+        "logicalVelocityPxPerSec": 900,
+        "virtualScrollScale": 1.6667394044661008,
+        "frames": 3213,
+        "fps": 53.54714415230656,
+        "p95FrameMs": 18.100000000000364,
+        "noCoverageFrames": 1,
+        "emptyFrames": 0
+      }
+    },
+    {
+      "version": "1.26.5",
+      "source": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "errors": [],
+      "chrome": "Chrome/159.0.8154.59",
+      "scroll": {
+        "durationMs": 60015.49999999702,
+        "logicalVelocityPxPerSec": 900,
+        "virtualScrollScale": 1.6667394044661008,
+        "frames": 2753,
+        "fps": 45.87148320017557,
+        "p95FrameMs": 35.69999999999709,
+        "noCoverageFrames": 1,
+        "emptyFrames": 0
+      }
+    },
+    {
+      "version": "1.26.4",
+      "source": "b7f66b5d52ebe5bace6d6a0600720835d562b798cd6c854ebf2e1203883fa735",
+      "errors": [],
+      "chrome": "Chrome/159.0.8154.59",
+      "scroll": {
+        "durationMs": 60015.5,
+        "logicalVelocityPxPerSec": 900,
+        "virtualScrollScale": 1.6667394044661008,
+        "frames": 3039,
+        "fps": 50.63691879597771,
+        "p95FrameMs": 35.5,
+        "noCoverageFrames": 2,
+        "emptyFrames": 0
+      }
+    }
+  ]
+}
