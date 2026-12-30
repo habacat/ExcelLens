@@ -16,7 +16,9 @@ import (
 	"excellens/internal/styles"
 )
 
-const sourceLayoutCacheVersion = 9
+// v10 indexes worksheet-level Office 2010 conditional-format extensions,
+// including the enclosing ext element that declares their namespace.
+const sourceLayoutCacheVersion = 10
 
 // SourceLayout is the common display contract for OOXML, BIFF and HTML.
 // User overrides are stored separately and always take precedence.

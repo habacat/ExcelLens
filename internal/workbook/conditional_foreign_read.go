@@ -2,6 +2,7 @@ package workbook
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -34,6 +35,37 @@ func (in conditionalInput) Read(p []byte) (int, error) {
 
 func (r *conditionalRead) readForeignPrefix(meta SheetMeta, row, col int) (CellData, error) {
 	wrap := func(src io.Reader) io.Reader { return conditionalInput{src, r.ctx, &r.dependencyBytes} }
+	if r.w.Format == "xls" {
+		if err := r.w.checkExternalUnchanged(); err != nil {
+			return CellData{}, err
+		}
+		sheet, err := r.w.openBIFFWorksheet(meta)
+		if err != nil {
+			return CellData{}, err
+		}
+		defer sheet.cf.Close()
+		sheet.ctx = r.ctx
+		sheet.reader.r = bufio.NewReader(wrap(sheet.reader.r))
+		var value CellData
+		n := 0
+		err = r.w.walkBIFFCells(sheet, func(cells []externalCell, _ int) error {
+			n++
+			if n < row {
+				return nil
+			}
+			for _, c := range cells {
+				if c.Col == col && storedExternalCell(c) {
+					value = r.w.externalCellValue(strconv.Itoa(n), c, false)
+					break
+				}
+			}
+			return errPreviewDone
+		}, nil, nil)
+		if errors.Is(err, errPreviewDone) {
+			err = nil
+		}
+		return value, err
+	}
 	if r.w.Format == "xlsb" {
 		if err := r.w.CheckSourceUnchanged(); err != nil {
 			return CellData{}, err

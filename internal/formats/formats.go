@@ -190,6 +190,7 @@ const (
 	ConditionalStatsPlans                    = 24
 	ConditionalStatsTaskHistory              = 16
 	ConditionalStatsColumns                  = 8
+	ConditionalDistributionBytes             = 32 << 20
 	ConditionalStatsDiskBytes          int64 = 512 << 20
 	ConditionalStatsGroupBufferBytes         = 16 << 20
 	ConditionalStatsDefaultBudgetBytes int64 = 2 << 30
@@ -209,7 +210,7 @@ const (
 	ConditionalArithExponent                 = 308
 	ConditionalArithBits                     = 2048
 	ConditionalNoticeBytes                   = 1024
-	DifferentialStyles                       = 8192
+	DifferentialStyles                       = XLSXStyleRecords
 	SourceAxisRanges                         = 100000
 	// View-only visibility stays compressed across the source address domain.
 	AxisOutlineGroups          = 100000
@@ -302,7 +303,7 @@ type entry struct {
 var registry = []entry{
 	{Source{ID: "xlsx", MaxRows: ExcelRows, MaxColumns: ExcelColumns, Styled: true, ConditionalMetadata: true, CatalogueMetadata: true, DataRuleMetadata: true, NoteMetadata: true, PictureMetadata: true, PrintMetadata: true, TextClustering: true}, []string{".xlsx", ".xlsm"}, false},
 	{Source{ID: "xlsb", MaxRows: ExcelRows, MaxColumns: ExcelColumns, Styled: true, ConditionalMetadata: true, CatalogueMetadata: true, DataRuleMetadata: true, NoteMetadata: true, PictureMetadata: true, PrintMetadata: true, TextClustering: true}, []string{".xlsb"}, false},
-	{Source{ID: "xls", MaxRows: BIFFRows, MaxColumns: BIFFColumns, Styled: true, CatalogueMetadata: true, DataRuleMetadata: true, PrintMetadata: true, TextClustering: true}, []string{".xls"}, false},
+	{Source{ID: "xls", MaxRows: BIFFRows, MaxColumns: BIFFColumns, Styled: true, ConditionalMetadata: true, CatalogueMetadata: true, DataRuleMetadata: true, PrintMetadata: true, TextClustering: true}, []string{".xls"}, false},
 	{Source{ID: "xls-html", MaxRows: ExternalRows, MaxColumns: ExcelColumns, Styled: true, TextAmounts: true, TextClustering: true}, nil, false},
 	{Source{ID: "ods", MaxRows: ExternalRows, MaxColumns: ExcelColumns, TextClustering: true}, []string{".ods"}, false},
 	{Source{ID: "csv", MaxRows: ExternalRows, MaxColumns: ExcelColumns, TextAmounts: true, TextClustering: true}, []string{".csv"}, false},

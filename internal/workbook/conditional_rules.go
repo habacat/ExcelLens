@@ -17,19 +17,23 @@ import (
 
 	"excellens/internal/conditional"
 	"excellens/internal/formats"
+	"excellens/internal/styles"
 )
 
 // Rule descriptions are immutable source metadata, not executable scripts.
 type SourceConditionalRule struct {
-	Type       string            `json:"type"`
-	Priority   int               `json:"priority"`
-	StopIfTrue bool              `json:"stopIfTrue,omitempty"`
-	DxfID      *int              `json:"dxfId,omitempty"`
-	Operator   string            `json:"operator,omitempty"`
-	Text       string            `json:"text,omitempty"`
-	Formulas   []string          `json:"formulas,omitempty"`
-	Parameters map[string]string `json:"parameters,omitempty"`
-	Notice     string            `json:"notice,omitempty"`
+	Type        string            `json:"type"`
+	Priority    int               `json:"priority"`
+	StopIfTrue  bool              `json:"stopIfTrue,omitempty"`
+	DxfID       *int              `json:"dxfId,omitempty"`
+	Operator    string            `json:"operator,omitempty"`
+	Text        string            `json:"text,omitempty"`
+	Formulas    []string          `json:"formulas,omitempty"`
+	Parameters  map[string]string `json:"parameters,omitempty"`
+	Notice      string            `json:"notice,omitempty"`
+	graphic     *conditionalGraphic
+	extensionID string
+	inlineStyle *DifferentialStyle
 }
 
 type conditionalGroup struct {
@@ -45,25 +49,29 @@ type compiledConditionalRule struct {
 	exprs           []*conditionalExpr
 	exprNodes       int
 	predicateNotice string
+	style           *DifferentialStyle
 	styleNotice     string
+	stat            conditionalStatisticRule
+	nativePlan      int // one-based; zero uses bounded direct evaluation
+	period          string
 }
 type conditionalRangeEntry = sourceRangeEntry
 type conditionalRangeNode = sourceRangeNode
 
 type SourceConditionalFormats struct {
-	statistics []conditional.StatPlan
-	statsMu    sync.Mutex
-	statsIssue string
-	statsRetry time.Time
-	groups     []conditionalGroup
-	rules      []compiledConditionalRule
-	nodes      []conditionalRangeNode
-	root       int
-	notice     string
-	styles     []DifferentialStyle
-	sheetName  string
-	date1904   bool
-	bytes      int64
+	statistics     []conditional.StatPlan
+	statsMu        sync.Mutex
+	statsIssue     string
+	statsRetry     time.Time
+	groups         []conditionalGroup
+	rules          []compiledConditionalRule
+	nodes          []conditionalRangeNode
+	root           int
+	notice         string
+	priorityNotice string // Reported in the summary, scoped to actual conflicts during evaluation.
+	sheetName      string
+	date1904       bool
+	bytes          int64
 }
 
 type ConditionalFormatSummary struct {
@@ -78,6 +86,9 @@ func (index *SourceConditionalFormats) Summary() ConditionalFormatSummary {
 		return ConditionalFormatSummary{}
 	}
 	out := ConditionalFormatSummary{Rules: len(index.rules), Ranges: len(index.nodes), Notice: index.notice}
+	if out.Notice == "" {
+		out.Notice = index.priorityNotice
+	}
 	for _, rule := range index.rules {
 		if rule.predicateNotice != "" || rule.styleNotice != "" {
 			out.Pending++
@@ -183,7 +194,7 @@ func readConditionalFormula(d *xml.Decoder, start xml.StartElement) (string, boo
 	}
 }
 
-func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceConditionalRule, error) {
+func (w *Workbook) readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceConditionalRule, error) {
 	out := SourceConditionalRule{}
 	seen := make(map[string]bool, 8)
 	for _, a := range start.Attr {
@@ -205,6 +216,12 @@ func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceCo
 			seen[a.Name.Local] = true
 		}
 		switch a.Name.Local {
+		case "id":
+			if start.Name.Space != cfX14 || a.Value == "" {
+				out.Notice = "条件格式扩展编号无效"
+			} else {
+				out.extensionID = strings.ToUpper(a.Value)
+			}
 		case "type":
 			out.Type = a.Value
 		case "priority":
@@ -243,7 +260,7 @@ func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceCo
 			out.Parameters[a.Name.Local] = a.Value
 		}
 	}
-	if out.Priority == 0 {
+	if out.Priority == 0 && start.Name.Space != cfX14 {
 		out.Notice = "条件格式缺少有效优先级"
 	}
 	for {
@@ -253,7 +270,7 @@ func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceCo
 		}
 		switch t := t.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "formula" && t.Name.Space == start.Name.Space {
+			if t.Name.Local == "formula" && t.Name.Space == start.Name.Space || start.Name.Space == cfX14 && t.Name == (xml.Name{Space: cfXM, Local: "f"}) {
 				value, complete, err := readConditionalFormula(d, t)
 				if err != nil {
 					return out, err
@@ -263,6 +280,27 @@ func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceCo
 				} else {
 					out.Formulas = append(out.Formulas, value)
 				}
+			} else if t.Name.Space == start.Name.Space && t.Name.Local == out.Type && isGraphicType(out.Type) && out.graphic == nil {
+				out.graphic, err = w.readConditionalGraphic(d, t)
+				if err != nil {
+					return out, err
+				}
+			} else if t.Name.Space == start.Name.Space && t.Name.Local == "extLst" && out.extensionID == "" {
+				id, err := readConditionalLink(d, t)
+				if err != nil {
+					return out, err
+				}
+				if id == "" {
+					out.Notice = "条件格式扩展引用无法解释"
+				}
+				out.extensionID = id
+			} else if start.Name.Space == cfX14 && t.Name == (xml.Name{Space: cfX14, Local: "dxf"}) && out.inlineStyle == nil && out.DxfID == nil {
+				var item styles.DifferentialStyleXML
+				if err := d.DecodeElement(&item, &t); err != nil {
+					return out, err
+				}
+				resolved := styles.ResolveDifferentialStyle(item, w.ThemeColors, w.IndexedColors)
+				out.inlineStyle = &resolved
 			} else {
 				out.Notice = "条件格式含范围统计、图形或扩展结构，尚未求值"
 				if err := d.Skip(); err != nil {
@@ -279,7 +317,35 @@ func readSourceConditionalRule(d *xml.Decoder, start xml.StartElement) (SourceCo
 
 func (w *Workbook) compileSourceConditionalRule(source SourceConditionalRule, group int, sheetName string) compiledConditionalRule {
 	out := compiledConditionalRule{source: source, group: group, predicateNotice: source.Notice}
+	if source.inlineStyle != nil {
+		out.style = source.inlineStyle
+		out.styleNotice = out.style.Notice
+	}
+	// A DXF affects only a matching rule. Keep directory errors separate
+	// from unknown predicates and worksheet-wide range/priority errors.
+	if source.DxfID != nil {
+		id := *source.DxfID
+		switch {
+		case w.differentialNotice != "":
+			out.styleNotice = w.differentialNotice
+		case id >= 0 && id < len(w.differentialStyles):
+			out.style = &w.differentialStyles[id]
+			out.styleNotice = out.style.Notice
+		case id >= 0 && id < w.differentialCount:
+			out.styleNotice = "条件样式超过读取容量，未完整还原"
+		default:
+			out.styleNotice = "条件格式引用的差异样式不可用"
+		}
+	}
 	if out.predicateNotice != "" {
+		return out
+	}
+	if isGraphicType(source.Type) {
+		out.predicateNotice = w.compileGraphic(&out, sheetName)
+		return out
+	}
+	if source.Type == "top10" || source.Type == "aboveAverage" || source.Type == "timePeriod" {
+		w.compileStatisticRule(&out, sheetName)
 		return out
 	}
 	if len(source.Parameters) > 0 {
@@ -327,9 +393,13 @@ func (w *Workbook) compileSourceConditionalRule(source SourceConditionalRule, gr
 		}
 		out.exprs = []*conditionalExpr{expr}
 		out.exprNodes = nodes
+	case "duplicateValues", "uniqueValues":
+		if len(source.Formulas) != 0 || source.Operator != "" || source.Text != "" {
+			out.predicateNotice = "重复值或唯一值规则含额外条件，未自动解释"
+		}
 	case "containsBlanks", "notContainsBlanks", "containsErrors", "notContainsErrors", "containsText", "notContainsText", "beginsWith", "endsWith":
-		if len(source.Formulas) > 1 || strings.ContainsAny(source.Text, "*?~") {
-			out.predicateNotice = "文本条件的通配符或表达式尚未支持"
+		if len(source.Formulas) > 1 {
+			out.predicateNotice = "文本条件的表达式数量无效"
 		}
 	default:
 		out.predicateNotice = "该条件格式需要范围统计或尚未支持的规则，不自动扫描整表"
@@ -349,7 +419,7 @@ func canonicalConditionalFormula(source SourceConditionalRule, row, col int) boo
 	if len(source.Formulas) == 0 {
 		return true
 	}
-	if len(source.Formulas) != 1 || strings.ContainsAny(source.Text, "*?~") {
+	if len(source.Formulas) != 1 {
 		return false
 	}
 	ref := ColumnName(col) + strconv.Itoa(row)
@@ -409,6 +479,9 @@ func normalizeConditionalFormula(raw string) string {
 }
 
 func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, idx *SheetIndex) (*SourceConditionalFormats, error) {
+	if w.Format == "xls" {
+		return w.loadBIFFConditional(ctx, meta)
+	}
 	if w.Format == "xlsb" {
 		return w.loadXLSBConditional(ctx, meta)
 	}
@@ -416,12 +489,9 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 	if err != nil {
 		return nil, err
 	}
-	index := &SourceConditionalFormats{root: -1, notice: layout.ConditionalNotice, styles: w.differentialStyles, sheetName: meta.Name, date1904: w.Date1904}
+	index := &SourceConditionalFormats{root: -1, notice: layout.ConditionalNotice, sheetName: meta.Name, date1904: w.Date1904}
 	if len(layout.ConditionalBlocks) == 0 {
 		return index, nil
-	}
-	if w.differentialNotice != "" {
-		index.notice = w.differentialNotice
 	}
 	file, err := os.Open(idx.XMLPath)
 	if err != nil {
@@ -433,6 +503,7 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 		return nil, err
 	}
 	var entries []conditionalRangeEntry
+	var extensions conditionalExtensions
 	for _, block := range layout.ConditionalBlocks {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -449,7 +520,19 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 			return nil, err
 		}
 		start, ok := token.(xml.StartElement)
-		if !ok || start.Name.Local != "conditionalFormatting" || start.Name.Space != layout.ConditionalMainNamespace {
+		if !ok || start.Name.Space != layout.ConditionalMainNamespace {
+			return nil, errors.New("条件格式缓存范围与XML不符")
+		}
+		if start.Name.Local == "ext" {
+			if err := extensions.read(ctx, w, d, start); err != nil {
+				return nil, err
+			}
+			if err := checkConditionalBlockEnd(d); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if start.Name.Local != "conditionalFormatting" {
 			return nil, errors.New("条件格式缓存范围与XML不符")
 		}
 		group := conditionalGroup{}
@@ -468,7 +551,7 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 					index.notice = err.Error()
 				}
 			}
-			if a.Name.Space != "" || a.Name.Local != "sqref" && (a.Name.Local != "pivot" || a.Value != "0") {
+			if a.Name.Space != "" || a.Name.Local != "sqref" && (a.Name.Local != "pivot" || a.Value != "0" && a.Value != "false") {
 				group.notice = "条件格式适用对象含尚未支持的属性"
 			}
 		}
@@ -507,27 +590,40 @@ func (w *Workbook) loadConditionalFormats(ctx context.Context, meta SheetMeta, i
 				if len(index.rules) >= formats.ConditionalRules {
 					return nil, errors.New("条件格式规则数量超限")
 				}
-				rule, err := readSourceConditionalRule(d, child)
+				rule, err := w.readSourceConditionalRule(d, child)
 				if err != nil {
 					return nil, err
 				}
 				index.rules = append(index.rules, w.compileSourceConditionalRule(rule, groupID, meta.Name))
 			}
 		}
-		if end, err := d.Token(); err != nil {
+		if err := checkConditionalBlockEnd(d); err != nil {
 			return nil, err
-		} else if node, ok := end.(xml.EndElement); !ok || node.Name.Local != "worksheet" {
-			return nil, errors.New("条件格式缓存块存在尾随内容")
-		}
-		if _, err := d.Token(); err != io.EOF {
-			return nil, errors.New("条件格式缓存块存在尾随内容")
 		}
 		if len(index.rules) == firstRule && group.notice == "" {
 			group.notice = "条件格式块没有可读取的规则，未完整还原"
 		}
 		index.groups = append(index.groups, group)
 	}
+	if err := extensions.bind(w, index, &entries); err != nil {
+		return nil, err
+	}
 	return finishConditionalFormats(index, entries), nil
+}
+
+func checkConditionalBlockEnd(d *xml.Decoder) error {
+	end, err := d.Token()
+	if err != nil {
+		return err
+	}
+	node, ok := end.(xml.EndElement)
+	if !ok || node.Name.Local != "worksheet" {
+		return errors.New("条件格式缓存块存在尾随内容")
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return errors.New("条件格式缓存块存在尾随内容")
+	}
+	return nil
 }
 
 func finishConditionalFormats(index *SourceConditionalFormats, entries []conditionalRangeEntry) *SourceConditionalFormats {
@@ -536,24 +632,16 @@ func finishConditionalFormats(index *SourceConditionalFormats, entries []conditi
 		rule := &index.rules[i]
 		group := &index.groups[rule.group]
 		if i > 0 && rule.source.Priority == index.rules[i-1].source.Priority {
-			index.notice = "条件格式优先级重复，无法可靠应用"
+			index.priorityNotice = "条件格式优先级重复，重叠位置无法可靠应用"
 		}
 		if rule.source.Priority <= 0 {
-			index.notice = "条件格式缺少可靠优先级"
+			index.priorityNotice = "部分条件格式缺少可靠优先级"
 		}
 		if group.notice != "" {
 			rule.predicateNotice = group.notice
 		}
 		if rule.predicateNotice == "" && !canonicalConditionalFormula(rule.source, group.anchorRow, group.anchorCol) {
 			rule.predicateNotice = "条件格式公式与声明类型不一致或尚未支持"
-		}
-		if rule.source.DxfID != nil {
-			id := *rule.source.DxfID
-			if id < 0 || id >= len(index.styles) {
-				rule.styleNotice = "条件格式引用的差异样式不可用"
-			} else if index.styles[id].Notice != "" {
-				rule.styleNotice = index.styles[id].Notice
-			}
 		}
 		group.ruleIndices = append(group.ruleIndices, i)
 	}
@@ -568,11 +656,27 @@ func finishConditionalFormats(index *SourceConditionalFormats, entries []conditi
 
 func conditionalIndexBytes(index *SourceConditionalFormats) int64 {
 	n := int64(256 + cap(index.nodes)*96 + cap(index.groups)*96 + cap(index.rules)*384 + len(index.notice)*2)
+	for _, p := range index.statistics {
+		n += int64(160 + cap(p.Cols)*8 + cap(p.Measures)*32)
+	}
 	for _, g := range index.groups {
 		n += int64(cap(g.ranges)*32 + cap(g.ruleIndices)*8 + len(g.notice)*2)
 	}
 	for _, r := range index.rules {
 		s := r.source
+		n += int64(2 * len(s.extensionID))
+		if s.inlineStyle != nil {
+			n += int64(512 + estimateDifferentialStyleJSONBytes(s.inlineStyle))
+		}
+		if g := s.graphic; g != nil {
+			n += int64(640 + cap(g.thresholds)*80 + cap(g.colors)*32 + cap(g.icons)*48 + len(g.iconSet) + len(g.axis) + len(g.direction))
+			for _, v := range g.thresholds {
+				n += int64(len(v.raw) + len(v.kind))
+			}
+			for _, ic := range g.icons {
+				n += int64(len(ic.Set))
+			}
+		}
 		n += int64(cap(r.exprs)*16 + r.exprNodes*128 + cap(s.Formulas)*16)
 		n += int64(2 * (len(s.Type) + len(s.Text) + len(s.Operator) + len(s.Notice) + len(r.predicateNotice) + len(r.styleNotice)))
 		for _, f := range s.Formulas {

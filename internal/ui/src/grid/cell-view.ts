@@ -16,6 +16,7 @@ import {
   type ConditionalCellLike,
 } from './conditional.ts';
 import { eachRichPart, inspectRichText, overlayRichFont, paintRichText } from './richtext.ts';
+import { paintConditionalGraphics } from './conditional-graphics.ts';
 import type { GridCellElement, WorkbookState } from './state.ts';
 
 export function cellDisplayValue(
@@ -295,6 +296,7 @@ export class CellPresenter {
   value(cell: CellData | null | undefined): string {
     if (isNullSourceCell(cell)) return 'NULL';
     const s = this.o.state;
+    if (s.showStyles && cell?.conditional?.hideValue && !(s.showFormulas && cell.hasFormula)) return '';
     const text = cellDisplayValue(cell, s.showFormulas, s.showStyles);
     if (!cell || (s.showFormulas && cell.hasFormula) || cell.conditional?.display != null) {
       return text;
@@ -438,8 +440,10 @@ export class CellPresenter {
       this.o.applyStyle(node, { style: row.style });
     }
     const base = this.style(cell, row?.style) ?? {};
+    const graphics = s.showStyles && !(s.showFormulas && cell?.hasFormula) ? cell?.conditional : undefined;
     if (
       s.showStyles &&
+      !graphics?.hideValue &&
       (cell?.richText || conditionalNeedsInline(cell, base)) &&
       !(s.showFormulas && cell?.hasFormula)
     ) {
@@ -458,6 +462,9 @@ export class CellPresenter {
       (base.underlineStyle ?? '').endsWith('Accounting')
     ) {
       applyConditionalNotice(node, cell, row, s.showStyles, base);
+    }
+    if (!fresh || graphics?.icon || graphics?.bar) {
+      paintConditionalGraphics(node, graphics, this.o.scale());
     }
     const r = Number(node.dataset.row);
     const c = Number(node.dataset.col);
@@ -662,7 +669,8 @@ export class CellPresenter {
         : node.classList.contains('auto-filter-header')
           ? 32
           : 14);
-    const available = Math.max(0, width - padding);
+    const iconWidth = node.classList.contains('cf-with-icon') ? 16 * this.o.scale() : 0;
+    const available = Math.max(0, width - padding - iconWidth);
     if (!(width > 0) || !Number.isFinite(measured.width) || measured.width <= available + 0.25) {
       return restore();
     }

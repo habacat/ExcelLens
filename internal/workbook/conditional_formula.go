@@ -18,7 +18,13 @@ func compareConditionalDecimal(a, b conditionalDecimal) int {
 }
 
 func (w *Workbook) compileConditionalExpr(raw, sheet string) (*conditionalExpr, int, string) {
-	return conditional.CompileExpression(raw, sheet, func(name string) (conditional.Reference, string) {
+	return conditional.CompileWorkbookExpression(raw, sheet, func(name string) (conditional.Reference, string) {
 		return w.conditionalDefinedName(sheet, name)
+	}, func(name string) (string, bool) {
+		if w == nil {
+			return "", false
+		}
+		meta, ok := w.FindSheet(name)
+		return meta.Name, ok
 	})
 }

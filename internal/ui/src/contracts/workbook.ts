@@ -143,6 +143,17 @@ export interface DifferentialStyle {
 }
 
 export interface ConditionalPresentation {
+  readonly bar?: {
+    readonly start: number;
+    readonly end: number;
+    readonly color: string;
+    readonly border?: string;
+    readonly gradient?: boolean;
+    readonly axis?: number;
+    readonly axisColor?: string;
+  };
+  readonly icon?: { readonly set: string; readonly index: number };
+  readonly hideValue?: boolean;
   readonly style?: DifferentialStyle;
   readonly matched?: number;
   readonly priorities?: readonly number[];

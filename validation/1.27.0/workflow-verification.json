@@ -1,0 +1,46 @@
+{
+  "version": "1.27.0",
+  "scope": "Windows pre-release checks of the same conditional formatting code before the version and resource update. Excel DisplayFormat comparisons use saved values in isolated, macro-free fixtures. Icon and data bar checks cover models and browser rendering, not pixel identity.",
+  "result": "PASS",
+  "nativeFiles": 16,
+  "nativePositions": {
+    "xlsx": 1484,
+    "xlsb": 1484,
+    "xls": 1524
+  },
+  "nativeRules": {
+    "xlsx": 155,
+    "xlsb": 155,
+    "xls": 153
+  },
+  "nativePositionsTotal": 4492,
+  "interpolationPoints": 2828,
+  "largeStatsRows": 100000,
+  "decodedGridIcons": 218,
+  "decodedHTMLIcons": 515,
+  "desktopManualAcceptance": false,
+  "sourceChanges": 0,
+  "additionalWorkbooks": 2,
+  "workbooksWithUnexpectedNotices": 0,
+  "sourceHashUnchanged": true,
+  "coldAndCachedReads": true,
+  "searchFilterExportReopen": true,
+  "conditionalSourceLayoutVersion": 10,
+  "sourceRowEncodingChanged": false,
+  "rendering": {
+    "builtInIconSets": 20,
+    "legacyIconSets": 17,
+    "frozenPanes": true,
+    "zoom": true,
+    "scrollReuse": true,
+    "stylesToggle": true,
+    "htmlWithGraphics": true,
+    "xlsxStaticGraphicsRejected": true
+  },
+  "limits": [
+    "No source formula recalculation",
+    "No external workbook evaluation",
+    "Static XLSX snapshots cannot embed data bars or icon sets",
+    "Rendering of icons is approximate"
+  ]
+}

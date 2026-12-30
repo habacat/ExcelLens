@@ -20,6 +20,9 @@ type ConditionalFormatResult struct {
 	Priorities []int             `json:"priorities,omitempty"`
 	Notice     string            `json:"notice,omitempty"`
 	Pending    bool              `json:"pending,omitempty"`
+	Bar        *ConditionalBar   `json:"bar,omitempty"`
+	Icon       *ConditionalIcon  `json:"icon,omitempty"`
+	HideValue  bool              `json:"hideValue,omitempty"`
 }
 
 // available=false means not read, rather than a fabricated blank or zero.
@@ -35,10 +38,15 @@ type ConditionalEvaluator struct {
 	marked          []uint64
 	resolver        ConditionalCellResolver
 	operandResolver conditional.CellResolver
+	frequencies     conditional.FrequencyCache
+	distributions   conditional.DistributionCache
+	nativeLookup    func(int, string) (conditional.LookupResult, string, error)
 }
 
 func (e *ConditionalEvaluator) SetRangeResolver(r conditional.RangeResolver) {
 	e.engine.RangeResolver = r
+	e.frequencies = conditional.FrequencyCache{}
+	e.distributions = conditional.DistributionCache{}
 }
 
 func (index *SourceConditionalFormats) NewEvaluator(ctx context.Context) *ConditionalEvaluator {
@@ -62,7 +70,7 @@ func (index *SourceConditionalFormats) NewEvaluator(ctx context.Context) *Condit
 }
 
 func toConditionalOperand(cell CellData) conditional.CellOperand {
-	return conditional.CellOperand{Raw: cell.Raw, Type: cell.Type, CacheMissing: cell.CacheMissing}
+	return conditional.CellOperand{Raw: cell.Raw, Type: cell.Type, CacheMissing: cell.CacheMissing, HasFormula: cell.HasFormula}
 }
 
 func groupAreas(ranges []CellMerge) []conditional.Area {
@@ -175,17 +183,34 @@ func (e *ConditionalEvaluator) evaluatePrepared(row, col int, cell conditional.C
 	}
 	e.engine.ResetCell(row, col, cell, operand)
 	out := &ConditionalFormatResult{}
-	for _, id := range e.rules {
+	for pos, id := range e.rules {
 		if err := e.ctx.Err(); err != nil {
 			return nil, err
 		}
 		rule := &e.index.rules[id]
+		// Equal priorities on disjoint areas have an unambiguous result.
+		// An earlier stopIfTrue may also make a lower tie irrelevant.
+		if rule.source.Priority <= 0 {
+			out.Notice = "适用的条件格式缺少可靠优先级"
+			break
+		}
+		if pos+1 < len(e.rules) && e.index.rules[e.rules[pos+1]].source.Priority == rule.source.Priority {
+			out.Notice = "此处条件格式的优先级重复，无法确定应用顺序"
+			break
+		}
 		if !e.spend(1) {
 			out.Notice = "条件格式超过本次求值预算，低优先级样式未应用"
 			break
 		}
 		e.engine.Pending = false
-		matched, notice, err := e.match(rule)
+		var matched bool
+		var notice string
+		var err error
+		if isGraphicType(rule.source.Type) && rule.predicateNotice == "" && rule.styleNotice == "" {
+			matched, notice, err = e.applyGraphic(rule, out)
+		} else {
+			matched, notice, err = e.match(rule)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -207,8 +232,8 @@ func (e *ConditionalEvaluator) evaluatePrepared(row, col int, cell conditional.C
 		if len(out.Priorities) < formats.ConditionalExplainRules {
 			out.Priorities = append(out.Priorities, rule.source.Priority)
 		}
-		if rule.source.DxfID != nil {
-			styles.MergeDifferentialStyle(&out.Style, e.index.styles[*rule.source.DxfID])
+		if rule.style != nil {
+			styles.MergeDifferentialStyle(&out.Style, *rule.style)
 		}
 		if rule.source.StopIfTrue {
 			break
@@ -238,6 +263,15 @@ func (e *ConditionalEvaluator) match(rule *compiledConditionalRule) (bool, strin
 		return false, rule.predicateNotice, nil
 	}
 	switch s.Type {
+	case "top10", "aboveAverage":
+		return e.matchStatistic(rule)
+	case "timePeriod":
+		if len(rule.exprs) == 0 {
+			return e.matchPeriod(rule.period)
+		}
+		return e.matchExpression(rule, group)
+	case "duplicateValues", "uniqueValues":
+		return e.matchFrequency(rule, group)
 	case "cellIs":
 		need := 1
 		if s.Operator == "between" || s.Operator == "notBetween" {
@@ -279,22 +313,7 @@ func (e *ConditionalEvaluator) match(rule *compiledConditionalRule) (bool, strin
 		}
 		return match, "", nil
 	case "expression":
-		if len(rule.exprs) < 1 {
-			return false, "条件格式公式数量无效", nil
-		}
-		val, notice, err := e.engine.Eval(rule.exprs[0], group.anchorRow, group.anchorCol, group.areas)
-		if notice != "" || err != nil {
-			return false, notice, err
-		}
-		switch val.Kind {
-		case "number":
-			return conditional.IsNonZero(val), "", nil
-		case "boolean":
-			return val.Boolean, "", nil
-		case "blank", "error":
-			return false, "", nil
-		}
-		return false, "文本条件公式结果不能默认为布尔值", nil
+		return e.matchExpression(rule, group)
 	case "containsErrors", "notContainsErrors":
 		if e.engine.Cell.CacheMissing {
 			return false, "所引用公式没有保存计算结果", nil
@@ -310,7 +329,7 @@ func (e *ConditionalEvaluator) match(rule *compiledConditionalRule) (bool, strin
 			return false, notice, nil
 		}
 		if value.Kind == "error" {
-			return false, "", nil
+			return s.Type == "notContainsBlanks", "", nil
 		}
 		match := value.Kind == "blank" || (value.Kind == "text" && strings.Trim(value.Text, " ") == "")
 		if s.Type == "notContainsBlanks" {
@@ -325,19 +344,29 @@ func (e *ConditionalEvaluator) match(rule *compiledConditionalRule) (bool, strin
 		if value.Kind == "error" {
 			return s.Type == "notContainsText", "", nil
 		}
-		if value.Kind == "blank" {
-			value = conditional.TextValue("")
-		}
 		if value.Kind != "text" {
-			return false, "文本条件需要尚未支持的数值或布尔转文本语义", nil
+			text, ok := e.engine.TextOperand(value)
+			if !ok {
+				return false, "条件操作数超过本次文本容量", nil
+			}
+			value = conditional.TextValue(text)
 		}
 		needle := excelformula.FoldString(s.Text)
 		matched := false
 		switch s.Type {
-		case "containsText":
-			matched = strings.Contains(value.Folded, needle)
-		case "notContainsText":
-			matched = !strings.Contains(value.Folded, needle)
+		case "containsText", "notContainsText":
+			if strings.ContainsAny(s.Text, "*?~") {
+				pos, ok := e.engine.WildcardPosition(excelformula.Wildcard(s.Text, false), []rune(value.Text), true)
+				if !ok {
+					return false, conditional.WorkNotice, nil
+				}
+				matched = value.Text != "" && pos >= 0
+			} else {
+				matched = strings.Contains(value.Folded, needle)
+			}
+			if s.Type == "notContainsText" {
+				matched = !matched
+			}
 		case "beginsWith":
 			matched = strings.HasPrefix(value.Folded, needle)
 		case "endsWith":
@@ -346,4 +375,23 @@ func (e *ConditionalEvaluator) match(rule *compiledConditionalRule) (bool, strin
 		return matched, "", nil
 	}
 	return false, "该条件格式需要范围统计或尚未支持的规则，不自动扫描整表", nil
+}
+
+func (e *ConditionalEvaluator) matchExpression(rule *compiledConditionalRule, group *conditionalGroup) (bool, string, error) {
+	if len(rule.exprs) != 1 {
+		return false, "条件格式公式数量无效", nil
+	}
+	val, notice, err := e.engine.Eval(rule.exprs[0], group.anchorRow, group.anchorCol, group.areas)
+	if notice != "" || err != nil {
+		return false, notice, err
+	}
+	switch val.Kind {
+	case "number":
+		return conditional.IsNonZero(val), "", nil
+	case "boolean":
+		return val.Boolean, "", nil
+	case "blank", "error":
+		return false, "", nil
+	}
+	return false, "文本条件公式结果不能默认为布尔值", nil
 }

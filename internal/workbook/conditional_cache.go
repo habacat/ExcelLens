@@ -67,6 +67,10 @@ func (w *Workbook) SourceConditionalFormats(ctx context.Context, meta SheetMeta,
 		w.conditionalLoading[key] = loading
 		w.conditionalMu.Unlock()
 		index, err := w.loadConditionalFormats(ctx, meta, idx)
+		if err == nil && index != nil && len(index.groups) != 0 {
+			index.statistics = index.addNativePlans(index.statistics, idx)
+			index.bytes = conditionalIndexBytes(index)
+		}
 		if err == nil {
 			err = ctx.Err()
 		}

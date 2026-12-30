@@ -23,6 +23,9 @@ type xlsSheet struct {
 
 type xlsGlobals struct {
 	sheets    []xlsSheet
+	palette   map[uint16]string
+	links     []string
+	addins    map[int][]string
 	sst       []string
 	styles    []StyleInfo
 	visual    []VisualStyle

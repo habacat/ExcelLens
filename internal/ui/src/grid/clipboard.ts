@@ -14,6 +14,7 @@ import type {
 } from '../contracts/workbook.ts';
 import { escapeHtml } from '../core/display-format.ts';
 import { conditionalColor, conditionalValue, conditionalVisual } from './conditional.ts';
+import { clipboardGraphics } from './conditional-graphics.ts';
 import { sanitizeFontName } from './display-font.ts';
 import type { MergeCopyAnchor } from './merges.ts';
 import { richTextHtml } from './richtext.ts';
@@ -194,6 +195,7 @@ export function styleOfCell(
     const fg = safeColor(conditionalColor(cell, source));
     const bg = safeColor(source.background);
     if (fg) parts.push(`color:${fg}`);
+    if (cell?.conditional?.icon || cell?.conditional?.bar) parts.push(...clipboardGraphics(cell.conditional));
     if (bg) parts.push(`background-color:${bg}`);
     if (source.bold) parts.push('font-weight:bold');
     if (source.italic) parts.push('font-style:italic');

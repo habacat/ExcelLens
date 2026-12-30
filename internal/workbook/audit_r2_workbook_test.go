@@ -348,10 +348,10 @@ func TestAuditR2_Medium6_HTMLMetaCharsetGBHonorAfter256KASCII(t *testing.T) {
 	}
 }
 
-func TestAuditR2_MediumM2_SourceLayoutV9ScannedFlagsAndCapturePaneZeroing(t *testing.T) {
+func TestAuditR2_MediumM2_SourceLayoutScannedFlagsAndCapturePaneZeroing(t *testing.T) {
 	isolateTestStorage(t)
-	if sourceLayoutCacheVersion != 9 {
-		t.Fatalf("sourceLayoutCacheVersion = %d, want 9", sourceLayoutCacheVersion)
+	if sourceLayoutCacheVersion != 10 {
+		t.Fatalf("sourceLayoutCacheVersion = %d, want 10", sourceLayoutCacheVersion)
 	}
 
 	cases := []struct {

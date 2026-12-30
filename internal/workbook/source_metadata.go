@@ -523,7 +523,7 @@ func (s *SourceLayout) captureMetadataToken(tag []byte, info tagInfo, start, end
 		s.catalogue.captureToken(tag, info, start, end, level)
 	}
 	switch string(info.name) {
-	case "worksheet", "sheetData", "cols", "sheetPr", "sheetViews", "sheetView", "pane", "mergeCells", "mergeCell", "extLst", "conditionalFormatting", "sheetFormatPr", "outlinePr", "row", "col":
+	case "worksheet", "sheetData", "cols", "sheetPr", "sheetViews", "sheetView", "pane", "mergeCells", "mergeCell", "extLst", "ext", "conditionalFormatting", "sheetFormatPr", "outlinePr", "row", "col":
 	default:
 		return
 	}
@@ -548,12 +548,22 @@ func (s *SourceLayout) captureMetadataToken(tag []byte, info tagInfo, start, end
 			c.extDepth = level
 		}
 	}
-	if string(info.name) == "conditionalFormatting" {
-		if c.extDepth > 0 {
+	extension := c.extDepth > 0 && level == 3 && string(info.name) == "ext"
+	if string(info.name) == "conditionalFormatting" || extension {
+		if extension && !info.closing && !strings.EqualFold(string(xmlAttribute(tag, "uri")), conditionalExtensionURI) {
+			return
+		}
+		if extension && info.closing && c.conditionalStart < 0 {
+			return
+		}
+		if !extension && c.extDepth > 0 {
+			if c.conditionalStart >= 0 {
+				return // the enclosing extension is decoded with its namespace bindings
+			}
 			s.ConditionalNotice = "工作表含扩展命名空间的条件格式，尚未完整还原"
 			return
 		}
-		if level == 2 {
+		if level == 2 || extension {
 			if !info.closing {
 				namespace, err := s.conditionalTagNamespace(tag)
 				if err != nil || namespace != s.ConditionalMainNamespace {

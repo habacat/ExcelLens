@@ -19,6 +19,7 @@ type CellOperand struct {
 	Raw          string
 	Type         string
 	CacheMissing bool
+	HasFormula   bool
 }
 
 // Decimal represents a canonical base-10 value without float rounding or
@@ -431,6 +432,10 @@ func BlankValue() EvalValue {
 
 // CompileExpression parses a conditional formatting expression using EvalValue literals.
 func CompileExpression(raw, sheet string, lookupName func(string) (Reference, string)) (*Expression[EvalValue], int, string) {
+	return CompileWorkbookExpression(raw, sheet, lookupName, nil)
+}
+
+func CompileWorkbookExpression(raw, sheet string, lookupName func(string) (Reference, string), lookupSheet func(string) (string, bool)) (*Expression[EvalValue], int, string) {
 	return Compile(raw, sheet, Bindings[EvalValue]{
 		Text:  TextValue,
 		Bool:  BoolValue,
@@ -456,7 +461,8 @@ func CompileExpression(raw, sheet string, lookupName func(string) (Reference, st
 			}
 			return true
 		},
-		Name: lookupName,
+		Name:  lookupName,
+		Sheet: lookupSheet,
 	})
 }
 

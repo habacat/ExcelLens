@@ -78,6 +78,20 @@ type differentialPatternXML struct {
 	unsupported            bool
 }
 
+// ReadConditionalColor applies the same validation as DXF fills to thresholds,
+// including theme and indexed colors. An automatic color has no fixed RGB.
+func ReadConditionalColor(d *xml.Decoder, start xml.StartElement, theme, indexed []string) (string, error) {
+	var c differentialColorXML
+	if err := d.DecodeElement(&c, &start); err != nil {
+		return "", err
+	}
+	color, auto, valid := resolveDifferentialColor(&c, theme, indexed)
+	if !valid || auto || c.unsupported {
+		return "", nil
+	}
+	return color, nil
+}
+
 func (c *differentialColorXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	seen := make(map[string]bool, 5)
 	for _, a := range start.Attr {
@@ -234,6 +248,7 @@ func (p *differentialPatternXML) UnmarshalXML(d *xml.Decoder, start xml.StartEle
 
 type DifferentialStylesXML struct {
 	Items     []DifferentialStyleXML
+	Count     int // Actual records, including the unread suffix beyond either budget.
 	Notice    string
 	seen      bool
 	namespace string
@@ -242,12 +257,11 @@ type DifferentialStylesXML struct {
 func (list *DifferentialStylesXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if list.seen {
 		list.Notice = "条件样式目录重复，无法可靠绑定编号"
-	} else {
-		list.namespace = start.Name.Space
+		return d.Skip()
 	}
+	list.namespace = start.Name.Space
 	list.seen = true
 	begin := d.InputOffset()
-	count := 0
 	declared := -1
 	for _, a := range start.Attr {
 		if a.Name.Space == "xmlns" || a.Name.Local == "xmlns" {
@@ -280,9 +294,10 @@ func (list *DifferentialStylesXML) UnmarshalXML(d *xml.Decoder, start xml.StartE
 				}
 				continue
 			}
-			count++
-			if count > formats.DifferentialStyles || d.InputOffset()-begin > formats.ConditionalMetadataBytes {
-				list.Notice = "条件样式超过读取容量，未完整还原"
+			// Only a complete prefix has reliable, zero-based source IDs.
+			// An unread suffix does not invalidate the preceding records.
+			list.Count++
+			if list.Count > formats.DifferentialStyles || d.InputOffset()-begin > formats.ConditionalMetadataBytes {
 				if err := d.Skip(); err != nil {
 					return err
 				}
@@ -292,14 +307,12 @@ func (list *DifferentialStylesXML) UnmarshalXML(d *xml.Decoder, start xml.StartE
 			if err := d.DecodeElement(&item, &t); err != nil {
 				return err
 			}
-			if d.InputOffset()-begin > formats.ConditionalMetadataBytes {
-				item = DifferentialStyleXML{Notice: "条件样式超过读取容量，未完整还原"}
-				list.Notice = item.Notice
+			if d.InputOffset()-begin <= formats.ConditionalMetadataBytes {
+				list.Items = append(list.Items, item)
 			}
-			list.Items = append(list.Items, item)
 		case xml.EndElement:
 			if t.Name == start.Name {
-				if declared >= 0 && declared != count {
+				if declared >= 0 && declared != list.Count {
 					list.Notice = "条件样式声明数量与实际记录不符"
 				}
 				return nil
@@ -309,6 +322,12 @@ func (list *DifferentialStylesXML) UnmarshalXML(d *xml.Decoder, start xml.StartE
 }
 
 func (s *DifferentialStyleXML) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	// Office 2010 puts the dxf container in x14, but its font/fill/border
+	// children are ordinary spreadsheet elements, not x14 extensions.
+	childSpace := start.Name.Space
+	if childSpace == "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" {
+		childSpace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+	}
 	for _, a := range start.Attr {
 		if a.Name.Space != "xmlns" && a.Name.Local != "xmlns" {
 			s.Notice = "条件样式含未知属性，未完整还原"
@@ -322,7 +341,7 @@ func (s *DifferentialStyleXML) UnmarshalXML(d *xml.Decoder, start xml.StartEleme
 		}
 		switch t := t.(type) {
 		case xml.StartElement:
-			if t.Name.Space != start.Name.Space {
+			if t.Name.Space != childSpace {
 				s.Notice = "条件样式含未知命名空间的属性"
 				if err := d.Skip(); err != nil {
 					return err

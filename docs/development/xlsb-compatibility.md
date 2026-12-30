@@ -9,9 +9,10 @@ ExcelLens 按 MS-XLSB 保留单元格来源、公式与保存结果。下表分�
 | 图案和渐变填充 | `BrtFill` | 无填充与纯色可呈现，图案和渐变的多层信息会触发工作簿呈现提示。 | 纯色样本通过，多层效果依据解析实现核对，待专门实表覆盖 |
 | 对角线边框 | `BrtBorder` | 可显示四周边框。检测到对角线时显示呈现范围提示。 | 四周样式同源；对角线待专门实表覆盖 |
 | 特殊对齐与文字方向 | `BrtXF` | 常用水平、垂直对齐与换行接入网格。缩进、部分方向及缩小字体以提示标明。 | 常规对齐同源，特殊组合待图样核对 |
-| 条件格式数据条 | `BrtBeginDatabar`、`BrtBeginDatabar14`、`BrtCFVO14`、`BrtCFRuleExt` | 保留规则、阈值、颜色和可核实的扩展参数。规则面板显示待求值状态。 | Excel 同源扩展参数与颜色断言 |
-| 条件格式色阶 | `BrtBeginColorScale`、`BrtCFVO`、`BrtColor` | 规则和参数可查，网格对色阶显示待求值状态。 | 同源规则数量及待求值状态断言 |
-| 条件格式图标集 | `BrtBeginIconSet`、`BrtBeginIconSet14`、`BrtCFIcon` | 读取可识别的规则与图标参数。网格显示待求值状态。 | 代码与记录结构核对，待含自定义图标的 Excel 同源样本 |
+| 条件格式数据条 | `BrtBeginDatabar`、`BrtBeginDatabar14`、`BrtCFVO14`、`BrtCFRuleExt` | 按 GUID 和范围配对扩展，显示实心、渐变、零轴、负色、方向及仅条形。 | 原生双格式样例、范围端点和隔离 Chrome 对照 |
+| 条件格式色阶 | `BrtBeginColorScale`、`BrtCFVO`、`BrtColor` | 两色、三色、数值、百分比、百分位及受支持的阈值公式。 | Excel 另存双格式和原生插值样例 |
+| 条件格式图标集 | `BrtBeginIconSet`、`BrtBeginIconSet14`、`BrtCFIcon` | 按等级、严格比较、反向及仅图标设置绘制，图形近似。 | 双格式模型和浏览器对照，未做逐像素验收 |
+| 条件统计与跨表规则 | `BrtBeginCFRule`、`BrtBeginCFRule14` | 排名、平均值和日期条件使用公共引擎。仅在没有扩展样式时兼容 Excel 写出的普通差异样式编号。 | [微软产品行为附注 8](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/b01a9027-d8ba-4fd1-a2bf-53ec6c74bcda)与跨表引用实测 |
 | 外部工作簿名称引用 | `BrtSupBookSrc`、`BrtExternSheet`、`PtgNameX` | 公式栏标明外部名称无法还原，使用源公式缓存。 | 明确的外部名称分支及未知令牌缓存回归，待外部名称专门实表 |
 | 注音文本 | `RichStr` 注音标志 | 基础文本可读，单元格信息呈现注音限制。 | 富文本同源，注音层待专门实表 |
 | 图表页与宏表 | `BrtBundleSh` 的 OPC 关系 | 网格呈现普通工作表，其他页类型触发工作簿通知。 | 关系分派与提示代码核对，待混合页专门实表 |

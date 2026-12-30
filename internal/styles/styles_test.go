@@ -1,6 +1,7 @@
 package styles
 
 import (
+	"encoding/xml"
 	"math"
 	"math/big"
 	"strconv"
@@ -8,7 +9,25 @@ import (
 	"testing"
 
 	"excellens/internal/excelformula"
+	"excellens/internal/formats"
 )
+
+func TestDifferentialStyleByteLimitKeepsOnlyCompleteSourcePrefix(t *testing.T) {
+	// The second record starts inside the budget and ends outside it.
+	data := `<styleSheet><dxfs count="3"><dxf><font><b/></font></dxf><dxf>` +
+		strings.Repeat(" ", formats.ConditionalMetadataBytes) + `</dxf><dxf/></dxfs></styleSheet>`
+	var sx StyleSheetXML
+	if err := xml.NewDecoder(strings.NewReader(data)).Decode(&sx); err != nil {
+		t.Fatal(err)
+	}
+	table := BuildTable(sx, nil)
+	if table.DifferentialCount != 3 || len(table.DifferentialStyles) != 1 || table.DifferentialNotice != "" {
+		t.Fatal(table.DifferentialCount, len(table.DifferentialStyles), table.DifferentialNotice)
+	}
+	if bold := table.DifferentialStyles[0].Font.Bold; bold == nil || !*bold {
+		t.Fatal("first complete DXF was lost")
+	}
+}
 
 func TestNumberFormatFontColor(t *testing.T) {
 	values := SectionTextColors(165, `#,##0.00;[Red](#,##0.00);[Blue]"-"`)

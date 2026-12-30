@@ -4,6 +4,7 @@ import type { CellData, ConditionalPresentation, ConditionalStatsStartResponse }
 import { unpackWireRows } from '../core/wire.ts';
 import { installDom } from '../test-helpers/dom-mock.ts';
 import { buildClipboard, configureClipboard } from './clipboard.ts';
+import { clipboardGraphics, conditionalIconImage, iconFamilies } from './conditional-graphics.ts';
 import {
   applyConditionalNotice,
   createStatsRequests,
@@ -11,6 +12,31 @@ import {
   sameConditional,
   type PresentationNoticeElement,
 } from './conditional.ts';
+
+test('conditional graphics use safe built-in shapes and preserve the copied source value', () => {
+  const images = new Set<string>();
+  for (const set of iconFamilies) {
+    for (let index = 0; index < Number(set[0]); index++) {
+      const image = conditionalIconImage({ set, index });
+      assert.match(image, /^url\("data:image\/svg\+xml,/);
+      assert.ok(!images.has(`${set}:${image}`), `${set} must have distinct levels`);
+      images.add(`${set}:${image}`);
+    }
+  }
+  assert.equal(iconFamilies.length, 20);
+  assert.equal(conditionalIconImage({set: '3Arrows', index: 3}), '');
+  assert.equal(conditionalIconImage({set: '3invalid', index: 0}), '');
+  assert.deepEqual(clipboardGraphics({bar:{color:'url(https://invalid)',start:0,end:1}}), []);
+  configureClipboard({ rows: 10, columns: 10, cells: 100, textBytes: 10000, htmlBytes: 20000, tsvRows: 10, tsvColumns: 10, tsvCells: 100 });
+  const cell: CellData = { ref:'A1', col:1, raw:'-8', display:'-8', style:0, hasFormula:false,
+    conditional:{icon:{set:'3Arrows',index:0}, bar:{start:.4,end:.1,color:'#ff0088',gradient:true}, hideValue:true} };
+  const payload = {startCol:1,endCol:1,rows:[{row:1,cells:[cell]}]};
+  const rich = buildClipboard(payload, [], true);
+  assert.equal(rich.text, '-8');
+  assert.match(rich.html, /data:image\/svg\+xml/);
+  assert.match(rich.html, /linear-gradient/);
+  assert.ok(!buildClipboard(payload, [], false).html.includes('svg+xml'));
+});
 
 test('conditional display and clipboard keep exact source text, false font flags and known/pending effects', () => {
   configureClipboard({

@@ -992,6 +992,11 @@ body.editing-copy :is(#selectionStatus, .auto-filter-button, #cellTooltip) { dis
 .cell-rich-text { display: inline-block; flex: none; max-width: none; white-space: inherit; line-height: inherit; }
 .grid-cell.rich-text-notice, .grid-cell.cell-presentation-notice { text-decoration: underline dotted var(--mark); text-underline-offset: 3px; }
 .grid-cell.cell-conditional-pending { background-image: radial-gradient(circle at calc(100% - 4px) 4px, var(--accent) 2px, transparent 2.5px); }
+.cf-with-bar { isolation: isolate; }
+.cf-bar, .cf-axis, .cf-icon { position: absolute; pointer-events: none; box-sizing: border-box; print-color-adjust: exact; }
+.cf-bar { top: 1px; bottom: 1px; z-index: -1; }
+.cf-axis { top: 0; bottom: 0; z-index: -1; }
+.cf-icon { left: 1px; top: 50%; transform: translateY(-50%); width: min(var(--cf-icon-size), 100%); height: min(var(--cf-icon-size), 100%); background: center / contain no-repeat; }
 /* One owner per grid seam. Fractional CSS borders stay one device pixel on
    common panels; source borders override these defaults. */
 .grid-cell { --grid-default-seam: .4px solid var(--grid-line-color); }
@@ -1008,6 +1013,7 @@ body.editing-copy :is(#selectionStatus, .auto-filter-button, #cellTooltip) { dis
    padding must not consume the source content width. */
 .source-sheet-view .grid-cell { line-height: 1.2; padding: 0 2px; }
 .source-sheet-view .grid-cell.auto-filter-header { padding-right: 25px; }
+.grid-cell.cf-with-icon, .source-sheet-view .grid-cell.cf-with-icon { padding-left: calc(var(--cf-icon-size) + 2px); }
 .grid-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .storage-dialog {width: min(38rem, calc(100vw - 1.5rem));}

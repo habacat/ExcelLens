@@ -351,6 +351,9 @@ func (p *xlsxStylePalette) styleID(cell workbook.CellData) (int, error) {
 		}
 		return 0, fmt.Errorf("条件格式未完整还原：%s", notice)
 	}
+	if cell.Conditional.Bar != nil || cell.Conditional.Icon != nil {
+		return 0, errors.New("静态 XLSX 样式不能保存数据条或图标集，可改用带格式的 HTML")
+	}
 	if cell.Conditional.Visual == nil {
 		return cell.Style, nil
 	}

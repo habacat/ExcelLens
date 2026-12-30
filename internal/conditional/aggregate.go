@@ -128,6 +128,8 @@ type aggregatePlan struct {
 	from, to, sumSlot int
 	kind              string
 	fields            []aggregateField
+	distribution      *Distribution
+	failed            bool
 }
 
 // RowAggregator binds a worksheet's plans to compact column slots once. Feed
@@ -231,6 +233,9 @@ func NewRowAggregator(ctx context.Context, w *Writer, source []StatPlan, date190
 			allGroupOrMatch = false
 		}
 		bound := aggregatePlan{id: id, from: p.From, to: p.To, kind: p.Kind, sumSlot: -1}
+		if p.Kind == "distribution" {
+			bound.distribution = &Distribution{Values: make([]float64, 0, p.SampleLimit)}
+		}
 		if p.SumCol != 0 {
 			bound.sumSlot = a.slotOf(p.SumCol)
 			a.slotIsSum[bound.sumSlot] = true
@@ -389,7 +394,33 @@ func (a *RowAggregator) Finish() error {
 	}
 	first := max(a.lower, a.row+1)
 	if first <= a.upper {
-		return a.accumulate(first, a.upper, true)
+		if err := a.accumulate(first, a.upper, true); err != nil {
+			return err
+		}
+	}
+	for i := range a.plans {
+		p := &a.plans[i]
+		d := p.distribution
+		if d == nil || p.failed || len(d.Values) == 0 {
+			continue
+		}
+		if err := a.ctx.Err(); err != nil {
+			return err
+		}
+		d.finish()
+		for _, m := range a.source[p.id].Measures {
+			if err := a.ctx.Err(); err != nil {
+				return err
+			}
+			value, ok := d.Threshold(m)
+			if !ok {
+				continue
+			}
+			if err := a.writer.addGroupFloat(p.id, []byte(m.Key()), p.from, 1, value, true, "", false); err != nil {
+				return err
+			}
+		}
+		p.distribution = nil
 	}
 	return nil
 }
@@ -420,6 +451,32 @@ func (a *RowAggregator) accumulate(from, to int, gap bool) error {
 		id := p.id
 		first, last := max(p.from, from), min(p.to, to)
 		if first > last {
+			continue
+		}
+		if p.distribution != nil || p.kind == "frequency" {
+			if p.failed || gap && p.distribution != nil {
+				continue
+			}
+			for _, field := range p.fields {
+				c := a.cell(field.slot, gap)
+				why := c.notice
+				if why == "" {
+					if p.distribution != nil {
+						why = p.distribution.add(c.value)
+					} else {
+						if err := a.writer.addGroupFloat(id, []byte(frequencyKey(c.value)), first, last-first+1, 0, false, "", false); err != nil {
+							return err
+						}
+					}
+				}
+				if why != "" {
+					p.failed = true
+					if err := a.writer.recordIssue(id, first, Value{Unknown: true, Fault: why}); err != nil {
+						return err
+					}
+					break
+				}
+			}
 			continue
 		}
 		if p.kind == "match" {

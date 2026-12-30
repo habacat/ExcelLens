@@ -79,11 +79,10 @@ func (r *conditionalRead) resolveForeignCell(sheet string, row, col int) (CellDa
 	if cell, ok := r.foreignValues[key]; ok {
 		return cell, "", nil
 	}
-	if r.dependencyReads <= 0 || r.foreignOpens <= 0 || r.dependencyBytes <= 0 {
+	if r.dependencyReads <= 0 || r.dependencyBytes <= 0 {
 		return CellData{}, foreignBudgetNotice, nil
 	}
 	r.dependencyReads--
-	r.foreignOpens--
 	meta, ok := r.w.FindSheet(sheet)
 	if !ok {
 		return CellData{}, "定义名称的目标工作表不可用", nil
@@ -106,6 +105,10 @@ func (r *conditionalRead) resolveForeignCell(sheet string, row, col int) (CellDa
 			}
 		}
 	} else if err == nil {
+		if r.foreignOpens <= 0 {
+			return CellData{}, foreignBudgetNotice, nil
+		}
+		r.foreignOpens--
 		cell, err = r.readForeignPrefix(meta, row, col)
 	}
 	if err != nil {

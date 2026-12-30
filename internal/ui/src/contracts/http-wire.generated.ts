@@ -84,12 +84,30 @@ export interface CompactRowWire {
   readonly p?: string;
 }
 
+export interface ConditionalBarWire {
+  readonly start: number;
+  readonly end: number;
+  readonly color: string;
+  readonly axis?: number;
+  readonly axisColor?: string;
+  readonly border?: string;
+  readonly gradient?: boolean;
+}
+
 export interface ConditionalFormatResultWire {
   readonly style: DifferentialStyleWire;
   readonly matched?: number;
   readonly priorities?: readonly number[];
   readonly notice?: string;
   readonly pending?: boolean;
+  readonly bar?: ConditionalBarWire;
+  readonly icon?: ConditionalIconWire;
+  readonly hideValue?: boolean;
+}
+
+export interface ConditionalIconWire {
+  readonly set: string;
+  readonly index: number;
 }
 
 export interface ConditionalPresentationWire extends ConditionalFormatResultWire {

@@ -196,12 +196,27 @@ func verifyXLSBMetadata(t *testing.T, w *Workbook, meta SheetMeta, idx *SheetInd
 		t.Fatal("validation list lost", page, err)
 	}
 	cond, err := w.SourceConditionalFormats(ctx, meta, idx)
-	if err != nil || cond.Summary().Rules != 3 || cond.Summary().Pending != 2 {
+	if err != nil || cond.Summary().Rules != 3 || cond.Summary().Pending != 0 || cond.Summary().Notice != "" {
 		t.Fatal("conditional definitions lost", cond, err)
 	}
 	bar := cond.rules[1].source
 	if bar.Type != "dataBar" || bar.Parameters["ext14-maxLength-1"] != "100" || bar.Parameters["color-5"] != "#638EC6" {
 		t.Fatal("conditional data bar extension or color lost", bar)
+	}
+	styled, err := w.ReadRowsByNumbersWithOptionsContext(ctx, idx, []int{3, 2}, 4, 6, RowReadOptions{ConditionalFormats: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	styledCells := xlsbTestCells(styled)
+	for ref, color := range map[string]string{"D2": "#63BE7B", "D3": "#F8696B"} {
+		if p := styledCells[ref].Conditional; p == nil || p.Notice != "" || p.Visual == nil || p.Visual.Background != color {
+			t.Fatal("unexpected scale endpoint", ref, p)
+		}
+	}
+	for ref, end := range map[string]float64{"F2": 1, "F3": 0} {
+		if p := styledCells[ref].Conditional; p == nil || p.Notice != "" || p.Bar == nil || p.Bar.End != end || !p.Bar.Gradient || p.Bar.Color != "#638EC6" {
+			t.Fatal("unexpected data bar", ref, p)
+		}
 	}
 	notes, _, err := w.SheetNotes(ctx, meta)
 	if err != nil || len(notes) != 1 || notes[0].Ref != "B4" || notes[0].Text != "同源 QA 批注" {

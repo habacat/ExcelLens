@@ -368,10 +368,10 @@ func (e *Engine) evalCountIfs(args []*Expression[EvalValue], anchorRow, anchorCo
 		ranges[i] = data
 		crits[i] = e.CompileCriterion(critVal)
 	}
-	return e.evalMultiCriteria(ranges, crits, nil)
+	return e.evalMultiCriteria("COUNTIFS", ranges, crits, nil)
 }
 
-func (e *Engine) evalSumIf(args []*Expression[EvalValue], anchorRow, anchorCol int, groupRanges []Area) (EvalValue, string, error) {
+func (e *Engine) evalSingleCriteriaAggregate(op string, args []*Expression[EvalValue], anchorRow, anchorCol int, groupRanges []Area) (EvalValue, string, error) {
 	critRange, refErr, notice, err := e.loadRange(args[0], anchorRow, anchorCol)
 	if notice != "" || err != nil {
 		return EvalValue{}, notice, err
@@ -409,10 +409,10 @@ func (e *Engine) evalSumIf(args []*Expression[EvalValue], anchorRow, anchorCol i
 			return refErr, "", nil
 		}
 	}
-	return e.evalMultiCriteria([]RangeData{critRange}, []Criterion{crit}, &sumRange)
+	return e.evalMultiCriteria(op, []RangeData{critRange}, []Criterion{crit}, &sumRange)
 }
 
-func (e *Engine) evalSumIfs(args []*Expression[EvalValue], anchorRow, anchorCol int, groupRanges []Area) (EvalValue, string, error) {
+func (e *Engine) evalCriteriaAggregate(op string, args []*Expression[EvalValue], anchorRow, anchorCol int, groupRanges []Area) (EvalValue, string, error) {
 	sumRange, refErr, notice, err := e.loadRange(args[0], anchorRow, anchorCol)
 	if notice != "" || err != nil {
 		return EvalValue{}, notice, err
@@ -447,13 +447,13 @@ func (e *Engine) evalSumIfs(args []*Expression[EvalValue], anchorRow, anchorCol 
 		ranges[i] = data
 		crits[i] = e.CompileCriterion(critVal)
 	}
-	return e.evalMultiCriteria(ranges, crits, &sumRange)
+	return e.evalMultiCriteria(op, ranges, crits, &sumRange)
 }
 
-// Sparse multi-criteria evaluation for COUNTIFS / SUMIF / SUMIFS. Occupied
+// Sparse multi-criteria evaluation for counts, sums, averages and extrema. Occupied
 // positions are traversed in deterministic row-major order so error propagation
 // and budget exhaustion never depend on Go map iteration order.
-func (e *Engine) evalMultiCriteria(ranges []RangeData, crits []Criterion, sumRange *RangeData) (EvalValue, string, error) {
+func (e *Engine) evalMultiCriteria(op string, ranges []RangeData, crits []Criterion, sumRange *RangeData) (EvalValue, string, error) {
 	type relPos struct{ dr, dc int }
 	maps := make([]map[relPos]*CellOperand, len(ranges))
 	positions := make(map[relPos]struct{})
@@ -492,6 +492,7 @@ func (e *Engine) evalMultiCriteria(ranges []RangeData, crits []Criterion, sumRan
 	allBlankCount := rows*cols - int64(len(ordered))
 	var count int64
 	sum := new(big.Rat)
+	var extreme EvalValue
 	if sumRange == nil && allBlankCount > 0 {
 		allMatch := true
 		for _, crit := range crits {
@@ -548,6 +549,17 @@ func (e *Engine) evalMultiCriteria(ranges []RangeData, crits []Criterion, sumRan
 				return v, "", nil
 			}
 			if v.Kind == "number" {
+				count++
+				if op == "MAXIFS" || op == "MINIFS" {
+					if count == 1 {
+						extreme = v
+					} else if cmp, ok := CompareValues(v, extreme); !ok {
+						return ErrorValue("#NUM!"), "", nil
+					} else if op == "MAXIFS" && cmp > 0 || op == "MINIFS" && cmp < 0 {
+						extreme = v
+					}
+					continue
+				}
 				r, ok := ValueToRat(v)
 				if !ok {
 					return ErrorValue("#NUM!"), "", nil
@@ -560,6 +572,18 @@ func (e *Engine) evalMultiCriteria(ranges []RangeData, crits []Criterion, sumRan
 	}
 	if sumRange == nil {
 		return IntValue(count), "", nil
+	}
+	if op == "MAXIFS" || op == "MINIFS" {
+		if count == 0 {
+			return IntValue(0), "", nil
+		}
+		return extreme, "", nil
+	}
+	if op == "AVERAGEIF" || op == "AVERAGEIFS" {
+		if count == 0 {
+			return ErrorValue("#DIV/0!"), "", nil
+		}
+		sum.Quo(sum, big.NewRat(count, 1))
 	}
 	return SumResult(sum), "", nil
 }

@@ -4,8 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,17 +126,112 @@ func TestHTMLXLSExportReopensWithValidStylesAndExactText(t *testing.T) {
 
 func TestNativeExportPreservesNumberFormatsAndDate1904(t *testing.T) {
 	root := exportTestStorage(t)
-	path := filepath.Join(root, "source.xml")
-	row := `<row r="1"><c r="A1" s="1"><v>1.25</v></c><c r="B1" s="2"><v>0.25</v></c><c r="C1" s="3"><v>1</v></c></row>`
-	if err := os.WriteFile(path, []byte(row), 0600); err != nil {
-		t.Fatal(err)
+	for _, conditional := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "source.xls")
+		writeNativeExportSource(t, path, conditional)
+		wb, err := workbook.OpenWorkbook(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx, err := wb.BuildIndex(wb.Sheets[0], nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := Selection{Sheet: wb.Sheets[0], Index: idx, FirstRow: 1, LastRow: 1, FirstCol: 1, LastCol: 3}
+		got, rows := exportReopen(t, wb, s, true, filepath.Join(root, "numeric.xlsx"))
+		wantStyles, fill := 4, ""
+		if conditional {
+			wantStyles, fill = 5, "#00FF00"
+		}
+		if !got.Date1904 || len(got.Styles) != wantStyles || got.NumFmts[164] != `0.0000 "CNY"` || rows[0].Cells[0].Raw != "1.25" || rows[0].Cells[0].Display != "1.2500 CNY" || rows[0].Cells[1].Display != "25.00%" || rows[0].Cells[2].Display != "1904-01-02" {
+			t.Fatalf("numeric/date format changed: %+v %+v", rows, got.Styles)
+		}
+		if actual := got.VisualStyles[rows[0].Cells[0].Style].Background; actual != fill {
+			t.Fatalf("reopened A1 fill %q, want %q", actual, fill)
+		}
 	}
-	wb := &workbook.Workbook{Format: "xls", Date1904: true, Styles: []workbook.StyleInfo{{}, {NumFmtID: 164}, {NumFmtID: 10}, {NumFmtID: 14}}, NumFmts: map[int]string{164: `0.0000 "CNY"`}, VisualStyles: []workbook.VisualStyle{{}, {Bold: true, Background: "#aabbcc"}}}
-	idx := &workbook.SheetIndex{XMLPath: path, XMLSize: int64(len(row)), MaxRow: 1, MaxCol: 3, RowIndex: workbook.NewRowIndex([]workbook.RowOffset{{Number: 1, Start: 0, End: int64(len(row))}})}
-	s := Selection{Sheet: workbook.SheetMeta{Name: "Data"}, Index: idx, FirstRow: 1, LastRow: 1, FirstCol: 1, LastCol: 3}
-	got, rows := exportReopen(t, wb, s, true, filepath.Join(root, "numeric.xlsx"))
-	if !got.Date1904 || len(got.Styles) != 4 || got.NumFmts[164] != wb.NumFmts[164] || rows[0].Cells[0].Raw != "1.25" || rows[0].Cells[0].Display != "1.2500 CNY" || rows[0].Cells[1].Display != "25.00%" || rows[0].Cells[2].Display != "1904-01-02" {
-		t.Fatalf("numeric/date format changed: %+v %+v", rows, got.Styles)
+}
+
+// A real BIFF8 source exercises both the native style palette and the
+// worksheet-bound CF reader. One regular 4 KiB stream, directory and FAT.
+func writeNativeExportSource(t *testing.T, path string, conditional bool) {
+	t.Helper()
+	le := binary.LittleEndian
+	var stream []byte
+	record := func(id uint16, data []byte) {
+		stream = le.AppendUint16(stream, id)
+		stream = le.AppendUint16(stream, uint16(len(data)))
+		stream = append(stream, data...)
+	}
+	record(0x0809, []byte{0, 6, 5, 0})
+	record(0x0022, []byte{1, 0})
+	const code = `0.0000 "CNY"`
+	record(0x041e, append([]byte{164, 0, byte(len(code)), 0, 0}, code...))
+	for _, id := range []byte{0, 164, 10, 14} {
+		xf := make([]byte, 20)
+		xf[2] = id
+		record(0x00e0, xf)
+	}
+	offset := len(stream) + 4
+	record(0x0085, append([]byte{0, 0, 0, 0, 0, 0, 4, 0}, "Data"...))
+	record(0x000a, nil)
+	le.PutUint32(stream[offset:], uint32(len(stream)))
+	record(0x0809, []byte{0, 6, 0x10, 0})
+	for i, v := range []float64{1.25, .25, 1} {
+		record(0x0203, le.AppendUint64([]byte{0, 0, byte(i), 0, byte(i + 1), 0}, math.Float64bits(v)))
+	}
+	if conditional {
+		header := make([]byte, 22)
+		header[0], header[12] = 1, 1
+		record(0x01b0, header)
+		record(0x01b1, []byte{1, 5, 3, 0, 0, 0, 0xff, 0xff, 0x3b, 0xa0, 2, 0x80, 0, 0, 0xc0, 5, 0x1e, 1, 0})
+	}
+	record(0x000a, nil)
+	const free, end, fat = uint32(0xffffffff), uint32(0xfffffffe), uint32(0xfffffffd)
+	out := make([]byte, 11*512)
+	copy(out, []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1})
+	for at, v := range map[int]uint16{24: 0x3e, 26: 3, 28: 0xfffe, 30: 9, 32: 6} {
+		le.PutUint16(out[at:], v)
+	}
+	for at, v := range map[int]uint32{44: 1, 48: 8, 56: 4096, 60: end, 68: end, 76: 9} {
+		le.PutUint32(out[at:], v)
+	}
+	for at := 80; at < 512; at += 4 {
+		le.PutUint32(out[at:], free)
+	}
+	copy(out[512:], stream)
+	for i, name := range []string{"Root Entry", "Workbook"} {
+		d := out[9*512+i*128:]
+		for j, c := range name {
+			le.PutUint16(d[2*j:], uint16(c))
+		}
+		le.PutUint16(d[64:], uint16(2*len(name)+2))
+		d[66], d[67] = []byte{5, 2}[i], 1
+		for _, at := range []int{68, 72, 76} {
+			le.PutUint32(d[at:], free)
+		}
+		if i == 0 {
+			le.PutUint32(d[76:], 1)
+			le.PutUint32(d[116:], end)
+		} else {
+			le.PutUint64(d[120:], 4096)
+		}
+	}
+	table := out[10*512:]
+	for i := 0; i < 128; i++ {
+		v := free
+		switch {
+		case i < 7:
+			v = uint32(i + 1)
+		case i < 9:
+			v = end
+		case i == 9:
+			v = fat
+		}
+		le.PutUint32(table[i*4:], v)
+	}
+	if err := os.WriteFile(path, out, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

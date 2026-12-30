@@ -58,8 +58,8 @@ func TestConditionalPresentationIsExplicitAndKeepsSourceValuesTypesStylesAndSpar
 			if cell.Col == 5 && (cell.Conditional == nil || cell.Conditional.Visual.Color != "#FF0033" || !cell.PresentationOnly || cell.Raw != "" || cell.Type != "") {
 				t.Fatal("blank conditional cell became data or lost its effect", cell)
 			}
-			if cell.Col == 6 && (cell.Conditional == nil || cell.Conditional.Notice == "") {
-				t.Fatal("unsupported rule disappeared", cell)
+			if cell.Col == 6 {
+				t.Fatal("an all-blank average range must not materialize a cell", cell)
 			}
 		}
 	}

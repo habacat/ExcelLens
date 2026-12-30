@@ -54,6 +54,7 @@ type Table struct {
 	Styles             []StyleInfo
 	VisualStyles       []VisualStyle
 	DifferentialStyles []DifferentialStyle
+	DifferentialCount  int
 	DifferentialNotice string
 
 	compiledByID  map[int]*compiledFormat
@@ -431,6 +432,7 @@ func BuildTable(sx StyleSheetXML, themeColors []string) Table {
 	}
 	out.IndexedColors = indexed
 	out.DifferentialStyles = make([]DifferentialStyle, len(sx.Differential.Items))
+	out.DifferentialCount = sx.Differential.Count
 	out.DifferentialNotice = sx.Differential.Notice
 	if sx.Differential.seen && sx.Differential.namespace != sx.XMLName.Space {
 		out.DifferentialNotice = "条件样式命名空间与样式表不匹配"

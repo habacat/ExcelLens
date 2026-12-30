@@ -55,6 +55,7 @@ func (w *Workbook) applyResolvedStyles(table styles.Table) {
 	w.NumFmts = table.NumFmts
 	w.IndexedColors = table.IndexedColors
 	w.differentialStyles = table.DifferentialStyles
+	w.differentialCount = table.DifferentialCount
 	w.differentialNotice = table.DifferentialNotice
 	w.Styles = table.Styles
 	w.VisualStyles = table.VisualStyles

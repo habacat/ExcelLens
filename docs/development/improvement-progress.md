@@ -2,6 +2,10 @@
 
 ## 接续入口
 
+### 1.27.0 条件格式显示与兼容性
+
+四种原生 Excel 格式共用条件呈现逻辑，新增色阶、数据条、图标集、统计规则及跨表公式。大范围统计按需在后台执行。见[版本说明](../releases/1.27.0.md)和[专项记录](../../validation/1.27.0/workflow-verification.json)。
+
 ### 1.26.5 跨表视图恢复与搜索响应
 
 跨表视图失败后可从独立快照恢复布局和选区。搜索进度与大结果分别限制写入并发。前台开表与后台预热共用最先发布的索引。见[版本说明](../releases/1.26.5.md)和[专项记录](../../validation/1.26.5/workflow-verification.json)。[v1.26.5](https://github.com/habacat/ExcelLens/releases/tag/v1.26.5) 已发布。四个附件均已从公开链接下载核对。空缓存离线构建与双平台检查通过。[交付记录](https://github.com/habacat/ExcelLens/blob/main/validation/1.26.5/github-release.json)

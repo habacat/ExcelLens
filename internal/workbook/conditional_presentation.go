@@ -115,6 +115,7 @@ func (w *Workbook) newConditionalRead(ctx context.Context, idx *SheetIndex, file
 	}
 	if len(index.statistics) > 0 && idx.RowCount() >= formats.ConditionalStatsMinRows {
 		r.evaluator.engine.StatHandler = r.indexedStatistic
+		r.evaluator.nativeLookup = r.lookupNativeStatistic
 	}
 	r.columns = slices.Clone(options.Columns)
 	if !slices.IsSorted(r.columns) {
@@ -140,7 +141,7 @@ func (r *conditionalRead) resetBudget() {
 }
 
 func conditionalOperand(cell CellData) CellData {
-	return CellData{Raw: cell.Raw, Type: cell.Type, CacheMissing: cell.CacheMissing}
+	return CellData{Raw: cell.Raw, Type: cell.Type, CacheMissing: cell.CacheMissing, HasFormula: cell.HasFormula}
 }
 
 func (r *conditionalRead) batchHasColumn(col int) bool {
@@ -401,6 +402,15 @@ func estimateCellPresentationJSONBytes(p *ConditionalPresentation) int {
 		return 4 // null
 	}
 	n := 2 + 8 + estimateDifferentialStyleJSONBytes(&p.Style) // {"style":...}
+	if p.Bar != nil {
+		n += 256 + estJSONStringBytes(p.Bar.Color) + estJSONStringBytes(p.Bar.AxisColor) + estJSONStringBytes(p.Bar.Border)
+	}
+	if p.Icon != nil {
+		n += 48 + estJSONStringBytes(p.Icon.Set) + estJSONIntBytes(p.Icon.Index)
+	}
+	if p.HideValue {
+		n += 18
+	}
 	if p.Matched != 0 {
 		n += 11 + estJSONIntBytes(p.Matched) // ,"matched":N
 	}

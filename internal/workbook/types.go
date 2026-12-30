@@ -36,6 +36,7 @@ type Workbook struct {
 	ThemeColors          []string
 	IndexedColors        []string
 	differentialStyles   []DifferentialStyle
+	differentialCount    int
 	differentialNotice   string
 	conditionalMu        sync.Mutex
 	conditionalPolicy    func() (int64, func(string) bool)

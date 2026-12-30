@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"excellens/internal/conditional"
 	"excellens/internal/formats"
 )
 
@@ -13,6 +14,12 @@ import (
 // operators, references and functions are reconstructed from RPN. Unsupported
 // or external references are explicitly labelled, never invented.
 func decodeBIFFFormula(tokens []byte, row, col int) string {
+	return decodeBIFFFormulaWithContext(tokens, row, col, nil)
+}
+
+// Only a conditional rule has the additional workbook binding below.
+// Regular formula display and the persisted BIFF row cache are unchanged.
+func decodeBIFFFormulaWithContext(tokens []byte, row, col int, cf *Workbook) string {
 	if len(tokens) == 0 {
 		return "[BIFF 公式无令牌]"
 	}
@@ -57,7 +64,72 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			stack = append(stack, "("+left+op+right+")")
 			continue
 		}
+		prefix := ""
+		if kind == 0x3A || kind == 0x3B {
+			link := int(xlsUint16(tokens, p))
+			if p+2 > len(tokens) || cf == nil || cf.source == nil || link >= len(cf.source.xlsLinks) || cf.source.xlsLinks[link] == "" {
+				return fail()
+			}
+			prefix = xlsbSheetPrefix(cf.source.xlsLinks[link])
+			p += 2
+			kind -= 0x3A - 0x2C
+		}
 		switch kind {
+		case 0x19:
+			if cf == nil || p+3 > len(tokens) {
+				return fail()
+			}
+			attr, skip := tokens[p], int(xlsUint16(tokens, p+1))
+			p += 3
+			switch attr {
+			case 1, 2, 8, 0x40, 0x41, 0x80: // volatile, control flow, spaces
+			case 4:
+				p += 2 * (skip + 1)
+				if p > len(tokens) {
+					return fail()
+				}
+			case 0x10:
+				a, ok := take()
+				if !ok {
+					return fail()
+				}
+				stack = append(stack, "SUM("+a+")")
+			default:
+				return fail()
+			}
+		case 0x23, 0x39:
+			if cf == nil || cf.source == nil {
+				return fail()
+			}
+			var name string
+			if kind == 0x23 && p+4 <= len(tokens) && cf.source.xlsCatalogue != nil {
+				i := xlsUint32(tokens, p)
+				p += 4
+				if i > 0 && i <= uint32(len(cf.source.xlsCatalogue.Items)) {
+					item := cf.source.xlsCatalogue.Items[i-1]
+					if item.Kind == "name" && item.Scope == "" && strings.HasPrefix(item.Name, "_xlfn.") {
+						name = strings.TrimPrefix(item.Name, "_xlfn.")
+					}
+				}
+			} else if kind == 0x39 && p+6 <= len(tokens) {
+				link, i := int(xlsUint16(tokens, p)), xlsUint32(tokens, p+2)
+				p += 6
+				names := cf.source.xlsAddins[link]
+				if i > 0 && i <= uint32(len(names)) {
+					name = names[i-1]
+				}
+			}
+			// No external code or arbitrary function names are evaluated.
+			name = strings.ToUpper(name)
+			if !conditional.SupportsFunction(name) {
+				return fail()
+			}
+			stack = append(stack, "\x00"+name)
+		case 0x16: // PtgMissArg
+			if cf == nil {
+				return fail()
+			}
+			stack = append(stack, "")
 		case 0x12, 0x13, 0x14, 0x15:
 			a, ok := take()
 			if !ok {
@@ -144,7 +216,7 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			if !ok {
 				return fail()
 			}
-			stack = append(stack, ref)
+			stack = append(stack, prefix+ref)
 		case 0x25, 0x2D: // PtgArea / PtgAreaN retain each corner's display anchors.
 			if p+8 > len(tokens) {
 				return fail()
@@ -155,7 +227,7 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			if !lok || !rok {
 				return fail()
 			}
-			stack = append(stack, left+":"+right)
+			stack = append(stack, prefix+left+":"+right)
 		case 0x21, 0x22:
 			argc := 0
 			if kind == 0x22 {
@@ -172,12 +244,22 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			fn := xlsUint16(tokens, p)
 			p += 2
 			name, known := xlsFunctionNames[fn]
-			if !known {
+			if cf != nil {
+				if full := xlsbFunctionNames[fn]; full != "" {
+					name, known = full, true
+				}
+			}
+			if !known && !(cf != nil && fn == 255 && kind == 0x22) {
 				return fail()
 			}
 			if kind == 0x21 {
 				var fixed bool
 				argc, fixed = xlsFixedArity[fn]
+				if cf != nil {
+					if n, ok := xlsbFixedArities[fn]; ok {
+						argc, fixed = n, true
+					}
+				}
 				if !fixed {
 					return fail()
 				}
@@ -187,6 +269,12 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			}
 			args := append([]string(nil), stack[len(stack)-argc:]...)
 			stack = stack[:len(stack)-argc]
+			if fn == 255 {
+				if len(args) == 0 || !strings.HasPrefix(args[0], "\x00") || !conditional.SupportsFunction(args[0][1:]) {
+					return fail()
+				}
+				name, args = args[0][1:], args[1:]
+			}
 			stack = append(stack, name+"("+strings.Join(args, ",")+")")
 		default:
 			_ = row
@@ -194,7 +282,7 @@ func decodeBIFFFormula(tokens []byte, row, col int) string {
 			return fail()
 		}
 	}
-	if len(stack) != 1 || len(stack[0]) > formats.BIFFFormulaBytes {
+	if len(stack) != 1 || len(stack[0]) > formats.BIFFFormulaBytes || cf != nil && strings.ContainsRune(stack[0], '\x00') {
 		return fail()
 	}
 	return "=" + stack[0]

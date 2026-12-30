@@ -671,6 +671,20 @@ const isRichText = /* @__PURE__ */ object({}, {
   runs: /* @__PURE__ */ array(isRichTextRun),
   notice: text,
 });
+const isCellResponse_cell_conditional_bar = /* @__PURE__ */ object({
+  start: numeric,
+  end: numeric,
+  color: text,
+}, {
+  border: text,
+  gradient: bool,
+  axis: numeric,
+  axisColor: text,
+});
+const isCellResponse_cell_conditional_icon = /* @__PURE__ */ object({
+  set: text,
+  index: numeric,
+}, {});
 const isDifferentialBorderSide = /* @__PURE__ */ object({}, {
   style: text,
   color: text,
@@ -721,6 +735,9 @@ const isVisualStyle = /* @__PURE__ */ object({}, {
   borderRight: text,
 });
 const isConditionalPresentation = /* @__PURE__ */ object({}, {
+  bar: isCellResponse_cell_conditional_bar,
+  icon: isCellResponse_cell_conditional_icon,
+  hideValue: bool,
   style: isDifferentialStyle,
   matched: numeric,
   priorities: /* @__PURE__ */ array(numeric),
@@ -977,6 +994,20 @@ const isDifferentialStyleWire = /* @__PURE__ */ object({
   rotation: numeric,
   notice: text,
 });
+const isConditionalBarWire = /* @__PURE__ */ object({
+  start: numeric,
+  end: numeric,
+  color: text,
+}, {
+  axis: numeric,
+  axisColor: text,
+  border: text,
+  gradient: bool,
+});
+const isConditionalIconWire = /* @__PURE__ */ object({
+  set: text,
+  index: numeric,
+}, {});
 const isConditionalPresentationWire = /* @__PURE__ */ object({
   style: isDifferentialStyleWire,
 }, {
@@ -987,6 +1018,9 @@ const isConditionalPresentationWire = /* @__PURE__ */ object({
   priorities: /* @__PURE__ */ array(numeric),
   notice: text,
   pending: bool,
+  bar: isConditionalBarWire,
+  icon: isConditionalIconWire,
+  hideValue: bool,
 });
 const isCompactCellWire = /* @__PURE__ */ object({
   c: numeric,

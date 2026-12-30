@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"excellens/internal/excelformula"
@@ -58,6 +59,19 @@ func (e *Engine) evalBuiltin(node *Expression[EvalValue], anchorRow, anchorCol i
 		return ErrorValue("#N/A"), "", nil
 	case "IF":
 		return e.evalIf(node.Args, anchorRow, anchorCol, ranges)
+	case "SWITCH", "CHOOSE":
+		return e.evalChoice(node.Op, node.Args, anchorRow, anchorCol, ranges)
+	case "ISFORMULA":
+		arg := node.Args[0]
+		if arg.Kind != ReferenceCell && arg.Kind != Range {
+			return ErrorValue("#VALUE!"), "", nil
+		}
+		row, col, _, _, ok := e.ResolveRangeBounds(arg, anchorRow, anchorCol)
+		if !ok {
+			return ErrorValue("#REF!"), "", nil
+		}
+		cell, why, err := e.readOperand(arg.Ref.ForeignSheet, row, col)
+		return BoolValue(cell.HasFormula), why, err
 	case "IFS":
 		return e.evalIfs(node.Args, anchorRow, anchorCol, ranges)
 	case "IFERROR", "IFNA":
@@ -78,7 +92,7 @@ func (e *Engine) evalBuiltin(node *Expression[EvalValue], anchorRow, anchorCol i
 		return e.evalInfo(node.Op, node.Args[0], anchorRow, anchorCol, ranges)
 	case "ROW", "COLUMN", "ROWS", "COLUMNS":
 		return e.evalPosition(node.Op, node.Args, anchorRow, anchorCol)
-	case "ABS", "SIGN", "INT", "TRUNC", "ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "QUOTIENT", "POWER", "SQRT":
+	case "ABS", "SIGN", "INT", "FLOOR", "CEILING", "TRUNC", "ROUND", "ROUNDUP", "ROUNDDOWN", "MOD", "QUOTIENT", "POWER", "SQRT":
 		return e.evalMathScalar(node.Op, node.Args, anchorRow, anchorCol, ranges)
 	case "SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK", "PRODUCT":
 		return e.evalAggregate(node.Op, node.Args, anchorRow, anchorCol, ranges)
@@ -88,16 +102,56 @@ func (e *Engine) evalBuiltin(node *Expression[EvalValue], anchorRow, anchorCol i
 		return e.evalCountIf(node.Args, anchorRow, anchorCol, ranges)
 	case "COUNTIFS":
 		return e.evalCountIfs(node.Args, anchorRow, anchorCol, ranges)
-	case "SUMIF":
-		return e.evalSumIf(node.Args, anchorRow, anchorCol, ranges)
-	case "SUMIFS":
-		return e.evalSumIfs(node.Args, anchorRow, anchorCol, ranges)
+	case "SUMIF", "AVERAGEIF":
+		return e.evalSingleCriteriaAggregate(node.Op, node.Args, anchorRow, anchorCol, ranges)
+	case "SUMIFS", "AVERAGEIFS", "MINIFS", "MAXIFS":
+		return e.evalCriteriaAggregate(node.Op, node.Args, anchorRow, anchorCol, ranges)
+	case "XLOOKUP", "XMATCH":
+		return e.evalXLookup(node.Op, node.Args, anchorRow, anchorCol, ranges)
 	case "MATCH":
 		return e.evalMatch(node.Args, anchorRow, anchorCol, ranges)
-	case "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY":
+	case "INDEX", "VLOOKUP", "HLOOKUP":
+		return e.evalLookup(node.Op, node.Args, anchorRow, anchorCol, ranges)
+	case "MEDIAN", "RANK", "RANK.EQ", "RANK.AVG", "LARGE", "SMALL", "PERCENTILE", "PERCENTILE.INC", "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC", "STDEV", "STDEV.S", "STDEVP", "STDEV.P":
+		return e.evalDistribution(node.Op, node.Args, anchorRow, anchorCol, ranges)
+	case "SUMPRODUCT":
+		return e.evalSumProduct(node.Args, anchorRow, anchorCol, ranges)
+	case "DATE", "YEAR", "MONTH", "DAY", "WEEKDAY", "TODAY", "NOW", "EDATE", "EOMONTH", "TIME", "HOUR", "MINUTE", "SECOND", "WEEKNUM", "ISOWEEKNUM":
 		return e.evalDateFunc(node.Op, node.Args, anchorRow, anchorCol, ranges)
 	}
 	return EvalValue{}, "条件格式公式尚未求值", nil
+}
+
+func (e *Engine) evalChoice(op string, args []*Expression[EvalValue], ar, ac int, areas []Area) (EvalValue, string, error) {
+	eval := func(i int) (EvalValue, string, error) { return e.Eval(args[i], ar, ac, areas) }
+	key, why, err := eval(0)
+	if why != "" || err != nil || key.Kind == "error" {
+		return key, why, err
+	}
+	if op == "CHOOSE" {
+		n, fault := AsRat(key)
+		if fault != nil {
+			return *fault, "", nil
+		}
+		i, ok := ratTruncInt64(n)
+		if !ok || i < 1 || i >= int64(len(args)) {
+			return ErrorValue("#VALUE!"), "", nil
+		}
+		return eval(int(i))
+	}
+	for i := 1; i+1 < len(args); i += 2 {
+		v, why, err := eval(i)
+		if why != "" || err != nil || v.Kind == "error" {
+			return v, why, err
+		}
+		if cmp, ok := CompareValues(key, v); ok && cmp == 0 {
+			return eval(i + 1)
+		}
+	}
+	if len(args)%2 == 0 {
+		return eval(len(args) - 1)
+	}
+	return ErrorValue("#N/A"), "", nil
 }
 
 func (e *Engine) evalIf(args []*Expression[EvalValue], anchorRow, anchorCol int, ranges []Area) (EvalValue, string, error) {
@@ -348,6 +402,22 @@ func (e *Engine) evalMathScalar(op string, args []*Expression[EvalValue], anchor
 		return IntValue(int64(vals[0].Sign())), "", nil
 	case "INT":
 		return RatToValue(ratFloor(vals[0])), "", nil
+	case "FLOOR", "CEILING":
+		if vals[1].Sign() == 0 {
+			if op == "CEILING" {
+				return IntValue(0), "", nil
+			}
+			return ErrorValue("#DIV/0!"), "", nil
+		}
+		if vals[0].Sign() > 0 && vals[1].Sign() < 0 {
+			return ErrorValue("#NUM!"), "", nil
+		}
+		q := new(big.Rat).Quo(vals[0], vals[1])
+		steps := ratFloor(q)
+		if op == "CEILING" && !q.IsInt() {
+			steps.Add(steps, big.NewRat(1, 1))
+		}
+		return RatToValue(steps.Mul(steps, vals[1])), "", nil
 	case "TRUNC":
 		digits := int64(0)
 		if len(vals) == 2 {
@@ -795,6 +865,14 @@ func (e *Engine) WildcardPosition(tokens []excelformula.Token, text []rune, sear
 }
 
 func (e *Engine) evalDateFunc(op string, args []*Expression[EvalValue], anchorRow, anchorCol int, ranges []Area) (EvalValue, string, error) {
+	if op == "TODAY" || op == "NOW" {
+		day := excelformula.Serial(e.Now, e.Date1904)
+		if op == "TODAY" {
+			return IntValue(day), "", nil
+		}
+		h, m, s := e.Now.Clock()
+		return FloatResult(float64(day) + float64(h*3600+m*60+s)/86400), "", nil
+	}
 	rats := make([]*big.Rat, len(args))
 	nums := make([]int64, len(args))
 	for i, arg := range args {
@@ -814,6 +892,18 @@ func (e *Engine) evalDateFunc(op string, args []*Expression[EvalValue], anchorRo
 		nums[i] = q.Int64()
 	}
 	maxSerial := excelformula.MaxSerial(e.Date1904)
+	if op == "TIME" {
+		for _, n := range nums {
+			if n < -32768 || n > 32767 {
+				return ErrorValue("#NUM!"), "", nil
+			}
+		}
+		seconds := nums[0]*3600 + nums[1]*60 + nums[2]
+		if seconds < 0 {
+			return ErrorValue("#NUM!"), "", nil
+		}
+		return FloatResult(float64(seconds%86400) / 86400), "", nil
+	}
 	if op == "DATE" {
 		serial, ok := excelformula.Date(nums[0], nums[1], nums[2], e.Date1904)
 		if !ok {
@@ -827,6 +917,50 @@ func (e *Engine) evalDateFunc(op string, args []*Expression[EvalValue], anchorRo
 	}
 	y, m, d, wd := excelformula.DateParts(nums[0], e.Date1904)
 	switch op {
+	case "HOUR", "MINUTE", "SECOND":
+		frac := new(big.Rat).Sub(rats[0], big.NewRat(nums[0], 1))
+		part, _ := frac.Float64()
+		seconds := int64(math.Round(part*86400)) % 86400
+		switch op {
+		case "HOUR":
+			return IntValue(seconds / 3600), "", nil
+		case "MINUTE":
+			return IntValue(seconds / 60 % 60), "", nil
+		}
+		return IntValue(seconds % 60), "", nil
+	case "WEEKNUM", "ISOWEEKNUM":
+		mode := int64(1)
+		if len(nums) == 2 {
+			mode = nums[1]
+		}
+		if op == "ISOWEEKNUM" || mode == 21 {
+			_, week := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC).ISOWeek()
+			return IntValue(int64(week)), "", nil
+		}
+		first, ok := excelformula.Date(int64(y), 1, 1, e.Date1904)
+		_, _, _, jan := excelformula.DateParts(first, e.Date1904)
+		offset, valid := excelformula.Weekday(jan, mode)
+		if !ok || !valid || mode == 3 {
+			return ErrorValue("#NUM!"), "", nil
+		}
+		return IntValue((nums[0]-first+int64(offset)-1)/7 + 1), "", nil
+	case "EDATE", "EOMONTH":
+		if nums[1] < -120000 || nums[1] > 120000 {
+			return ErrorValue("#NUM!"), "", nil
+		}
+		first, valid := excelformula.Date(int64(y), int64(m)+nums[1], 1, e.Date1904)
+		if !valid {
+			return ErrorValue("#NUM!"), "", nil
+		}
+		ny, nm, _, _ := excelformula.DateParts(first, e.Date1904)
+		last := maxSerial
+		if ny != 9999 || nm != 12 {
+			last, _ = excelformula.Date(int64(ny), int64(nm)+1, 0, e.Date1904)
+		}
+		if op == "EDATE" {
+			last = min(last, first+int64(d)-1)
+		}
+		return IntValue(last), "", nil
 	case "YEAR":
 		return IntValue(int64(y)), "", nil
 	case "MONTH":

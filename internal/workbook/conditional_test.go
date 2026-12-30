@@ -52,6 +52,83 @@ func evaluateConditional(t *testing.T, index *SourceConditionalFormats, row, col
 	return out
 }
 
+func TestConditionalLargeStyleTableKeepsSourceIDsAndLocalizesOverflow(t *testing.T) {
+	isolateTestStorage(t)
+	const green = `<dxf><fill><patternFill patternType="solid"><bgColor rgb="FF00B050"/></patternFill></fill></dxf>`
+	const red = `<dxf><fill><patternFill patternType="solid"><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>`
+	const high = 9000
+	limit := formats.DifferentialStyles
+	if limit <= high {
+		t.Fatalf("a valid high-numbered DXF is unreachable at limit %d", limit)
+	}
+	styles := fmt.Sprintf(`<styleSheet><dxfs count="%d">`, limit+1) + green +
+		strings.Repeat(`<dxf/>`, high-1) + red + strings.Repeat(`<dxf/>`, limit-high-2) + green + red + `</dxfs></styleSheet>`
+	sheet := fmt.Sprintf(`<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c><c r="D1"><v>4</v></c></row></sheetData>
+		<conditionalFormatting sqref="A1:D1">
+			<cfRule type="cellIs" priority="1" dxfId="%d" operator="equal"><formula>4</formula></cfRule>
+			<cfRule type="cellIs" priority="2" dxfId="0" operator="equal"><formula>1</formula></cfRule>
+			<cfRule type="cellIs" priority="3" dxfId="%d" operator="equal"><formula>2</formula></cfRule>
+			<cfRule type="cellIs" priority="4" dxfId="%d" operator="greaterThan"><formula>2</formula></cfRule>
+		</conditionalFormatting></worksheet>`, limit, high, limit-1)
+	w, err := OpenWorkbook(sourceMetadataWorkbook(t, sheet, styles))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := w.BuildIndex(w.Sheets[0], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := w.SourceConditionalFormats(context.Background(), w.Sheets[0], idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := rules.Summary(); s.Notice != "" || s.Pending != 1 || len(w.differentialStyles) != limit {
+		t.Fatal(s, len(w.differentialStyles))
+	}
+	rows, err := w.ReadRowsWithOptionsContext(context.Background(), idx, 0, 1, 1, 12, RowReadOptions{ConditionalFormats: true})
+	if err != nil || len(rows) != 1 || len(rows[0].Cells) != 4 || rows[0].PresentationNotice != "" {
+		t.Fatal("unrelated blanks must remain absent", rows, err)
+	}
+	for i, color := range []string{"#00B050", "#FF0000", "#00B050"} {
+		c := rows[0].Cells[i]
+		if c.Conditional == nil || c.Conditional.Notice != "" || c.Conditional.Visual == nil || c.Conditional.Visual.Background != color {
+			t.Fatalf("%s: expected %s, got %+v", c.Ref, color, c.Conditional)
+		}
+	}
+	if v := rows[0].Cells[3].Conditional; v == nil || !strings.Contains(v.Notice, "容量") || v.Matched != 0 || !v.Style.Empty() {
+		t.Fatal("unread DXF must block lower priorities only when matched", v)
+	}
+}
+
+func TestConditionalInvalidStyleDirectoryDoesNotColorOrWarnOutsideMatchedRule(t *testing.T) {
+	isolateTestStorage(t)
+	const item = `<dxf><font><b/></font></dxf>`
+	for _, directory := range []string{
+		`<dxfs count="2">` + item + `</dxfs>`,
+		`<dxfs>` + item + `</dxfs><dxfs>` + item + `</dxfs>`,
+		`<dxfs><unknown/>` + item + `</dxfs>`,
+	} {
+		w, err := OpenWorkbook(sourceMetadataWorkbook(t, `<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><conditionalFormatting sqref="A1:A2"><cfRule type="cellIs" priority="1" operator="equal" dxfId="0"><formula>1</formula></cfRule></conditionalFormatting></worksheet>`, `<styleSheet>`+directory+`</styleSheet>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx, err := w.BuildIndex(w.Sheets[0], nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := w.SourceConditionalFormats(context.Background(), w.Sheets[0], idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := evaluateConditional(t, index, 1, 1, CellData{Raw: "1"}, nil); v == nil || v.Notice == "" || !v.Style.Empty() {
+			t.Fatal("unreliable DXF binding was used", directory, v)
+		}
+		if evaluateConditional(t, index, 2, 1, CellData{Raw: "2"}, nil) != nil || evaluateConditional(t, index, 1, 2, CellData{Raw: "1"}, nil) != nil {
+			t.Fatal("style failure escaped the matching rule", directory)
+		}
+	}
+}
+
 func TestConditionalRangeCapacityRejectsTheWholeInputWithoutPartialAreas(t *testing.T) {
 	boundary := strings.Repeat("A1 ", formats.ConditionalRanges)
 	if ranges, err := parseConditionalRanges(boundary); err != nil || len(ranges) != formats.ConditionalRanges {
@@ -170,7 +247,7 @@ func TestConditionalTextBlanksErrorsAndNativeTypesDoNotInterpretAmounts(t *testi
 		matched, notice bool
 	}{
 		{1, CellData{Raw: "001", Type: "inlineStr"}, true, false}, {1, CellData{Raw: "1", Type: "n"}, false, false},
-		{2, CellData{Raw: "AKZ", Type: "s"}, true, false}, {2, CellData{Raw: "000123", Type: "s"}, false, false}, {2, CellData{Raw: "123", Type: "n"}, false, true},
+		{2, CellData{Raw: "AKZ", Type: "s"}, true, false}, {2, CellData{Raw: "000123", Type: "s"}, false, false}, {2, CellData{Raw: "123", Type: "n"}, false, false},
 		{3, CellData{Raw: "   ", Type: "inlineStr"}, true, false}, {3, CellData{Raw: "\t", Type: "inlineStr"}, false, false}, {3, CellData{Raw: "　", Type: "inlineStr"}, false, false}, {3, CellData{Raw: "0"}, false, false},
 		{4, CellData{Raw: "#N/A", Type: "e"}, true, false}, {4, CellData{Raw: "#N/A", Type: "inlineStr"}, false, false}, {4, CellData{CacheMissing: true, HasFormula: true}, false, true},
 		{5, CellData{Raw: "K", Type: "inlineStr"}, false, true},

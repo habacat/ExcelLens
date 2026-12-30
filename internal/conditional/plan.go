@@ -50,17 +50,23 @@ func (s Strategy) NeedsDiskIndex() bool {
 
 // StatPlan describes one worksheet-scoped disk statistics plan or in-memory cost decision.
 type StatPlan struct {
-	Strategy  Strategy
-	Kind      string // "group", "prefix", "match" for disk buckets
-	Cols      []int
-	From, To  int
-	SumCol    int
-	Constants []EvalValue
-	Literals  []string
+	Strategy    Strategy
+	Kind        string // group, prefix, match, distribution, frequency
+	Cols        []int
+	From, To    int
+	SumCol      int
+	Constants   []EvalValue
+	Literals    []string
+	Measures    []Measure
+	SampleLimit int // upper bound on occupied source cells for native distributions
 }
 
 func (p StatPlan) Key() string {
-	return fmt.Sprintf("%s/%d/%d/%d/%v/%q", p.Kind, p.From, p.To, p.SumCol, p.Cols, p.Literals)
+	key := fmt.Sprintf("%s/%d/%d/%d/%v/%q", p.Kind, p.From, p.To, p.SumCol, p.Cols, p.Literals)
+	if len(p.Measures) == 0 {
+		return key
+	}
+	return fmt.Sprintf("%s/%v", key, p.Measures)
 }
 
 func (p StatPlan) Equal(other StatPlan) bool {
@@ -70,7 +76,7 @@ func (p StatPlan) Equal(other StatPlan) bool {
 		p.To == other.To &&
 		p.SumCol == other.SumCol &&
 		slices.Equal(p.Cols, other.Cols) &&
-		slices.Equal(p.Literals, other.Literals)
+		slices.Equal(p.Literals, other.Literals) && slices.Equal(p.Measures, other.Measures)
 }
 
 // StatQuery binds an AST call node to its chosen strategy and resolved bounds.

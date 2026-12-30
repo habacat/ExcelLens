@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"time"
 
 	"excellens/internal/excelformula"
 	"excellens/internal/formats"
@@ -45,6 +46,7 @@ type StatHandler func(node *Expression[EvalValue], anchorRow, anchorCol int, ran
 type Engine struct {
 	Ctx           context.Context
 	Date1904      bool
+	Now           time.Time
 	Work          int
 	TextBytes     int
 	Row, Col      int
@@ -55,6 +57,8 @@ type Engine struct {
 	Pending       bool
 	Resolver      CellResolver
 	ForeignCell   ForeignCellResolver
+	foreignRanges map[foreignRangeKey]RangeData
+	foreignBytes  int
 	RangeResolver RangeResolver
 	StatHandler   StatHandler
 	sliding       map[slidingKey]*slidingWindow
@@ -64,6 +68,7 @@ func NewEngine(ctx context.Context, date1904 bool) *Engine {
 	return &Engine{
 		Ctx:       ctx,
 		Date1904:  date1904,
+		Now:       time.Now(),
 		Work:      formats.ConditionalEvalWork,
 		TextBytes: formats.ConditionalEvalTextBytes,
 	}
@@ -232,7 +237,7 @@ func (e *Engine) ResolveRangeBounds(node *Expression[EvalValue], anchorRow, anch
 
 func (e *Engine) readForeignCell(sheet string, row, col int) (CellOperand, string, error) {
 	if e.ForeignCell == nil {
-		return CellOperand{}, "定义名称引用的源单元格尚未读取", nil
+		return CellOperand{}, "跨工作表引用的源单元格尚未读取", nil
 	}
 	return e.ForeignCell(sheet, row, col)
 }
@@ -242,34 +247,41 @@ func (e *Engine) evalRef(ref Reference, anchorRow, anchorCol int) (EvalValue, st
 	if !ok {
 		return ErrorValue("#REF!"), "", nil
 	}
-	if ref.ForeignSheet != "" {
-		cell, notice, err := e.readForeignCell(ref.ForeignSheet, row, col)
-		if notice != "" || err != nil {
-			return EvalValue{}, notice, err
-		}
-		v, notice := e.CellValue(cell)
-		return v, notice, nil
-	}
-	if row == e.Row && col == e.Col {
+	if ref.ForeignSheet == "" && row == e.Row && col == e.Col {
 		v, notice := e.CurrentValue()
 		return v, notice, nil
 	}
+	cell, notice, err := e.readOperand(ref.ForeignSheet, row, col)
+	if notice != "" || err != nil {
+		return EvalValue{}, notice, err
+	}
+	v, notice := e.CellValue(cell)
+	return v, notice, nil
+}
+
+// Reading whether a formula exists does not require its cached value.
+func (e *Engine) readOperand(sheet string, row, col int) (CellOperand, string, error) {
+	if sheet != "" {
+		return e.readForeignCell(sheet, row, col)
+	}
+	if row == e.Row && col == e.Col {
+		return e.Cell, "", nil
+	}
 	if e.Resolver == nil {
-		return EvalValue{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
+		return CellOperand{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
 	}
 	cell, available, err := e.Resolver(row, col)
 	if err != nil {
 		var unavailable *DependencyUnavailableError
 		if errors.As(err, &unavailable) {
-			return EvalValue{}, unavailable.Reason, nil
+			return CellOperand{}, unavailable.Reason, nil
 		}
-		return EvalValue{}, "", err
+		return CellOperand{}, "", err
 	}
 	if !available {
-		return EvalValue{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
+		return CellOperand{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
 	}
-	v, notice := e.CellValue(cell)
-	return v, notice, nil
+	return cell, "", nil
 }
 
 func (e *Engine) loadRange(node *Expression[EvalValue], anchorRow, anchorCol int) (RangeData, EvalValue, string, error) {
@@ -281,48 +293,74 @@ func (e *Engine) loadRange(node *Expression[EvalValue], anchorRow, anchorCol int
 		return RangeData{}, ErrorValue("#REF!"), "", nil
 	}
 	if node.Ref.ForeignSheet != "" {
-		if r1 != r2 || c1 != c2 {
-			return RangeData{}, EvalValue{}, "跨表求和区域超出定义名称的单元格", nil
+		if int64(r2-r1+1)*int64(c2-c1+1) > formats.ConditionalDependencyReads {
+			return RangeData{}, EvalValue{}, "跨工作表引用范围超过本次读取容量", nil
 		}
-		cell, notice, err := e.readForeignCell(node.Ref.ForeignSheet, r1, c1)
-		if notice != "" || err != nil {
-			return RangeData{}, EvalValue{}, notice, err
+		key := foreignRangeKey{node.Ref.ForeignSheet, r1, c1, r2, c2}
+		if data, ok := e.foreignRanges[key]; ok {
+			return data, EvalValue{}, "", nil
 		}
 		data := RangeData{R1: r1, C1: c1, R2: r2, C2: c2}
-		if cell.Raw == "" && cell.Type == "" && !cell.CacheMissing {
-			data.BlankCount = 1
-		} else {
-			data.Cells = []RangeCell{{Row: r1, Col: c1, Cell: cell}}
+		bytes := 128 + len(key.sheet)
+		for r := r1; r <= r2; r++ {
+			for c := c1; c <= c2; c++ {
+				if !e.Spend(1) {
+					return RangeData{}, EvalValue{}, WorkNotice, nil
+				}
+				cell, notice, err := e.readForeignCell(node.Ref.ForeignSheet, r, c)
+				if notice != "" || err != nil {
+					return RangeData{}, EvalValue{}, notice, err
+				}
+				if cell.Raw == "" && cell.Type == "" && !cell.CacheMissing {
+					data.BlankCount++
+				} else {
+					data.Cells = append(data.Cells, RangeCell{Row: r, Col: c, Cell: cell})
+					bytes += len(cell.Raw) + len(cell.Type)
+				}
+			}
+		}
+		bytes += cap(data.Cells) * 96
+		if e.RangeResolver != nil && len(e.foreignRanges) < formats.ConditionalRangeCacheEntries && bytes <= formats.ConditionalDependencyCacheBytes-e.foreignBytes {
+			if e.foreignRanges == nil {
+				e.foreignRanges = make(map[foreignRangeKey]RangeData)
+			}
+			e.foreignRanges[key] = data
+			e.foreignBytes += bytes
 		}
 		return data, EvalValue{}, "", nil
 	}
+	data, notice, err := e.loadLocalRange(r1, c1, r2, c2)
+	return data, EvalValue{}, notice, err
+}
+
+func (e *Engine) loadLocalRange(r1, c1, r2, c2 int) (RangeData, string, error) {
 	if e.RangeResolver != nil {
 		data, notice, err := e.RangeResolver(r1, c1, r2, c2)
 		if err != nil {
 			var unavailable *DependencyUnavailableError
 			if errors.As(err, &unavailable) {
-				return RangeData{}, EvalValue{}, unavailable.Reason, nil
+				return RangeData{}, unavailable.Reason, nil
 			}
-			return RangeData{}, EvalValue{}, "", err
+			return RangeData{}, "", err
 		}
-		return data, EvalValue{}, notice, nil
+		return data, notice, nil
 	}
 	total := int64(r2-r1+1) * int64(c2-c1+1)
 	if total > int64(formats.ConditionalDependencyReads) {
-		return RangeData{}, EvalValue{}, "条件格式引用范围超过本次读取容量，未扫描整表", nil
+		return RangeData{}, "条件格式引用范围超过本次读取容量，未扫描整表", nil
 	}
 	out := RangeData{R1: r1, C1: c1, R2: r2, C2: c2}
 	for r := r1; r <= r2; r++ {
 		for c := c1; c <= c2; c++ {
 			if !e.Spend(1) {
-				return RangeData{}, EvalValue{}, WorkNotice, nil
+				return RangeData{}, WorkNotice, nil
 			}
 			var cell CellOperand
 			if r == e.Row && c == e.Col {
 				cell = e.Cell
 			} else {
 				if e.Resolver == nil {
-					return RangeData{}, EvalValue{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
+					return RangeData{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
 				}
 				var available bool
 				var err error
@@ -330,12 +368,12 @@ func (e *Engine) loadRange(node *Expression[EvalValue], anchorRow, anchorCol int
 				if err != nil {
 					var unavailable *DependencyUnavailableError
 					if errors.As(err, &unavailable) {
-						return RangeData{}, EvalValue{}, unavailable.Reason, nil
+						return RangeData{}, unavailable.Reason, nil
 					}
-					return RangeData{}, EvalValue{}, "", err
+					return RangeData{}, "", err
 				}
 				if !available {
-					return RangeData{}, EvalValue{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
+					return RangeData{}, "引用的源单元格尚未读取，不能用空白或零替代", nil
 				}
 			}
 			if !cell.CacheMissing && cell.Type == "" && cell.Raw == "" {
@@ -345,7 +383,7 @@ func (e *Engine) loadRange(node *Expression[EvalValue], anchorRow, anchorCol int
 			out.Cells = append(out.Cells, RangeCell{Row: r, Col: c, Cell: cell})
 		}
 	}
-	return out, EvalValue{}, "", nil
+	return out, "", nil
 }
 
 func (e *Engine) evalBinary(node *Expression[EvalValue], anchorRow, anchorCol int, ranges []Area) (EvalValue, string, error) {
@@ -363,13 +401,22 @@ func (e *Engine) evalBinary(node *Expression[EvalValue], anchorRow, anchorCol in
 	if right.Kind == "error" {
 		return right, "", nil
 	}
-	switch node.Op {
+	return e.binaryValues(node.Op, left, right)
+}
+
+type foreignRangeKey struct {
+	sheet          string
+	r1, c1, r2, c2 int
+}
+
+func (e *Engine) binaryValues(op string, left, right EvalValue) (EvalValue, string, error) {
+	switch op {
 	case "=", "<>", "<", ">", "<=", ">=":
 		cmp, valid := CompareValues(left, right)
 		if !valid {
 			return ErrorValue("#VALUE!"), "", nil
 		}
-		return BoolValue(excelformula.MatchesComparison(cmp, node.Op)), "", nil
+		return BoolValue(excelformula.MatchesComparison(cmp, op)), "", nil
 	case "&":
 		a, okA := e.asText(left)
 		if !okA {
@@ -393,7 +440,7 @@ func (e *Engine) evalBinary(node *Expression[EvalValue], anchorRow, anchorCol in
 		if errB != nil {
 			return *errB, "", nil
 		}
-		switch node.Op {
+		switch op {
 		case "+":
 			return FloatResult(af + bf), "", nil
 		case "-":
@@ -443,3 +490,7 @@ func (e *Engine) asText(v EvalValue) (string, bool) {
 	}
 	return s, true
 }
+
+// TextOperand uses the same coercion as SEARCH and LEFT/RIGHT without
+// changing the underlying source cell or its number format.
+func (e *Engine) TextOperand(v EvalValue) (string, bool) { return e.asText(v) }

@@ -56,6 +56,9 @@ type externalSource struct {
 	oracle            *oracleTextLayout
 	sqliteNames       map[string]string // synthetic sheet path -> original table/view name
 	xlsSheets         []xlsSheet
+	xlsPalette        map[uint16]string
+	xlsLinks          []string
+	xlsAddins         map[int][]string
 	xlsCatalogue      *Catalogue
 	size              int64
 	textReadLimit     int64

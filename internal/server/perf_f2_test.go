@@ -887,9 +887,9 @@ func TestZeroReopenViewAndLayoutForUnfrozenDefaultColumns(t *testing.T) {
 	seedCacheDir := seedApp.currentWorkbook().CacheDir
 	seedApp.Close()
 
-	matches, err := filepath.Glob(filepath.Join(seedCacheDir, "source-layout-v9-*.json"))
+	matches, err := filepath.Glob(filepath.Join(seedCacheDir, "source-layout-v10-*.json"))
 	if err != nil || len(matches) != 1 {
-		t.Fatalf("expected single source-layout-v9 sidecar, got %v err=%v", matches, err)
+		t.Fatalf("expected single source-layout-v10 sidecar, got %v err=%v", matches, err)
 	}
 	raw, err := os.ReadFile(matches[0])
 	if err != nil {

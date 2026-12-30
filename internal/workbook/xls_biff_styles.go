@@ -16,6 +16,8 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 	b := newBIFFReader(stream, 0, size)
 	g := &xlsGlobals{formats: make(map[int]string), styles: []StyleInfo{}}
 	catalogue := new(biffCatalogueCapture)
+	addins := make(map[int][]string)
+	addinBook, addinBytes := -1, 0
 	var ss [][]byte
 	sstBytes := 0
 	inSST := false
@@ -36,6 +38,28 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 			break
 		}
 		catalogue.capture(id, data)
+		// The reserved SupBook marker identifies Excel's add-in function
+		// names. Never resolve a similarly named external workbook link.
+		switch id {
+		case 0x01AE:
+			addinBook = -1
+			if len(data) == 4 && xlsUint16(data, 0) == 1 && xlsUint16(data, 2) == 0x3A01 && !catalogue.stopped[id] {
+				addinBook = len(catalogue.books) - 1
+			}
+		case 0x0023:
+			if addinBook >= 0 {
+				addinBytes += len(data) + 32
+				if len(data) < 8 || addinBytes > formats.ConditionalMetadataBytes || len(addins[addinBook]) >= formats.CatalogueEntries {
+					addinBook = -1
+					break
+				}
+				name, _, err := biffCatalogueString(data[7:], int(data[6]))
+				if err != nil {
+					name = ""
+				}
+				addins[addinBook] = append(addins[addinBook], name)
+			}
+		}
 		if inSST && id != 0x003C {
 			g.sst, e = parseXLSSST(ss)
 			if e != nil {
@@ -203,6 +227,16 @@ func readXLSGlobals(stream io.ReaderAt, size int64) (*xlsGlobals, error) {
 		style.SectionColors = styles.SectionTextColors(style.NumFmtID, g.formats[style.NumFmtID])
 	}
 	g.catalogue = catalogue.finish()
+	g.palette = customPalette
+	g.links = make([]string, len(catalogue.links))
+	g.addins = make(map[int][]string)
+	for i, link := range catalogue.links {
+		if int(link[0]) < len(catalogue.books) && catalogue.books[link[0]] && link[1] == link[2] && int(link[1]) < len(catalogue.sheets) {
+			g.links[i] = catalogue.sheets[link[1]]
+		} else if names := addins[int(link[0])]; len(names) != 0 && link[1] == 0xfffe && link[2] == 0xfffe {
+			g.addins[i] = names
+		}
+	}
 	return g, nil
 }
 
@@ -283,6 +317,9 @@ func openBIFFWorkbook(filePath string) (*Workbook, error) {
 		return nil, e
 	}
 	wb.source.xlsSheets = globals.sheets
+	wb.source.xlsPalette = globals.palette
+	wb.source.xlsLinks = globals.links
+	wb.source.xlsAddins = globals.addins
 	wb.source.xlsCatalogue = &globals.catalogue
 	wb.Shared = globals.sst
 	wb.Styles = globals.styles

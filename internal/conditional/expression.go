@@ -37,85 +37,127 @@ type Bindings[V any] struct {
 	Blank  V
 	Fold   func(*V, string) bool
 	Name   func(string) (Reference, string)
+	Sheet  func(string) (string, bool)
 }
 type cfFuncSpec struct {
 	minArgs, maxArgs int
 }
 
 var conditionalFunctions = map[string]cfFuncSpec{
-	"TRUE":        {0, 0},
-	"FALSE":       {0, 0},
-	"AND":         {1, 255},
-	"OR":          {1, 255},
-	"XOR":         {1, 255},
-	"NOT":         {1, 1},
-	"IF":          {2, 3},
-	"IFS":         {2, 254},
-	"IFERROR":     {2, 2},
-	"IFNA":        {2, 2},
-	"ISBLANK":     {1, 1},
-	"ISNUMBER":    {1, 1},
-	"ISTEXT":      {1, 1},
-	"ISNONTEXT":   {1, 1},
-	"ISLOGICAL":   {1, 1},
-	"ISERROR":     {1, 1},
-	"ISERR":       {1, 1},
-	"ISNA":        {1, 1},
-	"ISEVEN":      {1, 1},
-	"ISODD":       {1, 1},
-	"N":           {1, 1},
-	"T":           {1, 1},
-	"NA":          {0, 0},
-	"ROW":         {0, 1},
-	"COLUMN":      {0, 1},
-	"ROWS":        {1, 1},
-	"COLUMNS":     {1, 1},
-	"ABS":         {1, 1},
-	"SIGN":        {1, 1},
-	"INT":         {1, 1},
-	"TRUNC":       {1, 2},
-	"ROUND":       {2, 2},
-	"ROUNDUP":     {2, 2},
-	"ROUNDDOWN":   {2, 2},
-	"MOD":         {2, 2},
-	"QUOTIENT":    {2, 2},
-	"POWER":       {2, 2},
-	"SQRT":        {1, 1},
-	"SUM":         {1, 255},
-	"AVERAGE":     {1, 255},
-	"MIN":         {1, 255},
-	"MAX":         {1, 255},
-	"COUNT":       {1, 255},
-	"COUNTA":      {1, 255},
-	"COUNTBLANK":  {1, 1},
-	"PRODUCT":     {1, 255},
-	"LEN":         {1, 1},
-	"TRIM":        {1, 1},
-	"CLEAN":       {1, 1},
-	"LEFT":        {1, 2},
-	"RIGHT":       {1, 2},
-	"MID":         {3, 3},
-	"UPPER":       {1, 1},
-	"LOWER":       {1, 1},
-	"EXACT":       {2, 2},
-	"FIND":        {2, 3},
-	"SEARCH":      {2, 3},
-	"SUBSTITUTE":  {3, 4},
-	"REPLACE":     {4, 4},
-	"REPT":        {2, 2},
-	"CONCAT":      {1, 255},
-	"CONCATENATE": {1, 255},
-	"VALUE":       {1, 1},
-	"COUNTIF":     {2, 2},
-	"COUNTIFS":    {2, 254},
-	"SUMIF":       {2, 3},
-	"SUMIFS":      {3, 255},
-	"MATCH":       {2, 3},
-	"DATE":        {3, 3},
-	"YEAR":        {1, 1},
-	"MONTH":       {1, 1},
-	"DAY":         {1, 1},
-	"WEEKDAY":     {1, 2},
+	"TRUE":           {0, 0},
+	"FALSE":          {0, 0},
+	"AND":            {1, 255},
+	"OR":             {1, 255},
+	"XOR":            {1, 255},
+	"NOT":            {1, 1},
+	"IF":             {2, 3},
+	"IFS":            {2, 254},
+	"IFERROR":        {2, 2},
+	"CHOOSE":         {2, 255},
+	"SWITCH":         {3, 254},
+	"ISFORMULA":      {1, 1},
+	"IFNA":           {2, 2},
+	"ISBLANK":        {1, 1},
+	"ISNUMBER":       {1, 1},
+	"ISTEXT":         {1, 1},
+	"ISNONTEXT":      {1, 1},
+	"ISLOGICAL":      {1, 1},
+	"ISERROR":        {1, 1},
+	"ISERR":          {1, 1},
+	"ISNA":           {1, 1},
+	"ISEVEN":         {1, 1},
+	"ISODD":          {1, 1},
+	"N":              {1, 1},
+	"T":              {1, 1},
+	"NA":             {0, 0},
+	"ROW":            {0, 1},
+	"COLUMN":         {0, 1},
+	"ROWS":           {1, 1},
+	"COLUMNS":        {1, 1},
+	"ABS":            {1, 1},
+	"SIGN":           {1, 1},
+	"INT":            {1, 1},
+	"TRUNC":          {1, 2},
+	"ROUND":          {2, 2},
+	"ROUNDUP":        {2, 2},
+	"ROUNDDOWN":      {2, 2},
+	"MOD":            {2, 2},
+	"QUOTIENT":       {2, 2},
+	"POWER":          {2, 2},
+	"SQRT":           {1, 1},
+	"SUM":            {1, 255},
+	"AVERAGE":        {1, 255},
+	"MIN":            {1, 255},
+	"MAX":            {1, 255},
+	"COUNT":          {1, 255},
+	"COUNTA":         {1, 255},
+	"COUNTBLANK":     {1, 1},
+	"PRODUCT":        {1, 255},
+	"LEN":            {1, 1},
+	"TRIM":           {1, 1},
+	"CLEAN":          {1, 1},
+	"LEFT":           {1, 2},
+	"RIGHT":          {1, 2},
+	"MID":            {3, 3},
+	"UPPER":          {1, 1},
+	"LOWER":          {1, 1},
+	"EXACT":          {2, 2},
+	"FIND":           {2, 3},
+	"SEARCH":         {2, 3},
+	"SUBSTITUTE":     {3, 4},
+	"REPLACE":        {4, 4},
+	"REPT":           {2, 2},
+	"CONCAT":         {1, 255},
+	"CONCATENATE":    {1, 255},
+	"VALUE":          {1, 1},
+	"COUNTIF":        {2, 2},
+	"COUNTIFS":       {2, 254},
+	"SUMIF":          {2, 3},
+	"SUMIFS":         {3, 255},
+	"AVERAGEIF":      {2, 3},
+	"AVERAGEIFS":     {3, 255},
+	"MINIFS":         {3, 255},
+	"MAXIFS":         {3, 255},
+	"XMATCH":         {2, 4},
+	"XLOOKUP":        {3, 6},
+	"MATCH":          {2, 3},
+	"INDEX":          {2, 3},
+	"VLOOKUP":        {3, 4},
+	"HLOOKUP":        {3, 4},
+	"MEDIAN":         {1, 255},
+	"RANK":           {2, 3},
+	"RANK.EQ":        {2, 3},
+	"RANK.AVG":       {2, 3},
+	"LARGE":          {2, 2},
+	"SMALL":          {2, 2},
+	"PERCENTILE":     {2, 2},
+	"PERCENTILE.INC": {2, 2},
+	"PERCENTILE.EXC": {2, 2},
+	"QUARTILE":       {2, 2},
+	"QUARTILE.INC":   {2, 2},
+	"QUARTILE.EXC":   {2, 2},
+	"STDEV":          {1, 255},
+	"STDEV.S":        {1, 255},
+	"STDEVP":         {1, 255},
+	"STDEV.P":        {1, 255},
+	"SUMPRODUCT":     {1, 255},
+	"DATE":           {3, 3},
+	"TODAY":          {0, 0},
+	"NOW":            {0, 0},
+	"EDATE":          {2, 2},
+	"EOMONTH":        {2, 2},
+	"FLOOR":          {2, 2},
+	"CEILING":        {2, 2},
+	"TIME":           {3, 3},
+	"HOUR":           {1, 1},
+	"MINUTE":         {1, 1},
+	"SECOND":         {1, 1},
+	"WEEKNUM":        {1, 2},
+	"ISOWEEKNUM":     {1, 1},
+	"YEAR":           {1, 1},
+	"MONTH":          {1, 1},
+	"DAY":            {1, 1},
+	"WEEKDAY":        {1, 2},
 }
 
 type parser[V any] struct {
@@ -550,12 +592,30 @@ func (p *parser[V]) parseQuotedSheetRef() (*Expression[V], bool) {
 		return nil, false
 	}
 	p.pos++ // skip '!'
-	sheet := name.String()
-	if p.sheetName == "" || strings.ContainsAny(sheet, "[]") || !strings.EqualFold(sheet, p.sheetName) {
+	return p.parseSheetOperand(name.String())
+}
+
+func (p *parser[V]) parseSheetOperand(sheet string) (*Expression[V], bool) {
+	if sheet != "" && strings.EqualFold(sheet, p.sheetName) {
+		return p.parseQualifiedOperand()
+	}
+	if sheet == "" || strings.ContainsAny(sheet, "[]:") || p.bindings.Sheet == nil {
 		p.notice = "跨工作表条件格式引用尚未求值"
 		return nil, false
 	}
-	return p.parseQualifiedOperand()
+	target, ok := p.bindings.Sheet(sheet)
+	if !ok {
+		p.notice = "跨工作表条件格式引用的工作表不可用"
+		return nil, false
+	}
+	n, ok := p.parseRefOrRange()
+	if !ok {
+		p.notice = "跨工作表条件格式引用地址无效"
+		return nil, false
+	}
+	n.Ref.ForeignSheet = target
+	n.EndRef.ForeignSheet = target
+	return n, true
 }
 
 func (p *parser[V]) parseIdentOrRef() (*Expression[V], bool) {
@@ -569,11 +629,7 @@ func (p *parser[V]) parseIdentOrRef() (*Expression[V], bool) {
 	// Unquoted sheet-qualified reference: Sheet1!A1
 	if p.pos < len(p.text) && p.text[p.pos] == '!' {
 		p.pos++
-		if p.sheetName == "" || !strings.EqualFold(token, p.sheetName) {
-			p.notice = "跨工作表条件格式引用尚未求值"
-			return nil, false
-		}
-		return p.parseQualifiedOperand()
+		return p.parseSheetOperand(token)
 	}
 	// Function call: FUNC(...)
 	p.skipSpace()
@@ -597,6 +653,13 @@ func (p *parser[V]) parseIdentOrRef() (*Expression[V], bool) {
 	// Rewind and parse as cell ref / range ref (handles A$1, A:C, A1:B5)
 	p.pos = start
 	return p.parseRefOrRange()
+}
+
+// SupportsFunction reports whether a legacy function-name token can be
+// translated to a local conditional formula call. No add-in is loaded.
+func SupportsFunction(name string) bool {
+	_, ok := conditionalFunctions[name]
+	return ok
 }
 
 func (p *parser[V]) parseCall(rawName string) (*Expression[V], bool) {
@@ -651,7 +714,7 @@ func (p *parser[V]) parseCall(rawName string) (*Expression[V], bool) {
 	if (name == "IFS" || name == "COUNTIFS") && len(args)%2 != 0 {
 		return nil, false
 	}
-	if name == "SUMIFS" && len(args)%2 == 0 {
+	if (name == "SUMIFS" || name == "AVERAGEIFS" || name == "MAXIFS" || name == "MINIFS") && len(args)%2 == 0 {
 		return nil, false
 	}
 	return p.alloc(Expression[V]{Kind: Call, Op: name, Args: args})

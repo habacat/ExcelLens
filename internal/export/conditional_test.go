@@ -12,6 +12,50 @@ import (
 	"excellens/internal/workbook"
 )
 
+func TestConditionalGraphicsInHTMLAndStaticXLSXBoundary(t *testing.T) {
+	root := exportTestStorage(t)
+	const xml = `<worksheet><sheetData><row r="1"><c r="A1"><v>-2</v></c><c r="B1"><v>3</v></c></row></sheetData>
+	<conditionalFormatting sqref="A1"><cfRule priority="1" type="dataBar"><dataBar minLength="0" maxLength="100"><cfvo type="num" val="-4"/><cfvo type="num" val="0"/><color rgb="FF345678"/></dataBar></cfRule></conditionalFormatting>
+	<conditionalFormatting sqref="B1"><cfRule priority="2" type="iconSet"><iconSet showValue="0" iconSet="3Arrows"><cfvo type="num" val="0"/><cfvo type="num" val="2"/><cfvo type="num" val="3"/></iconSet></cfRule></conditionalFormatting></worksheet>`
+	file := conditionalSnapshotSource(t, root, `<styleSheet><cellXfs count="1"><xf/></cellXfs></styleSheet>`, []string{xml}, nil)
+	w, err := workbook.OpenWorkbook(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := w.BuildIndex(w.Sheets[0], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := []Selection{{Sheet: w.Sheets[0], Index: idx, FirstRow: 1, LastRow: 1, FirstCol: 1, LastCol: 2}}
+	var buf bytes.Buffer
+	if err := Write(t.Context(), &buf, w, selection, Options{Format: "html", Mode: "values", Styles: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`width:50%`, `#345678`, `>3`, `alt="3 / 3"`, `src="data:image/svg+xml,`, `title="3"`} {
+		if want == ">3" {
+			if strings.Contains(buf.String(), ">3</td>") {
+				t.Fatal("icon-only value shown twice")
+			}
+			continue
+		}
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("snapshot missing %s", want)
+		}
+	}
+	for _, col := range []int{1, 2} {
+		selection[0].FirstCol = col
+		buf.Reset()
+		err = Write(t.Context(), &buf, w, selection, Options{Format: "xlsx", Mode: "values", Styles: true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "数据条或图标集") || !strings.Contains(err.Error(), workbook.ColumnName(col)+"1") {
+			t.Fatal("graphic silently dropped", err)
+		}
+	}
+	buf.Reset()
+	if err := Write(t.Context(), &buf, w, selection, Options{Format: "xlsx", Mode: "values"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func conditionalExportFixture(t *testing.T) (*workbook.Workbook, Selection) {
 	t.Helper()
 	root := exportTestStorage(t)

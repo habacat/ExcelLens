@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -176,7 +177,7 @@ func (w *Workbook) loadXLSBConditional(ctx context.Context, meta SheetMeta) (*So
 	if err != nil {
 		return nil, err
 	}
-	result := &SourceConditionalFormats{root: -1, styles: w.differentialStyles, sheetName: meta.Name, date1904: w.Date1904}
+	result := &SourceConditionalFormats{root: -1, sheetName: meta.Name, date1904: w.Date1904}
 	var entries []conditionalRangeEntry
 	group, groupStart, remaining, rangeCount := -1, 0, 0, 0
 	var rule *xlsbConditionalRule
@@ -235,8 +236,12 @@ func (w *Workbook) loadXLSBConditional(ctx context.Context, meta SheetMeta) (*So
 				return nil, errors.New("XLSB 条件格式规则未完整结束")
 			}
 			remaining--
+			if rule.graphic != nil && rule.Type == "dataBar" && record.Kind == brtEndCFRule14 {
+				rule.finishBarColors()
+			}
 			if record.Kind == brtEndCFRule14 && rule.Priority == -1 {
 				if rule.hasGUID {
+					rule.ranges = result.groups[group].ranges
 					if _, exists := extensions[rule.guid]; exists {
 						return nil, errors.New("XLSB 条件格式扩展标识重复")
 					}
@@ -276,12 +281,18 @@ func (w *Workbook) loadXLSBConditional(ctx context.Context, meta SheetMeta) (*So
 	for guid, owner := range extensionOwners {
 		compiled := &result.rules[owner]
 		if extension, ok := extensions[guid]; ok {
+			if extension.Type != "dataBar" || extension.graphic == nil || compiled.source.graphic == nil || extension.Notice != "" || !slices.Equal(extension.ranges, result.groups[compiled.group].ranges) {
+				compiled.predicateNotice = "XLSB 数据条扩展与原规则不一致"
+				continue
+			}
 			if compiled.source.Parameters == nil {
 				compiled.source.Parameters = make(map[string]string)
 			}
 			for k, v := range extension.Parameters {
 				compiled.source.Parameters["ext14-"+k] = v
 			}
+			compiled.source.graphic = mergeConditionalGraphic(compiled.source.graphic, extension.graphic)
+			*compiled = w.compileSourceConditionalRule(compiled.source, compiled.group, meta.Name)
 		} else {
 			compiled.source.Notice = "XLSB 数据条扩展缺失，无法完整还原"
 			compiled.predicateNotice = compiled.source.Notice
@@ -291,12 +302,22 @@ func (w *Workbook) loadXLSBConditional(ctx context.Context, meta SheetMeta) (*So
 }
 
 func (w *Workbook) xlsbConditionalParameter(rule *SourceConditionalRule, kind uint16, f *xlsbFields, group conditionalGroup) error {
+	g := rule.graphic
+	if g == nil || len(rule.Parameters) >= formats.ConditionalParameterCount {
+		rule.Notice = "XLSB 图形参数与规则不符或超出读取容量"
+		return nil
+	}
 	switch kind {
 	case brtColor, brtColor14:
 		if kind == brtColor14 {
 			f.take(4)
 		}
 		color := w.resolveColor(xlsbColor(f), w.IndexedColors)
+		if color == "" || len(g.colors) >= 5 {
+			g.invalid = true
+		} else {
+			g.colors = append(g.colors, color)
+		}
 		xlsbCFParameter(rule, "color", color)
 	case brtCFVO, brtCFVO14:
 		var formulas []xlsbFormula
@@ -306,18 +327,65 @@ func (w *Workbook) xlsbConditionalParameter(rule *SourceConditionalRule, kind ui
 		typ, value := f.u32(), f.f64()
 		saveGTE, gte := f.u32(), f.u32()
 		tokenBytes := f.u32()
+		t := graphicThreshold{strict: saveGTE == 1 && gte == 0}
+		switch typ {
+		case 1:
+			t.kind = "num"
+		case 2:
+			t.kind = "min"
+		case 3:
+			t.kind = "max"
+		case 4:
+			t.kind = "percent"
+		case 5:
+			t.kind = "percentile"
+		case 7:
+			t.kind = "formula"
+		case 8:
+			t.kind = "autoMin"
+		case 9:
+			t.kind = "autoMax"
+		default:
+			g.invalid = true
+		}
 		parameter := strconv.FormatUint(uint64(typ), 10)
 		if tokenBytes != 0 || len(formulas) != 0 {
 			if kind == brtCFVO {
 				formulas = []xlsbFormula{f.formula()}
 			}
-			if len(formulas) != 1 || tokenBytes != uint32(len(formulas[0].tokens)) {
-				return errors.New("XLSB 条件格式阈值公式长度不一致")
+			if len(formulas) != 1 || len(formulas[0].tokens) == 0 {
+				g.invalid = true
+				return f.err
 			}
-			text, _ := w.source.xlsb.formulaText(formulas[0], group.anchorRow-1, group.anchorCol-1, true)
-			parameter += ":" + text
+			// Excel also writes cbFmla including the two-byte legacy
+			// length prefix. The embedded BIFF12 formula is independently
+			// bounded by f.formula and must consume the full record.
+			size := uint32(len(formulas[0].tokens))
+			if tokenBytes != size && !(kind == brtCFVO && tokenBytes == size+2 && len(f.data) == 0) {
+				g.invalid = true
+				return f.err
+			}
+			// Automatic endpoints may carry a PtgMissArg placeholder. They
+			// have no scalar operand and must not become a fabricated formula.
+			if typ != 2 && typ != 3 && typ != 8 && typ != 9 {
+				text, ok := w.source.xlsb.formulaText(formulas[0], group.anchorRow-1, group.anchorCol-1, true)
+				if !ok {
+					g.invalid = true
+				}
+				t.raw = text
+				if typ == 1 {
+					t.kind = "formula"
+				}
+				parameter += ":" + text
+			}
 		} else if typ != 2 && typ != 3 && typ != 8 && typ != 9 {
-			parameter += ":" + xlsbNumber(value)
+			t.raw = xlsbNumber(value)
+			parameter += ":" + t.raw
+		}
+		if len(g.thresholds) >= 5 {
+			g.invalid = true
+		} else {
+			g.thresholds = append(g.thresholds, t)
 		}
 		if saveGTE == 1 && rule.Type == "iconSet" {
 			parameter += fmt.Sprintf(":gte=%t", gte == 1)
@@ -327,13 +395,22 @@ func (w *Workbook) xlsbConditionalParameter(rule *SourceConditionalRule, kind ui
 		if kind == brtBeginDatabar14 {
 			f.take(4)
 		}
-		xlsbCFParameter(rule, "minLength", strconv.Itoa(int(f.u8())))
-		xlsbCFParameter(rule, "maxLength", strconv.Itoa(int(f.u8())))
-		xlsbCFParameter(rule, "showValue", strconv.FormatBool(f.u8() == 1))
+		g.minLength, g.maxLength, g.hide = int(f.u8()), int(f.u8()), f.u8() != 1
+		xlsbCFParameter(rule, "minLength", strconv.Itoa(g.minLength))
+		xlsbCFParameter(rule, "maxLength", strconv.Itoa(g.maxLength))
+		xlsbCFParameter(rule, "showValue", strconv.FormatBool(!g.hide))
 		if kind == brtBeginDatabar14 {
-			xlsbCFParameter(rule, "direction", strconv.Itoa(int(f.u8())))
-			xlsbCFParameter(rule, "axisPosition", strconv.Itoa(int(f.u8())))
+			direction, axis := f.u8(), f.u8()
+			if direction > 2 || axis > 2 {
+				g.invalid = true
+			} else {
+				g.direction = [...]string{"context", "leftToRight", "rightToLeft"}[direction]
+				g.axis = [...]string{"automatic", "middle", "none"}[axis]
+			}
+			xlsbCFParameter(rule, "direction", strconv.Itoa(int(direction)))
+			xlsbCFParameter(rule, "axisPosition", strconv.Itoa(int(axis)))
 			flags := f.u16()
+			g.border, g.gradient, g.negativeSame, g.negativeBorderSame = flags&1 != 0, flags&2 != 0, flags&4 == 0, flags&8 == 0
 			xlsbCFParameter(rule, "border", strconv.FormatBool(flags&1 != 0))
 			xlsbCFParameter(rule, "gradient", strconv.FormatBool(flags&2 != 0))
 			xlsbCFParameter(rule, "customNegativeFill", strconv.FormatBool(flags&4 != 0))
@@ -343,14 +420,29 @@ func (w *Workbook) xlsbConditionalParameter(rule *SourceConditionalRule, kind ui
 		if kind == brtBeginIconSet14 {
 			f.take(4)
 		}
-		xlsbCFParameter(rule, "iconSet", strconv.Itoa(int(int32(f.u32()))))
+		set := int(int32(f.u32()))
+		if set < 0 || set >= len(conditionalIconSets) {
+			g.invalid = true
+		} else {
+			g.iconSet = conditionalIconSets[set]
+		}
+		xlsbCFParameter(rule, "iconSet", strconv.Itoa(set))
 		flags := f.u16()
+		g.custom, g.hide, g.reverse = flags&1 != 0, flags&2 != 0, flags&4 != 0
 		xlsbCFParameter(rule, "custom", strconv.FormatBool(flags&1 != 0))
 		xlsbCFParameter(rule, "showValue", strconv.FormatBool(flags&2 == 0))
-		xlsbCFParameter(rule, "reverse", strconv.FormatBool(flags&4 == 0))
+		xlsbCFParameter(rule, "reverse", strconv.FormatBool(g.reverse))
 	case brtCFIcon:
 		f.take(4)
-		xlsbCFParameter(rule, "icon", fmt.Sprintf("%d:%d", int32(f.u32()), int32(f.u32())))
+		set, id := int(int32(f.u32())), int(int32(f.u32()))
+		xlsbCFParameter(rule, "icon", fmt.Sprintf("%d:%d", set, id))
+		if set == -1 || set == 20 {
+			g.icons = append(g.icons, ConditionalIcon{Set: "NoIcons"})
+		} else if set < 0 || set >= len(conditionalIconSets) {
+			g.invalid = true
+		} else {
+			g.icons = append(g.icons, ConditionalIcon{Set: conditionalIconSets[set], Index: id})
+		}
 	}
 	return f.err
 }
@@ -366,6 +458,41 @@ type xlsbConditionalRule struct {
 	SourceConditionalRule
 	guid    [16]byte
 	hasGUID bool
+	ranges  []CellMerge
+}
+
+// BrtColor14 records appear only for the enabled properties, in this order.
+func (r *xlsbConditionalRule) finishBarColors() {
+	g := r.graphic
+	colors := g.colors
+	g.colors = nil
+	next := func() string {
+		if len(colors) == 0 {
+			g.invalid = true
+			return ""
+		}
+		v := colors[0]
+		colors = colors[1:]
+		return v
+	}
+	if r.Priority != -1 {
+		g.colors = []string{next()}
+	}
+	if g.border {
+		g.borderColor = next()
+	}
+	if !g.negativeSame {
+		g.negativeFill = next()
+	}
+	if g.border && !g.negativeBorderSame {
+		g.negativeBorder = next()
+	}
+	if g.axis != "none" {
+		g.axisColor = next()
+	}
+	if len(colors) != 0 {
+		g.invalid = true
+	}
 }
 
 func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, col int) (xlsbConditionalRule, error) {
@@ -394,7 +521,9 @@ func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, co
 		id := -1
 		if extended && uint64(style) < uint64(len(w.differentialStyles)-base) {
 			id = base + int(style)
-		} else if !extended && uint64(style) < uint64(base) {
+		} else if (!extended || len(w.differentialStyles) == base) && uint64(style) < uint64(base) {
+			// Excel also writes CFRule14 with an ordinary DXFId when there
+			// is no DXF14 collection (MS-XLSB Appendix A, note 8).
 			id = int(style)
 		}
 		out.DxfID = &id
@@ -412,12 +541,10 @@ func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, co
 		}
 		if template >= 15 && template <= 24 {
 			out.Type = "timePeriod"
-			xlsbCFParameter(&out.SourceConditionalRule, "period", strconv.Itoa(int(template)))
+			out.Parameters = map[string]string{"timePeriod": conditionalPeriods[template-15]}
 		}
 		if out.Type == "aboveAverage" {
-			xlsbCFParameter(&out.SourceConditionalRule, "aboveAverage", strconv.FormatBool(flags&4 != 0))
-			xlsbCFParameter(&out.SourceConditionalRule, "equalAverage", strconv.FormatBool(template == 29 || template == 30))
-			xlsbCFParameter(&out.SourceConditionalRule, "stdDev", strconv.Itoa(int(parameter)))
+			out.Parameters = map[string]string{"aboveAverage": strconv.FormatBool(flags&4 != 0), "equalAverage": strconv.FormatBool(template == 29 || template == 30), "stdDev": strconv.Itoa(int(parameter))}
 		}
 	case 3:
 		out.Type = "colorScale"
@@ -425,9 +552,7 @@ func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, co
 		out.Type = "dataBar"
 	case 5:
 		out.Type = "top10"
-		xlsbCFParameter(&out.SourceConditionalRule, "rank", strconv.Itoa(int(parameter)))
-		xlsbCFParameter(&out.SourceConditionalRule, "bottom", strconv.FormatBool(flags&8 != 0))
-		xlsbCFParameter(&out.SourceConditionalRule, "percent", strconv.FormatBool(flags&16 != 0))
+		out.Parameters = map[string]string{"rank": strconv.Itoa(int(parameter)), "bottom": strconv.FormatBool(flags&8 != 0), "percent": strconv.FormatBool(flags&16 != 0)}
 	case 6:
 		out.Type = "iconSet"
 	}
@@ -450,10 +575,12 @@ func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, co
 		if f.err != nil {
 			return out, f.err
 		}
-		// MS-XLSB BrtBeginCFRule uses nonzero cbFmla fields as presence
-		// flags. CFRule14 additionally requires the token length to agree.
-		if len(parsed.tokens) == 0 || (extended && uint32(len(parsed.tokens)) != length) {
-			return out, errors.New("XLSB 条件格式公式长度不一致")
+		// Excel's CFRule14 can report the embedded FRTFormula token count
+		// plus two. The FRT header, not this advisory count, delimits tokens.
+		n := uint32(len(parsed.tokens))
+		if n == 0 || (extended && length != n && length != n+2) {
+			out.Notice = "XLSB 条件格式公式长度不一致"
+			continue
 		}
 		text, ok := w.source.xlsb.formulaText(parsed, row-1, col-1, true)
 		if !ok {
@@ -466,8 +593,8 @@ func (w *Workbook) decodeXLSBConditionalRule(data []byte, extended bool, row, co
 	if len(formulas) != 0 {
 		return out, errors.New("XLSB 扩展条件规则含无关联公式")
 	}
-	if out.Notice == "" && (out.Type == "dataBar" || out.Type == "colorScale" || out.Type == "iconSet") {
-		out.Notice = "条件格式含图形和范围统计，当前网格未求值"
+	if isGraphicType(out.Type) {
+		out.graphic = newConditionalGraphic(extended)
 	}
 	return out, f.err
 }

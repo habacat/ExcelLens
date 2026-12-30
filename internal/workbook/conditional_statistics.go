@@ -215,61 +215,8 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		r.statKeyBuf = keyBuf
 	}
 
-	if r.readOnlyStats {
-		if r.statPending {
-			return conditionalValue{}, r.statNotice, true, nil, true
-		}
-		if r.statistics == nil && r.statNotice == "" {
-			err := r.openExistingStatistics()
-			if err != nil {
-				if errors.Is(err, conditional.ErrMissing) || errors.Is(err, conditional.ErrDamaged) {
-					r.statNeedsBuild = true
-					r.statDamaged = errors.Is(err, conditional.ErrDamaged)
-					switch r.statsStatus {
-					case "cancelled":
-						r.statNotice = "条件统计索引已取消，尚未应用该规则样式"
-						return conditionalValue{}, r.statNotice, false, nil, true
-					case "error":
-						if recent := r.index.recentStatisticsIssue(); recent != "" {
-							r.statNotice = recent
-						} else {
-							r.statNotice = "条件统计索引建立失败，尚未应用该规则样式"
-						}
-						return conditionalValue{}, r.statNotice, false, nil, true
-					default:
-						r.statPending = true
-						if r.statDamaged {
-							r.statNotice = "条件统计索引重建中，尚未应用该规则样式"
-						} else {
-							r.statNotice = "条件统计索引计算中，尚未应用该规则样式"
-						}
-						return conditionalValue{}, r.statNotice, true, nil, true
-					}
-				}
-				r.statNotice = r.index.rememberStatisticsIssue(err)
-			}
-		}
-		if r.statNotice != "" {
-			if r.statsStatus == "cancelled" || r.statsStatus == "error" {
-				return conditionalValue{}, r.statNotice, false, nil, true
-			}
-			return conditionalValue{}, r.statNotice, false, nil, false
-		}
-	} else {
-		if r.statistics == nil && r.statNotice == "" {
-			r.statNotice = r.index.recentStatisticsIssue()
-		}
-		if r.statistics == nil && r.statNotice == "" {
-			if err := r.openStatistics(nil); err != nil {
-				if r.ctx.Err() != nil {
-					return conditionalValue{}, "", false, r.ctx.Err(), true
-				}
-				r.statNotice = r.index.rememberStatisticsIssue(err)
-			}
-		}
-		if r.statNotice != "" {
-			return conditionalValue{}, r.statNotice, false, nil, false
-		}
+	if why, pending, err, stop := r.ensureStatistics(); why != "" || err != nil {
+		return conditionalValue{}, why, pending, err, stop
 	}
 
 	if q.Plan.Kind == "prefix" {
@@ -306,6 +253,69 @@ func (r *conditionalRead) indexedStatistic(n *conditionalExpr, anchorRow, anchor
 		return conditional.IntValue(int64(res.First - q.Plan.From + 1)), "", false, nil, true
 	}
 	return conditional.FloatResult(res.Sum), "", false, nil, true
+}
+
+// ensureStatistics preserves pending, cancelled, failed and retryable states
+// for both formula lookups and native range rules.
+func (r *conditionalRead) ensureStatistics() (string, bool, error, bool) {
+	if r.readOnlyStats {
+		if r.statPending {
+			return r.statNotice, true, nil, true
+		}
+		if r.statistics == nil && r.statNotice == "" {
+			err := r.openExistingStatistics()
+			if err != nil {
+				if errors.Is(err, conditional.ErrMissing) || errors.Is(err, conditional.ErrDamaged) {
+					r.statNeedsBuild = true
+					r.statDamaged = errors.Is(err, conditional.ErrDamaged)
+					switch r.statsStatus {
+					case "cancelled":
+						r.statNotice = "条件统计索引已取消，尚未应用该规则样式"
+						return r.statNotice, false, nil, true
+					case "error":
+						if recent := r.index.recentStatisticsIssue(); recent != "" {
+							r.statNotice = recent
+						} else {
+							r.statNotice = "条件统计索引建立失败，尚未应用该规则样式"
+						}
+						return r.statNotice, false, nil, true
+					default:
+						r.statPending = true
+						if r.statDamaged {
+							r.statNotice = "条件统计索引重建中，尚未应用该规则样式"
+						} else {
+							r.statNotice = "条件统计索引计算中，尚未应用该规则样式"
+						}
+						return r.statNotice, true, nil, true
+					}
+				}
+				r.statNotice = r.index.rememberStatisticsIssue(err)
+			}
+		}
+		if r.statNotice != "" {
+			if r.statsStatus == "cancelled" || r.statsStatus == "error" {
+				return r.statNotice, false, nil, true
+			}
+			return r.statNotice, false, nil, false
+		}
+	} else {
+		if r.statistics == nil && r.statNotice == "" {
+			r.statNotice = r.index.recentStatisticsIssue()
+		}
+		if r.statistics == nil && r.statNotice == "" {
+			if err := r.openStatistics(nil); err != nil {
+				if r.ctx.Err() != nil {
+					return "", false, r.ctx.Err(), true
+				}
+				r.statNotice = r.index.rememberStatisticsIssue(err)
+			}
+		}
+		if r.statNotice != "" {
+			return r.statNotice, false, nil, false
+		}
+	}
+
+	return "", false, nil, false
 }
 
 func (index *SourceConditionalFormats) recentStatisticsIssue() string {

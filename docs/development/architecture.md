@@ -271,7 +271,13 @@ F24的`analysis/snapshot.go`从完成结果投影一个显式指标，保留原�
 
 工作簿适配器向 `conditional.RowAggregator` 提供严格递增的源行、选列与原始操作数。条件包负责计划与列的绑定、缺失行的处理、匹配和源序累加。分组写入器把受预算约束的小键集排序后写入同一磁盘格式，可以溢写后继续查询和累加。前缀记录保持精确有理数。统计专用行缓冲在同步消费后释放内容，普通视口和导出回调仍收到独立的行。
 
-条件格式与数据规则共用不可变矩形索引。节点保存子树行列边界；条件视口在查找未命中时直接移到下一个可能有规则的列，只对实际候选格使用显示预算。分组更新、首个匹配和磁盘记录编码均由条件包内部维护。读取器按已观察的访问方向扩大或缩小预读窗口，遇到短读立即使该数据块失效。
+条件格式与数据规则共用不可变矩形索引。节点保存子树行列边界，条件视口在查找未命中时直接移到下一个可能有规则的列，只对实际候选格使用显示预算。分组更新、首个匹配和磁盘记录编码均由条件包内部维护。读取器按已观察的访问方向扩大或缩小预读窗口，遇到短读立即使该数据块失效。
+
+源布局缓存 v10 记录工作表扩展 `ext` 的范围，保留 Office 2010 条件格式的命名空间。读取旧工作簿时跳过 v9 布局，按已验证的工作表 XML 重建。行索引和源值编码不变。`conditional_extensions.go` 按来源范围和扩展编号配对，图形规则使用统一的阈值、颜色和相对位置。参考 [Office 2010 数据条结构](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/88c5ca0a-3a34-4fad-8c91-fdb4550d3fe1) 和 [BIFF12 数据条记录](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/fdbd214e-30dd-405d-ae3d-dd849f00b351)。
+
+频次、分布和统计公式共享访问限制。单个大矩形在计划中加入 `frequency` 或 `distribution`，以计划类型、范围及有序阈值区分统计文件。沿用分组记录编码，已有公式计划签名不变。按源位置解码后，统计写入端只持久化分组次数或所需的阈值。`npm run build:ui` 同步生成网格和 HTML 快照共用的离线图标，构建检查验证二者一致。
+
+BIFF8 的 `conditional_biff.go` 在请求条件呈现时读取工作表自身的记录，先按原范围和编号绑定 [CFEx](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/60d13d2f-8eb7-41bf-975c-8a1a51ad58b6)，再将传统 CF 和 [CF12](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/3b6a364e-8c34-4830-a8b1-5a51476a9934) 交给统一的规则索引。[差异样式](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/a1141f1d-f607-45ef-b8dd-4a1f2b27b4f9)分别检查属性存在标志、忽略标志和扩展颜色。兼容函数名称只映射到条件公式引擎中的内置函数，外部链接和加载项均不执行。跨表未建索引时沿用源行解析与读取预算。判断公式是否存在直接使用 `HasFormula`，值判断仍须有可靠的缓存结果。
 
 视口只为已经读出的行建立查找信息，顺序密集列直接定位，顺序稀疏列按列号查找。只有列序异常才建立位置表。物理源值和显示专用格独立，在一次视口请求内跨行引用只观察源值。
 

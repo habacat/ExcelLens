@@ -94,7 +94,21 @@ func writeHTMLRow(out io.Writer, wb *workbook.Workbook, s Selection, opts Option
 		if !useRuns && (font.Underline == "double" || font.Underline == "doubleAccounting") {
 			styles += "text-decoration-style:double;"
 		}
-		if _, err := fmt.Fprintf(out, `<td style="%s" title="%s">`, html.EscapeString(styles), html.EscapeString(notice)); err != nil {
+		graphic := ""
+		if p := c.Conditional; opts.Styles && p != nil && (p.Bar != nil || p.Icon != nil) {
+			var css string
+			css, graphic = conditionalHTMLGraphic(p)
+			styles += ";" + css
+			if p.HideValue && !(opts.Mode == "formula" && c.HasFormula) {
+				if notice != "" {
+					notice += "；"
+				}
+				notice += text
+				text = ""
+				useRuns = false
+			}
+		}
+		if _, err := fmt.Fprintf(out, `<td style="%s" title="%s">%s`, html.EscapeString(styles), html.EscapeString(notice), graphic); err != nil {
 			return incomplete, err
 		}
 		if useRuns {

@@ -58,6 +58,11 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 	}
 	defer sheet.cf.Close()
 	sheet.cancel = cancel
+	return w.walkBIFFCells(sheet, writer.cells, progress, catalogue)
+}
+
+func (w *Workbook) walkBIFFCells(sheet *biffWorksheetReader, visit func([]externalCell, int) error, progress func(int64, int64, string), catalogue *biffTableCapture) error {
+	cancel := sheet.cancel
 	current := 0
 	cells := make([]externalCell, 0, 64)
 	maxCol := 0
@@ -65,7 +70,7 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 	pendingRow, pendingCol := -1, -1
 	flush := func(target int) error {
 		for current < target {
-			if err := writer.cells(cells, maxCol); err != nil {
+			if err := visit(cells, maxCol); err != nil {
 				return err
 			}
 			current++
@@ -168,9 +173,9 @@ func (w *Workbook) streamXLSRows(meta SheetMeta, writer *externalRowWriter, canc
 			}
 			return nil
 		}
-		if progress != nil && writer.rows > 0 && writer.rows%4096 == 0 && writer.rows != lastProgressRows {
-			lastProgressRows = writer.rows
-			progress(sheet.reader.pos, sheet.reader.end, fmt.Sprintf("正在读取 XLS 第 %d 行", writer.rows))
+		if progress != nil && current > 0 && current%4096 == 0 && current != lastProgressRows {
+			lastProgressRows = current
+			progress(sheet.reader.pos, sheet.reader.end, fmt.Sprintf("正在读取 XLS 第 %d 行", current))
 		}
 		if pendingString {
 			switch id {
