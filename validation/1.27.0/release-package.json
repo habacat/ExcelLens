@@ -1,0 +1,14 @@
+{
+  "version": "1.27.0",
+  "result": "PASS",
+  "packagedFilesVerified": 137,
+  "exeBytes": 13005312,
+  "exeSHA256": "bacfbe1642be67769978bf1bf21fb94fc811cc6dd1b6aca9f75fbcd0aec30511",
+  "zipSHA256": "14f32cac9bfc8b12f156bcdc7634edb218e27383cf445d6fbc775b73ed469e30",
+  "checks": [
+    "ZIP CRC",
+    "every file equals the release directory",
+    "EXE SHA-256 and PE header",
+    "version"
+  ]
+}
